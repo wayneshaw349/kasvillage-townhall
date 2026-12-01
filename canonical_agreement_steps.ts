@@ -166,6 +166,8 @@ R: string[];            // Buyer R nonces - ONE PER INPUT, aligned with u[]
   R2?: string[];          // KV_MUSIG2: buyer's SECOND nonce per input (present = two-nonce signing)
   agr: string;            // Agreement ID
   lt?: string;            // lockTime (DAA) — '0' for release/cancel, set for refund
+  ux?: string;            // KV_USD_DEAL: '1' = USD-priced release split (not signed; changes how the co-signer checks it)
+  px?: string;            // KV_USD_DEAL: KAS/USD price the builder used (display only)
 }
 
 // ============================================================================
@@ -184,7 +186,7 @@ R: string[];     // Seller R nonces - ONE PER INPUT, aligned with the template u
 // ============================================================================
 
 /** How funds leave the FROST address */
-export type ReleaseMode = 'release' | 'cancel' | 'refund';
+export type ReleaseMode = 'release' | 'cancel' | 'refund' | 'usd';
 
 /**
  * Compute outputs for each release mode.
@@ -201,6 +203,7 @@ export function computeReleaseOutputs(
   partyB_depositSompi: bigint,
   partyA_xOnly: string,
   partyB_xOnly: string,
+  usdSellerOwedSompi?: bigint,
 ): { outputs: TxTemplateOutput[]; description: string } {
   const net = totalIn - fee;
   const scriptA = p2pkScript(partyA_xOnly);
@@ -220,6 +223,21 @@ export function computeReleaseOutputs(
       return {
         outputs: [{ v: net.toString(), s: scriptB }],
         description: 'Agreement complete: ' + (Number(net) / 1e8).toFixed(4) + ' KAS released',
+      };
+    }
+    case 'usd': {
+      // KV_USD_DEAL: seller (B) gets the dollar amount's worth + their deposit; buyer (A) gets the rest.
+      // If KAS fell further than the buffer, the seller gets the whole escrow. Tiny refunds go to the seller.
+      const owed = usdSellerOwedSompi ?? 0n;
+      let bGets = owed < net ? owed : net;
+      let aGets = net - bGets;
+      if (aGets < 20_000_000n) { bGets = net; aGets = 0n; }
+      const outs: TxTemplateOutput[] = [];
+      if (aGets > 0n) outs.push({ v: aGets.toString(), s: scriptA });
+      outs.push({ v: bGets.toString(), s: scriptB });
+      return {
+        outputs: outs,
+        description: 'USD release: seller receives ' + (Number(bGets) / 1e8).toFixed(4) + ' KAS' + (aGets > 0n ? ', buyer gets back ' + (Number(aGets) / 1e8).toFixed(4) + ' KAS' : ' (whole escrow)'),
       };
     }
     case 'cancel': {
@@ -263,7 +281,10 @@ export function buildReleaseTemplate(params: {
   sellerPubkey: string;
   counter: number;
   agrId: string;
+  usdSellerOwedSompi?: bigint;   // KV_USD_DEAL: required when mode === 'usd'
+  usdPrice?: number;             // KV_USD_DEAL: price used (display only)
 }): { template: TxTemplate; description: string; nonces: FrostNonce[] } {
+  if (params.mode === 'usd' && !(params.usdSellerOwedSompi && params.usdSellerOwedSompi > 0n)) throw new Error('USD release needs the amount owed to the seller');
   const sorted = [...params.utxos].sort((a, b) => a.txId.localeCompare(b.txId));
   const totalIn = sorted.reduce((s, u) => s + BigInt(u.amount), 0n);
   const numOutputs = params.mode === 'release' ? 1 : 2;
@@ -278,6 +299,7 @@ export function buildReleaseTemplate(params: {
     params.mode, totalIn, fee,
     params.partyA_depositSompi, params.partyB_depositSompi,
     params.partyA_xOnly, params.partyB_xOnly,
+    params.usdSellerOwedSompi,
   );
 
   return {
@@ -288,6 +310,7 @@ export function buildReleaseTemplate(params: {
       R: nonces.map((n) => n.R_hex),
       R2: nonces.map((n) => n.R2_hex as string), // KV_MUSIG2
       agr: params.agrId,
+      ...(params.mode === 'usd' && outputs.length === 2 ? { ux: '1', px: String(params.usdPrice || '') } : {}),
     },
     description,
     nonces,
@@ -825,7 +848,7 @@ export function parseTemplate(b64: string): TxTemplate | null {
 export function verifyTemplate(
   template: TxTemplate,
   myXOnly: string,
-  expected?: { buyerXOnly?: string; buyerAmountSompi?: bigint; sellerAmountSompi?: bigint }
+  expected?: { buyerXOnly?: string; buyerAmountSompi?: bigint; sellerAmountSompi?: bigint; usdMinSellerSompi?: bigint }
 ): { valid: boolean; myOutputIdx: number; myAmount: bigint; error?: string } {
   // Find my output
   const myScript = p2pkScript(myXOnly);
@@ -878,6 +901,17 @@ export function verifyTemplate(
     if (kind === 'release') {
       if (myAmount < sAmt) {
         return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Release pays you ' + myAmount + ' sompi, less than your agreed ' + sAmt + ' sompi' };
+      }
+    } else if (kind === 'cancel' && template.ux === '1') {
+      // KV_USD_DEAL: a USD release - the co-signer must get at least the dollar amount's worth
+      // (at ITS OWN price, minus the agreed tolerance) or the whole escrow if that is less.
+      if (expected.usdMinSellerSompi === undefined) {
+        return { valid: false, myOutputIdx: myIdx, myAmount, error: 'This is a USD-priced release, but this agreement has no USD terms on this phone - refusing' };
+      }
+      const net = totalIn - fee;
+      const need = expected.usdMinSellerSompi < net ? expected.usdMinSellerSompi : net;
+      if (myAmount < need) {
+        return { valid: false, myOutputIdx: myIdx, myAmount, error: 'USD release pays you ' + (Number(myAmount) / 1e8).toFixed(4) + ' KAS, less than the agreed dollar amount at your price (' + (Number(need) / 1e8).toFixed(4) + ' KAS) - refusing' };
       }
     } else if (kind === 'cancel') {
       const totalDeposit = bAmt + sAmt;
@@ -1214,6 +1248,7 @@ export function sellerSignTemplate(params: {
   // KV_TMPL_AMOUNTS: agreed amounts; when given, the split is checked before signing.
   expectedBuyerAmountSompi?: bigint;
   expectedSellerAmountSompi?: bigint;
+  usdMinSellerSompi?: bigint;   // KV_USD_DEAL
 }): {
   response: SellerResponse;
   responseB64: string;
@@ -1237,7 +1272,7 @@ export function sellerSignTemplate(params: {
   const buyerXOnlyForCheck = buyerPubkey.length === 66 ? buyerPubkey.slice(2) : buyerPubkey;
   const verification = verifyTemplate(template, sellerXOnly,
     (params.expectedBuyerAmountSompi !== undefined || params.expectedSellerAmountSompi !== undefined)
-      ? { buyerXOnly: buyerXOnlyForCheck || undefined, buyerAmountSompi: params.expectedBuyerAmountSompi, sellerAmountSompi: params.expectedSellerAmountSompi }
+      ? { buyerXOnly: buyerXOnlyForCheck || undefined, buyerAmountSompi: params.expectedBuyerAmountSompi, sellerAmountSompi: params.expectedSellerAmountSompi, usdMinSellerSompi: params.usdMinSellerSompi }
       : undefined);
   if (!verification.valid) {
     return { error: verification.error || 'Template verification failed' };
