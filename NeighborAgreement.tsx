@@ -2605,6 +2605,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
           try { _usdPx = await require('./kv_usd_deal').liveUsdPerKas(); }
           catch (_pe: any) { Alert.alert('USD Release Needs a Price', String(_pe?.message || _pe)); setIsLoading(false); return; }
           _usdOwed = require('./kv_usd_deal').usdToSompi(_usdT.usd, _usdPx) + BigInt(Math.round((contract.sellerCommitmentKas || 0) * 1e8));
+          console.log('[USD-Deal] buyer price check: $' + _usdT.usd.toFixed(2) + ' agreed, KAS now $' + _usdPx.toFixed(6) + ' (start $' + _usdT.rate + ', buffer ' + _usdT.buf + '%) -> seller owed ' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. deposit');
           const _go = await new Promise<boolean>((res) => Alert.alert('USD-priced release',
             'Agreed price: $' + _usdT.usd.toFixed(2) + '\nKAS price now: $' + _usdPx.toFixed(6) + '\n\nSeller receives $' + _usdT.usd.toFixed(2) + ' worth (' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. their deposit). Whatever is left in escrow comes back to you.\n\nIf KAS fell further than the buffer, the seller receives the whole escrow.',
             [{ text: 'Cancel', style: 'cancel', onPress: () => res(false) }, { text: 'Build release', onPress: () => res(true) }], { cancelable: false }));
@@ -5528,6 +5529,7 @@ nonces: _killNonces,
                                 if (_st) {
                                   const _myPx = await _U.liveUsdPerKas();
                                   _usdMin = _U.usdToSompi(_st.usd, _myPx * (1 + _U.USD_PRICE_TOL)) + BigInt(Math.round((contract.sellerCommitmentKas || 0) * 1e8));
+                                  console.log('[USD-Deal] seller price check: $' + _st.usd.toFixed(2) + ' agreed, my KAS price $' + _myPx.toFixed(6) + ', buyer used $' + String((tmpl as any).px || '?') + ' -> I need at least ' + (Number(_usdMin) / 1e8).toFixed(4) + ' KAS incl. deposit');
                                 }
                               } catch (_ue: any) { Alert.alert('Cannot Check USD Amount', String(_ue?.message || _ue) + '\n\nNothing was signed.'); setIsLoading(false); return; }
                             }
