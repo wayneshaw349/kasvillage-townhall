@@ -507,7 +507,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
                   {/* KV_CASH_NOTE: redeem a transferable note (you choose where it goes) */}
                   {onOpenCashNote ? (
                     <TouchableOpacity style={styles.sendToChip} onPress={() => onOpenCashNote('redeem')}>
-                      <Text style={styles.sendToChipText}>Redeem note</Text>
+                      <Text style={styles.sendToChipText}>Sweep a paper wallet</Text>
                     </TouchableOpacity>
                   ) : null}
                   {/* KV_SAVINGS_UI: Savings QRs can only pay the hot wallet -> scan one, then send from Hot Wallet */}

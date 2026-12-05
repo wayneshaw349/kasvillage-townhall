@@ -645,6 +645,30 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
             }));
           }
         } catch (e) { console.warn('[Profile] TownHall stats failed:', e); }
+        // KASPA-AUTHORITATIVE: the same chain scan the Dashboard uses overrides TownHall/Arweave,
+        // so the Bayesian card here always matches the Stats on the Dashboard.
+        try {
+          const pk = (await SecureStore.getItemAsync('kv_public_key')) || '';
+          if (pk) {
+            const scan = await require('./counterparty_scan').scanCounterparty(pk, require('./kv_net').KV_NET, 40);
+            if (scan && !scan.error && Number(scan.total) > 0) {
+              const s = Number(scan.settled || 0), d = Number(scan.deadlocked || 0);
+              const pComplete = (1 + s) / (2 + s + d);
+              setStats(prev => ({
+                ...prev,
+                p_complete: pComplete,
+                p_dispute: s + d > 0 ? d / (s + d) : 0,
+                p_deadlock: s + d > 0 ? d / (s + d) : 0,
+                transactions_completed: s + d,
+                successful_completions: s,
+                deadlock_count: d,
+                in_snail_mode: (s + d) >= 3 && pComplete < 0.5,
+                risk_rating: pComplete >= 0.8 ? 'Low Risk' : pComplete >= 0.5 ? 'Medium Risk' : 'High Risk',
+              }));
+              console.log('[Profile] KASPA-AUTHORITATIVE stats:', s, 'settled,', d, 'deadlocked');
+            }
+          }
+        } catch (e) { console.warn('[Profile] chain-scan stats failed:', e); }
       } catch (err) {
         console.error('[Profile] Load failed:', err);
       }
