@@ -279,7 +279,7 @@ async function verifyOnce(scanned: string): Promise<{ error?: string; done?: boo
   const hot = s.hot || (await sqHotAddress());
   await withList(async () => {
     const rows = await sqList();
-    s.exits!.forEach((e, i) => { if (!rows.some((r) => r.id === e.txId)) rows.push({ id: e.txId, net: s.net, addr: s.addr, coinTxId: e.coin.txId, coinIndex: e.coin.index, outSompi: e.outSompi, hotLast6: hot.slice(-6), label: (i + 1) + ' of ' + s.exits!.length, createdAt: Date.now() }); });
+    s.exits!.forEach((e, i) => { if (!rows.some((r) => r.id === e.txId)) rows.push({ id: e.txId, net: s.net, addr: (s.coinAddrs && s.coinAddrs[e.coin.index]) || s.addr, coinTxId: e.coin.txId, coinIndex: e.coin.index, outSompi: e.outSompi, hotLast6: hot.slice(-6), label: (i + 1) + ' of ' + s.exits!.length, createdAt: Date.now() }); }); // KVSQ2: track each coin at ITS OWN hashed address
     await saveList(rows);
   });
   // Intentional: after a verified print every key is deleted (that is the product). Overwrite first, then delete.
@@ -354,6 +354,8 @@ export async function sqCheckQr(raw: string): Promise<{ error?: string; info?: {
   const coin = on.find((u) => u.txId === p.qr.coinTxId && u.index === p.qr.coinIndex);
   if (!coin) return { error: (await txLanded(net, p.txId)) ? 'This QR was already used - its coins are in your hot wallet.' : 'This QR\'s coin is not on chain (already spent, or not confirmed yet).' };
   if (coin.amount !== p.qr.coinSompi) return { error: 'Coin amount does not match the QR.' };
+  // the coin is PROVEN alive on chain: heal a tracker row that pointed at the wrong address or was wrongly marked spent
+  await withList(async () => { const rows = await sqList(); const row = rows.find((x) => x.id === p.txId); if (row && (row.addr !== addr || row.status === 'spent')) { row.addr = addr; row.status = 'unspent'; await saveList(rows); } });
   const hot = await sqHotAddress();
   const { kaspaAddressFromXOnly: k2 } = require('./wallet_registration_v2');
   const pays = k2(require('@noble/hashes/utils').hexToBytes(p.qr.hotXonly), net.startsWith('testnet') ? 'kaspatest' : 'kaspa') as string;
