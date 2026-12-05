@@ -1,0 +1,1 @@
+module.exports = { Platform: { OS: 'ios', select: (o) => o.ios }, NativeModules: {}, Vibration: { vibrate() {} }, Alert: { alert() {} }, AppState: { addEventListener() { return { remove() {} }; } } };

@@ -14,7 +14,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { bytesToHex } from '@noble/hashes/utils';
 import { secp256k1 } from '@noble/curves/secp256k1';
-import { sqSignAll, sqParse, sqSignSweepBack, sqXonlyFromAddress, sqPrecheck, sqScanProgress, sqCoverage, SqCoin, SqNet } from './kv_savings_core';
+import { sqSignAll, sqSignAllV2, sqParse, sqSignSweepBack, sqXonlyFromAddress, sqPrecheck2, sqP2shAddress, sqScanProgress, sqCoverage, SqCoin, SqNet } from './kv_savings_core';
 
 const SESSION_KEY = 'kv_sq_session';
 const LIST_KEY = 'kv_sq_list';
@@ -25,11 +25,12 @@ const API = SQ_API;
 const NO_PASSCODE = 'Could not save the key securely on this phone. Set a device passcode (Settings → Face ID & Passcode), then try again. No coins moved.';
 
 export interface SqSession {
-  v: 1; net: SqNet; priv: string; xonly: string; addr: string; n: number;
+  v: 1 | 2; net: SqNet; priv: string; xonly: string; addr: string; n: number;
   depositSompi: string; stage: 'created' | 'funded' | 'signed' | 'returning';
   hot?: string; hotXonly?: string;               // KV_SAVINGS_QR: fixed at start, never re-read
   fundTxId?: string; splitTxId?: string | null; qrs?: string[];
   exits?: { txId: string; outSompi: string; coin: { txId: string; index: number; amount: string } }[];
+  coinPrivs?: string[]; coinAddrs?: string[];    // KVSQ2: one throwaway key per slip, kept only until verified
   scanned?: number[];                            // indexes of qrs scanned back from paper
   returnTxId?: string; returnAt?: number; prevStage?: string;
   createdAt: number;
@@ -39,7 +40,7 @@ export interface SqRow {
   hotLast6: string; label: string; createdAt: number; status?: 'unspent' | 'spent' | 'unknown';
 }
 /** Archived throwaway key: kept (never hard-deleted) so coins that arrive late can still be swept home. */
-export interface SqArchived { addr: string; net: SqNet; priv: string; hotXonly?: string; reason: string; time: number; lastSweepTxId?: string; lastSweepAt?: number; }
+export interface SqArchived { addr: string; net: SqNet; priv: string; hotXonly?: string; p2sh?: boolean; reason: string; time: number; lastSweepTxId?: string; lastSweepAt?: number; }
 
 export function sqActiveNet(): SqNet { return require('./kv_vault_active').kvActiveNet(); }
 export function sqTutorial(): boolean { try { return !!require('./kv_tutorial').kvIsTutorial(); } catch { return false; } }
@@ -92,7 +93,7 @@ export async function kvArchiveSweep(key: string): Promise<{ checked: number; sw
     if (!on.length) continue;
     if (e.lastSweepTxId && e.lastSweepAt && Date.now() - e.lastSweepAt < 120000 && !(await txLanded(e.net, e.lastSweepTxId))) { out.pending++; continue; }
     const hx = e.hotXonly || sqXonlyFromAddress(await sqHotAddress());
-    const r = sqSignSweepBack(e.priv, on, hx); if ('error' in r) { out.errors.push('…' + e.addr.slice(-6) + ': ' + r.error); continue; }
+    const r = sqSignSweepBack(e.priv, on, hx, !!e.p2sh); if ('error' in r) { out.errors.push('…' + e.addr.slice(-6) + ': ' + r.error); continue; }
     const b = await broadcast(e.net, r.tx, r.txId);
     if (b.ok || b.maybe) { e.lastSweepTxId = r.txId; e.lastSweepAt = Date.now(); dirty = true; if (b.ok) out.swept++; else out.pending++; }
     else out.errors.push('…' + e.addr.slice(-6) + ': ' + (b.error || 'failed'));
@@ -101,9 +102,13 @@ export async function kvArchiveSweep(key: string): Promise<{ checked: number; sw
   return out;
 }
 export function sweepArchive() { return withOp({ checked: 0, swept: 0, pending: 0, skipped: 0, errors: ['Busy - try again in a moment.'] }, () => kvArchiveSweep(ARCHIVE_KEY)); }
-/** Move the session's key into the archive, then clear the session. If archiving fails the session stays. */
+/** Move the session's key(s) into the archive, then clear the session. If archiving fails the session stays. */
 async function archiveSession(s: SqSession, reason: string) {
-  await kvArchivePush(ARCHIVE_KEY, { addr: s.addr, net: s.net, priv: s.priv, hotXonly: s.hotXonly, reason, time: Date.now() });
+  const p2sh = s.v === 2;
+  if (p2sh && s.coinPrivs && s.coinAddrs) {
+    for (let i = 0; i < s.coinPrivs.length; i++) await kvArchivePush(ARCHIVE_KEY, { addr: s.coinAddrs[i] || s.addr, net: s.net, priv: s.coinPrivs[i], hotXonly: s.hotXonly, p2sh: true, reason, time: Date.now() });
+  }
+  await kvArchivePush(ARCHIVE_KEY, { addr: s.addr, net: s.net, priv: s.priv, hotXonly: s.hotXonly, ...(p2sh ? { p2sh: true } : {}), reason, time: Date.now() });
   await SecureStore.deleteItemAsync(SESSION_KEY);
 }
 
@@ -178,7 +183,7 @@ export function sqStartDeposit(depositSompi: bigint, n: number): Promise<{ error
 }
 async function startDeposit(depositSompi: bigint, n: number): Promise<{ error?: string }> {
   if (sqTutorial()) return { error: 'Savings QR needs Real mode.' };
-  const pre = sqPrecheck(depositSompi, n); if (pre) return { error: pre }; // exact error before any coin moves
+  const pre = sqPrecheck2(depositSompi, n); if (pre) return { error: pre }; // exact error before any coin moves
   const bk = await sqHotBackupCheck(); if (bk) return { error: bk };
   if (await sqLoadSession()) return { error: 'Finish (or return) the deposit already in progress first.' };
   const hot = await sqHotAddress(); const hotXonly = sqXonlyFromAddress(hot);
@@ -187,11 +192,11 @@ async function startDeposit(depositSompi: bigint, n: number): Promise<{ error?: 
   const privB = (secp256k1 as any).utils.randomPrivateKey() as Uint8Array;
   const priv = bytesToHex(privB); privB.fill(0);
   const xonly = bytesToHex(secp256k1.getPublicKey(require('@noble/hashes/utils').hexToBytes(priv), true).slice(1));
-  const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
-  const addr = kaspaAddressFromXOnly(require('@noble/hashes/utils').hexToBytes(xonly), net.startsWith('testnet') ? 'kaspatest' : 'kaspa');
+  // KVSQ2: the deposit address is HASHED (P2SH) - the chain never sees this key until the split spends it
+  const addr = sqP2shAddress(xonly, net);
   if (String(addr).split(':')[0] !== String(hot).split(':')[0]) return { error: 'Network mismatch between hot wallet and vault.' };
   // Save the key BEFORE any coin moves: a crash after funding must never strand the deposit.
-  try { await saveSession({ v: 1, net, priv, xonly, addr, n, depositSompi: depositSompi.toString(), stage: 'created', hot, hotXonly, createdAt: Date.now() }); }
+  try { await saveSession({ v: 2, net, priv, xonly, addr, n, depositSompi: depositSompi.toString(), stage: 'created', hot, hotXonly, createdAt: Date.now() }); }
   catch (e: any) { return { error: String(e?.message || e) }; }
   const chk = await sqLoadSession(); if (!chk || chk.priv !== priv) return { error: 'Could not save the deposit key - nothing was sent. Try again.' };
   const { sendKASWithHybridSig } = require('./kasvillage_cold_wallet');
@@ -227,10 +232,20 @@ async function signOnce(): Promise<{ error?: string; waiting?: boolean }> {
   const funded = await fetchUtxos(s.net, s.addr);
   if (!funded.length) return { waiting: true };
   const hotXonly = await sessionHotXonly(s);
-  const r = sqSignAll({ privHex: s.priv, net: s.net, funded, n: s.n, hotXonly });
+  const r = s.v === 2
+    ? sqSignAllV2({ privHex: s.priv, net: s.net, funded, n: s.n, hotXonly })   // KVSQ2: fresh hashed key per slip
+    : sqSignAll({ privHex: s.priv, net: s.net, funded, n: s.n, hotXonly });    // KVSQ1: old in-flight deposits finish the old way
   if ('error' in r) return { error: r.error };
   // self-check every QR before anything is broadcast
   for (const q of r.qrs) { const p = sqParse(q); if ('error' in p) return { error: 'Self-check failed: ' + p.error }; }
+  // KVSQ2: save the slip keys BEFORE the split broadcasts - a crash must never strand the coins
+  if (s.v === 2 && 'coinPrivs' in r) {
+    const pre = await sqLoadSession(); if (!pre || pre.addr !== s.addr) return { error: 'The deposit changed while signing - open it again.' };
+    pre.coinPrivs = r.coinPrivs; pre.coinAddrs = r.coinAddrs;
+    try { await saveSession(pre); } catch (e: any) { return { error: String(e?.message || e) }; }
+    const chk = await sqLoadSession();
+    if (!chk || !chk.coinPrivs || chk.coinPrivs.length !== r.coinPrivs.length) return { error: 'Could not save the slip keys - nothing was broadcast. Try again.' };
+  }
   if (r.splitTx && r.splitTxId) {
     const b = await broadcast(s.net, r.splitTx, r.splitTxId);
     if (!b.ok) return { error: b.error };
@@ -254,7 +269,10 @@ async function verifyOnce(scanned: string): Promise<{ error?: string; done?: boo
   if (sp.error) return { error: sp.error, have: sp.have, total: sp.total };
   if (sp.added) { s.scanned = sp.scanned; try { await saveSession(s); } catch (e: any) { return { error: String(e?.message || e) }; } }
   if (sp.have < sp.total) return { have: sp.have, total: sp.total }; // progress: 'scanned 2 of 5'
-  const on = await fetchUtxos(s.net, s.addr);
+  // KVSQ2 coins live one per hashed address; KVSQ1 coins all at the deposit address
+  const vAddrs = Array.from(new Set([s.addr, ...(s.coinAddrs || [])]));
+  let on: SqCoin[] = [];
+  for (const a of vAddrs) on = on.concat(await fetchUtxos(s.net, a));
   const cov = sqCoverage(on, s.exits.map((e) => e.coin));
   if (cov.missing) return { error: 'Waiting for the network to confirm the coins (' + cov.missing + ' left). Try again in a minute.', have: sp.have, total: sp.total };
   if (cov.extra.length) return { error: 'Extra coins arrived at this deposit that your QRs do not cover. The key was NOT deleted. Return the deposit to your hot wallet and start again.', have: sp.have, total: sp.total };
@@ -264,8 +282,8 @@ async function verifyOnce(scanned: string): Promise<{ error?: string; done?: boo
     s.exits!.forEach((e, i) => { if (!rows.some((r) => r.id === e.txId)) rows.push({ id: e.txId, net: s.net, addr: s.addr, coinTxId: e.coin.txId, coinIndex: e.coin.index, outSompi: e.outSompi, hotLast6: hot.slice(-6), label: (i + 1) + ' of ' + s.exits!.length, createdAt: Date.now() }); });
     await saveList(rows);
   });
-  // Intentional: after a verified print the key is deleted (that is the product). Overwrite first, then delete.
-  s.priv = ''; try { await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(s), SECRET_OPTS); } catch {}
+  // Intentional: after a verified print every key is deleted (that is the product). Overwrite first, then delete.
+  s.priv = ''; s.coinPrivs = []; try { await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify(s), SECRET_OPTS); } catch {}
   await SecureStore.deleteItemAsync(SESSION_KEY);
   return { done: true, have: sp.have, total: sp.total };
 }
@@ -279,15 +297,23 @@ export function sqReturnToHot(): Promise<{ error?: string; done?: boolean; pendi
 async function returnOnce(): Promise<{ error?: string; done?: boolean; pending?: boolean }> {
   const s = await sqLoadSession(); if (!s) return { error: 'No deposit in progress.' };
   const g = sessionGuard(s); if (g) return { error: g };
-  let funded: SqCoin[]; try { funded = await fetchUtxos(s.net, s.addr); } catch (e: any) { return { error: e?.message || 'Network error' }; }
+  const p2sh = s.v === 2;
+  // KVSQ2 after the split: each slip coin sits at its own hashed address with its own key
+  const slots: { addr: string; priv: string }[] = [{ addr: s.addr, priv: s.priv }];
+  if (s.coinAddrs && s.coinPrivs) for (let i = 0; i < s.coinAddrs.length; i++) if (s.coinPrivs[i] && s.coinAddrs[i]) slots.push({ addr: s.coinAddrs[i], priv: s.coinPrivs[i] });
+  const fundedBy: { addr: string; priv: string; coins: SqCoin[] }[] = []; let totalCoins = 0;
+  for (const sl of slots) {
+    let on: SqCoin[]; try { on = await fetchUtxos(s.net, sl.addr); } catch (e: any) { return { error: e?.message || 'Network error' }; }
+    if (on.length) { fundedBy.push({ ...sl, coins: on }); totalCoins += on.length; }
+  }
   const hotXonly = await sessionHotXonly(s);
   if (s.stage === 'returning' && s.returnTxId) {
     const landed = await txLanded(s.net, s.returnTxId);
-    if (landed && !funded.length) { try { await archiveSession(s, 'returned'); } catch (e: any) { return { error: String(e?.message || e) }; } return { done: true }; }
-    if (!funded.length || (!landed && Date.now() - (s.returnAt || 0) < 60000)) return { pending: true }; // still settling: check again
-    // coins still here and the previous return did not land (or landed and MORE coins arrived) -> sign a fresh return below
+    if (landed && !totalCoins) { try { await archiveSession(s, 'returned'); } catch (e: any) { return { error: String(e?.message || e) }; } return { done: true }; }
+    if (!totalCoins || (!landed && Date.now() - (s.returnAt || 0) < 60000)) return { pending: true }; // still settling: check again
+    // coins still here and the previous return did not land (or landed and MORE coins arrived) -> sign fresh returns below
   }
-  if (!funded.length) {
+  if (!totalCoins) {
     if (s.stage !== 'returning' && s.stage === 'created' && Date.now() - s.createdAt > 120000) {
       // never funded: check twice, 10 s apart, then ARCHIVE the key (late coins can still be swept)
       await new Promise((ok) => setTimeout(ok, 10000));
@@ -296,14 +322,22 @@ async function returnOnce(): Promise<{ error?: string; done?: boolean; pending?:
     }
     return { error: 'The deposit is not visible on chain yet. Wait a couple of minutes and try again.' };
   }
-  const r = sqSignSweepBack(s.priv, funded, hotXonly);
-  if ('error' in r) return { error: r.error };
-  // persist the txid BEFORE broadcasting, so a crash mid-submit still re-checks instead of forgetting
+  // sign every sweep first; persist a txid BEFORE broadcasting, so a crash mid-submit still re-checks instead of forgetting
+  const signed: { tx: any; txId: string }[] = [];
+  for (const f of fundedBy) {
+    const r = sqSignSweepBack(f.priv, f.coins, hotXonly, p2sh);
+    if ('error' in r) return { error: r.error };
+    signed.push(r);
+  }
   if (s.stage !== 'returning') s.prevStage = s.stage;
-  s.stage = 'returning'; s.returnTxId = r.txId; s.returnAt = Date.now();
+  s.stage = 'returning'; s.returnTxId = signed[signed.length - 1].txId; s.returnAt = Date.now();
   try { await saveSession(s); } catch (e: any) { return { error: String(e?.message || e) }; }
-  const b = await broadcast(s.net, r.tx, r.txId);
-  if (!b.ok && !b.maybe) { s.returnAt = 0; try { await saveSession(s); } catch {} return { error: (b.error || 'Return failed.') + ' Tap Return again to retry.' }; }
+  let anyFail = '';
+  for (const r of signed) {
+    const b = await broadcast(s.net, r.tx, r.txId);
+    if (!b.ok && !b.maybe) anyFail = b.error || 'Return failed.';
+  }
+  if (anyFail) { s.returnAt = 0; try { await saveSession(s); } catch {} return { error: anyFail + ' Tap Return again to retry.' }; }
   return { pending: true };
 }
 
@@ -313,7 +347,9 @@ export async function sqCheckQr(raw: string): Promise<{ error?: string; info?: {
   const net = sqActiveNet();
   if (p.qr.net !== net) return { error: 'This QR is for ' + p.qr.net + ' but the app is on ' + net + '.' };
   const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
-  const addr = kaspaAddressFromXOnly(require('@noble/hashes/utils').hexToBytes(p.qr.coinXonly), net.startsWith('testnet') ? 'kaspatest' : 'kaspa');
+  const addr = p.qr.v === 2
+    ? sqP2shAddress(p.qr.coinXonly, net)  // KVSQ2: the coin sits at the hashed address
+    : kaspaAddressFromXOnly(require('@noble/hashes/utils').hexToBytes(p.qr.coinXonly), net.startsWith('testnet') ? 'kaspatest' : 'kaspa');
   let on: SqCoin[]; try { on = await fetchUtxos(net, addr); } catch (e: any) { return { error: e?.message || 'Network error' }; }
   const coin = on.find((u) => u.txId === p.qr.coinTxId && u.index === p.qr.coinIndex);
   if (!coin) return { error: (await txLanded(net, p.txId)) ? 'This QR was already used - its coins are in your hot wallet.' : 'This QR\'s coin is not on chain (already spent, or not confirmed yet).' };

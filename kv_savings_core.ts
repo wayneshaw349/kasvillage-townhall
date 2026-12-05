@@ -10,9 +10,16 @@
 //   KVSQ1|<net>|<coinXonly>|<coinTxId>|<coinIndex>|<coinSompi>|<outSompi>|<hotXonly>|<sig>
 // Everything in it is public except that it is a finished, signed spend.
 // The signature is checked on the phone before anything is broadcast.
+//
+// KVSQ2 (quantum-hardened): same 9 fields, prefix KVSQ2. Each slip has its OWN
+// throwaway key, and its coin sits at a HASHED (P2SH) address: the chain shows
+// only blake2b-256 of the script, never the public key, until the moment the
+// slip is spent - and the spend can only pay the hot wallet. KVSQ1 slips keep
+// working unchanged.
 // ============================================================================
 
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
+import { blake2b } from '@noble/hashes/blake2b';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { computeSighash, computeTxId, storageMass } from './kaspa_rest_tx';
 
@@ -27,12 +34,48 @@ const SIG_SCRIPT_LEN = 66;                // push(65) + 64-byte schnorr sig + si
 
 export interface SqCoin { txId: string; index: number; amount: bigint; }
 export interface SqQr {
+  v: 1 | 2;                                // 1 = KVSQ1 (P2PK), 2 = KVSQ2 (hashed/P2SH)
   net: SqNet; coinXonly: string; coinTxId: string; coinIndex: number;
   coinSompi: bigint; outSompi: bigint; hotXonly: string; sig: string;
 }
 
 const isHex = (s: string, n: number) => typeof s === 'string' && s.length === n && /^[0-9a-f]+$/.test(s);
 export const p2pk = (xonlyHex: string) => '20' + xonlyHex + 'ac';
+
+// --- KVSQ2: hashed (P2SH) scripts - the chain shows a hash, never the key ------
+export const SQ_PREFIX2 = 'KVSQ2';
+const SIG_SCRIPT_LEN2 = 101;               // push(65) sig+type + push(34) + 34-byte revealed script
+/** The hidden script: a normal pay-to-key, revealed only at spend time. */
+export const sqRedeem = (xonlyHex: string) => '20' + xonlyHex + 'ac';
+/** On-chain script: OpBlake2b <blake2b-256 of the hidden script> OpEqual (rusty-kaspa standard.rs). */
+export const sqP2shScript = (xonlyHex: string) =>
+  'aa20' + bytesToHex(blake2b(hexToBytes(sqRedeem(xonlyHex)), { dkLen: 32 })) + '87';
+
+const B32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+function conv8to5(bytes: number[]): number[] {
+  let acc = 0, bits = 0; const out: number[] = [];
+  for (const b of bytes) { acc = (acc << 8) | b; bits += 8; while (bits >= 5) { bits -= 5; out.push((acc >> bits) & 31); acc &= (1 << bits) - 1; } }
+  if (bits > 0) out.push((acc << (5 - bits)) & 31);
+  return out;
+}
+function polymod(values: number[]): bigint {
+  let c = 1n;
+  for (const v of values) {
+    const c0 = c >> 35n; c = ((c & 0x07ffffffffn) << 5n) ^ BigInt(v);
+    if (c0 & 1n) c ^= 0x98f2bc8e61n; if (c0 & 2n) c ^= 0x79b76d99e2n; if (c0 & 4n) c ^= 0xf33e5fb3c4n;
+    if (c0 & 8n) c ^= 0xae2eabe2a8n; if (c0 & 16n) c ^= 0x1e4f43e470n;
+  }
+  return c;
+}
+/** Kaspa address of a KVSQ2 slip: version 8 (ScriptHash) + the 32-byte script hash. */
+export function sqP2shAddress(xonlyHex: string, net: SqNet): string {
+  const hrp = net.startsWith('testnet') ? 'kaspatest' : 'kaspa';
+  const hash = sqP2shScript(xonlyHex).slice(4, 4 + 64);
+  const p5 = conv8to5([8, ...Array.from(hexToBytes(hash))]);
+  const cs = polymod([...Array.from(hrp).map((c) => c.charCodeAt(0) & 31), 0, ...p5, 0, 0, 0, 0, 0, 0, 0, 0]) ^ 1n;
+  const csB: number[] = []; for (let i = 4; i >= 0; i--) csB.push(Number((cs >> BigInt(i * 8)) & 0xffn));
+  return hrp + ':' + [...p5, ...conv8to5(csB)].map((d) => B32[d]).join('');
+}
 
 // --- mass / fee ---------------------------------------------------------------
 function txBytes(nIn: number, nOut: number): bigint {
@@ -59,6 +102,26 @@ export function sqExitFee(coin: bigint): bigint {
   return f;
 }
 
+// --- mass / fee (KVSQ2: longer signature scripts, 35-byte output scripts) -------
+function txBytes2(nIn: number, nOut: number): bigint {
+  return BigInt(94 + nIn * (52 + SIG_SCRIPT_LEN2) + nOut * 53);
+}
+function computeMass2(nIn: number, nOut: number): bigint {
+  return txBytes2(nIn, nOut) + BigInt(nOut) * 360n + BigInt(nIn) * 1000n;
+}
+export function sqFee2(inValues: bigint[], outValues: bigint[]): { fee: bigint; mass: bigint } {
+  const c = computeMass2(inValues.length, outValues.length);
+  const s = storageMass(inValues, outValues);
+  const t = 2n * txBytes2(inValues.length, outValues.length);
+  let mass = c; if (s > mass) mass = s; if (t > mass) mass = t;
+  return { fee: mass * SQ_FEE_RATE, mass };
+}
+export function sqExitFee2(coin: bigint): bigint {
+  let f = sqFee2([coin], [coin - 1_000_000n]).fee;
+  f = sqFee2([coin], [coin - f]).fee;
+  return f;
+}
+
 // --- signing ------------------------------------------------------------------
 function signP2pkTx(privHex: string, inputs: SqCoin[], outputs: { amount: bigint; xonly: string }[]) {
   const priv = hexToBytes(privHex);
@@ -82,6 +145,36 @@ function signP2pkTx(privHex: string, inputs: SqCoin[], outputs: { amount: bigint
     version: 0,
     inputs: inputs.map((u) => ({ prevTxId: u.txId, prevIndex: u.index, sequence: 0n })),
     outputs: outputs.map((o) => ({ amount: o.amount, scriptVersion: 0, scriptHex: p2pk(o.xonly) })),
+    lockTime: 0n, subnetworkId: SUBNET, gas: 0n, payloadHex: '',
+  });
+  return { tx, txId, sigs, xonly };
+}
+
+/** KVSQ2 signer: spends coins sitting at this key's HASHED address. The signature script
+ *  reveals the hidden script (sig push, then script push) - exactly rusty-kaspa standard.rs. */
+function signP2shTx(privHex: string, inputs: SqCoin[], outputs: { amount: bigint; scriptHex: string }[]) {
+  const priv = hexToBytes(privHex);
+  const xonly = bytesToHex(secp256k1.getPublicKey(priv, true).slice(1));
+  const inScript = hexToBytes(sqP2shScript(xonly));
+  const ins = inputs.map((u) => ({ txId: hexToBytes(u.txId), index: u.index, sequence: 0n, sigOpCount: 1, scriptVersion: 0, scriptPubKey: inScript, value: u.amount }));
+  const outs = outputs.map((o) => ({ value: o.amount, scriptVersion: 0, script: hexToBytes(o.scriptHex) }));
+  const sigs: string[] = [];
+  for (let i = 0; i < ins.length; i++) {
+    const h = computeSighash(0, ins, outs, i, hexToBytes(SUBNET), 0n, 0n, true, new Uint8Array(0));
+    sigs.push(bytesToHex(schnorr.sign(h, priv)));
+  }
+  priv.fill(0);
+  const sigScript = (s: string) => '41' + s + '01' + '22' + sqRedeem(xonly);
+  const tx = {
+    version: 0,
+    inputs: inputs.map((u, i) => ({ previousOutpoint: { transactionId: u.txId, index: u.index }, signatureScript: sigScript(sigs[i]), sequence: '0', sigOpCount: 1 })),
+    outputs: outputs.map((o) => ({ amount: o.amount.toString(), scriptPublicKey: { version: 0, scriptPublicKey: o.scriptHex } })),
+    lockTime: '0', subnetworkId: SUBNET, gas: '0', payload: '',
+  };
+  const txId = computeTxId({
+    version: 0,
+    inputs: inputs.map((u) => ({ prevTxId: u.txId, prevIndex: u.index, sequence: 0n })),
+    outputs: outputs.map((o) => ({ amount: o.amount, scriptVersion: 0, scriptHex: o.scriptHex })),
     lockTime: 0n, subnetworkId: SUBNET, gas: 0n, payloadHex: '',
   });
   return { tx, txId, sigs, xonly };
@@ -147,42 +240,107 @@ export function sqSignAll(p: { privHex: string; net: SqNet; funded: SqCoin[]; n:
   return { splitTx, splitTxId, qrs, exits, coinXonly };
 }
 
+// --- KVSQ2 plan / sign ----------------------------------------------------------
+/** KVSQ2 always splits (even 1 QR): every slip coin must land at a FRESH hashed address. */
+export function sqPlan2(funded: SqCoin[], n: number): { error?: string; coinValues?: bigint[]; fee?: bigint } {
+  if (!Number.isInteger(n) || n < 1 || n > SQ_MAX_QRS) return { error: 'Choose 1 to ' + SQ_MAX_QRS + ' QRs.' };
+  if (!funded.length) return { error: 'The deposit has not arrived yet.' };
+  const total = funded.reduce((a, c) => a + c.amount, 0n);
+  let fee = 0n; let vals: bigint[] = [];
+  for (let k = 0; k < 4; k++) {
+    const each = (total - fee) / BigInt(n);
+    vals = Array.from({ length: n }, (_, i) => (i === n - 1 ? total - fee - each * BigInt(n - 1) : each));
+    const f = sqFee2(funded.map((c) => c.amount), vals);
+    if (f.mass > SQ_MAX_MASS) return { error: 'Too many QRs for this amount - use fewer QRs or a larger deposit.' };
+    if (f.fee <= fee) break;
+    fee = f.fee;
+  }
+  if (vals.some((v) => v < SQ_MIN_COIN)) return { error: 'Each QR must hold at least 1 KAS - use fewer QRs or a larger deposit.' };
+  return { coinValues: vals, fee };
+}
+
+/** KVSQ2 pre-check before any coin moves. '' = ok. */
+export function sqPrecheck2(depositSompi: bigint, n: number): string {
+  if (depositSompi <= 0n) return 'Enter an amount.';
+  const plan = sqPlan2([{ txId: '0'.repeat(64), index: 0, amount: depositSompi }], n);
+  if (plan.error || !plan.coinValues) return plan.error || 'Plan failed';
+  for (const c of plan.coinValues) { if (c < SQ_MIN_COIN) return 'Each QR must hold at least 1 KAS.'; if (c - sqExitFee2(c) < SQ_MIN_COIN / 2n) return 'Coin too small after fee.'; }
+  return '';
+}
+
+/** KVSQ2: split the hashed deposit into n coins, each at its OWN fresh key's hashed address,
+ *  and pre-sign one exit per coin paying only the hot wallet. Pure - caller stores coinPrivs
+ *  until the printed QRs are verified, then deletes them all. */
+export function sqSignAllV2(p: { privHex: string; net: SqNet; funded: SqCoin[]; n: number; hotXonly: string }):
+  { error: string } | { splitTx: any; splitTxId: string; qrs: string[]; exits: { txId: string; outSompi: bigint; coin: SqCoin }[]; coinPrivs: string[]; coinXonlys: string[]; coinAddrs: string[] } {
+  if (!isHex(p.hotXonly, 64)) return { error: 'Hot wallet key is not a standard (Schnorr P2PK) address.' };
+  const plan = sqPlan2(p.funded, p.n);
+  if (plan.error || !plan.coinValues) return { error: plan.error || 'Plan failed' };
+  // one fresh throwaway key per slip: a stolen slip exposes only its own coin, and only to the hot wallet
+  const coinPrivs: string[] = [], coinXonlys: string[] = [], coinAddrs: string[] = [];
+  for (let i = 0; i < plan.coinValues.length; i++) {
+    const b = (secp256k1 as any).utils.randomPrivateKey() as Uint8Array;
+    const hx = bytesToHex(b); b.fill(0);
+    coinPrivs.push(hx);
+    coinXonlys.push(bytesToHex(secp256k1.getPublicKey(hexToBytes(hx), true).slice(1)));
+    coinAddrs.push(sqP2shAddress(coinXonlys[i], p.net));
+  }
+  const s = signP2shTx(p.privHex, p.funded, plan.coinValues.map((v, i) => ({ amount: v, scriptHex: sqP2shScript(coinXonlys[i]) })));
+  const coins: SqCoin[] = plan.coinValues.map((v, i) => ({ txId: s.txId, index: i, amount: v }));
+  const qrs: string[] = []; const exits: { txId: string; outSompi: bigint; coin: SqCoin }[] = [];
+  for (let i = 0; i < coins.length; i++) {
+    const c = coins[i];
+    const fee = sqExitFee2(c.amount);
+    const out = c.amount - fee;
+    if (out < SQ_MIN_COIN / 2n) return { error: 'Coin too small after fee.' };
+    const e = signP2shTx(coinPrivs[i], [c], [{ amount: out, scriptHex: p2pk(p.hotXonly) }]);
+    qrs.push([SQ_PREFIX2, p.net, coinXonlys[i], c.txId, String(c.index), c.amount.toString(), out.toString(), p.hotXonly, e.sigs[0]].join('|'));
+    exits.push({ txId: e.txId, outSompi: out, coin: c });
+  }
+  return { splitTx: s.tx, splitTxId: s.txId, qrs, exits, coinPrivs, coinXonlys, coinAddrs };
+}
+
 /** Parse + verify a Savings QR's signature (no network). */
 export function sqParse(raw: string): { error: string } | { qr: SqQr; tx: any; txId: string } {
   const parts = String(raw || '').trim().split('|');
-  if (parts.length !== 9 || parts[0] !== SQ_PREFIX) return { error: 'Not a KasVillage Savings QR.' };
+  if (parts.length !== 9 || (parts[0] !== SQ_PREFIX && parts[0] !== SQ_PREFIX2)) return { error: 'Not a KasVillage Savings QR.' };
+  const v: 1 | 2 = parts[0] === SQ_PREFIX2 ? 2 : 1;
   const [, net, coinXonly, coinTxId, idxS, coinS, outS, hotXonly, sig] = parts;
   if (!['mainnet', 'testnet-10', 'testnet-11'].includes(net)) return { error: 'Unknown network in QR.' };
   if (!isHex(coinXonly, 64) || !isHex(coinTxId, 64) || !isHex(hotXonly, 64) || !isHex(sig, 128)) return { error: 'Damaged QR (bad field).' };
   if (!/^\d{1,4}$/.test(idxS) || !/^\d{1,19}$/.test(coinS) || !/^\d{1,19}$/.test(outS)) return { error: 'Damaged QR (bad number).' };
   const coinSompi = BigInt(coinS), outSompi = BigInt(outS), coinIndex = Number(idxS);
   if (outSompi <= 0n || outSompi >= coinSompi) return { error: 'Damaged QR (amounts).' };
-  const ins = [{ txId: hexToBytes(coinTxId), index: coinIndex, sequence: 0n, sigOpCount: 1, scriptVersion: 0, scriptPubKey: hexToBytes(p2pk(coinXonly)), value: coinSompi }];
+  // v1 coins sit at the key itself; v2 coins sit at the HASH of the hidden script
+  const coinScript = v === 2 ? sqP2shScript(coinXonly) : p2pk(coinXonly);
+  const ins = [{ txId: hexToBytes(coinTxId), index: coinIndex, sequence: 0n, sigOpCount: 1, scriptVersion: 0, scriptPubKey: hexToBytes(coinScript), value: coinSompi }];
   const outs = [{ value: outSompi, scriptVersion: 0, script: hexToBytes(p2pk(hotXonly)) }];
   const h = computeSighash(0, ins, outs, 0, hexToBytes(SUBNET), 0n, 0n, true, new Uint8Array(0));
   let ok = false; try { ok = schnorr.verify(hexToBytes(sig), h, hexToBytes(coinXonly)); } catch { ok = false; }
   if (!ok) return { error: 'This QR\'s signature does not check out - it may be damaged or not genuine.' };
+  const sigScript = v === 2 ? '41' + sig + '01' + '22' + sqRedeem(coinXonly) : '41' + sig + '01';
   const tx = {
     version: 0,
-    inputs: [{ previousOutpoint: { transactionId: coinTxId, index: coinIndex }, signatureScript: '41' + sig + '01', sequence: '0', sigOpCount: 1 }],
+    inputs: [{ previousOutpoint: { transactionId: coinTxId, index: coinIndex }, signatureScript: sigScript, sequence: '0', sigOpCount: 1 }],
     outputs: [{ amount: outSompi.toString(), scriptPublicKey: { version: 0, scriptPublicKey: p2pk(hotXonly) } }],
     lockTime: '0', subnetworkId: SUBNET, gas: '0', payload: '',
   };
   const txId = computeTxId({ version: 0, inputs: [{ prevTxId: coinTxId, prevIndex: coinIndex, sequence: 0n }], outputs: [{ amount: outSompi, scriptVersion: 0, scriptHex: p2pk(hotXonly) }], lockTime: 0n, subnetworkId: SUBNET, gas: 0n, payloadHex: '' });
-  return { qr: { net: net as SqNet, coinXonly, coinTxId, coinIndex, coinSompi, outSompi, hotXonly, sig }, tx, txId };
+  return { qr: { v, net: net as SqNet, coinXonly, coinTxId, coinIndex, coinSompi, outSompi, hotXonly, sig }, tx, txId };
 }
 
 /** Sweep everything at the throwaway address back to the hot wallet (used to cancel before the key is forgotten). */
-export function sqSignSweepBack(privHex: string, funded: SqCoin[], hotXonly: string): { error: string } | { tx: any; txId: string } {
+export function sqSignSweepBack(privHex: string, funded: SqCoin[], hotXonly: string, p2sh = false): { error: string } | { tx: any; txId: string } {
   if (!isHex(hotXonly, 64)) return { error: 'Destination is not a standard (Schnorr P2PK) address.' }; // KV_SAVINGS_QR: never sign to a bad script
   if (!funded.length) return { error: 'Nothing to return.' };
   const total = funded.reduce((a, c) => a + c.amount, 0n);
-  let f = sqFee(funded.map((c) => c.amount), [total - 1_000_000n]);
-  f = sqFee(funded.map((c) => c.amount), [total - f.fee]);
+  const feeOf = p2sh ? sqFee2 : sqFee;
+  let f = feeOf(funded.map((c) => c.amount), [total - 1_000_000n]);
+  f = feeOf(funded.map((c) => c.amount), [total - f.fee]);
   const fee = f.fee;
   if (f.mass > SQ_MAX_MASS) return { error: 'Too many coins to move in one transaction.' };
   if (total - fee <= 0n) return { error: 'Too small to return.' };
-  const s = signP2pkTx(privHex, funded, [{ amount: total - fee, xonly: hotXonly }]);
+  const s = p2sh ? signP2shTx(privHex, funded, [{ amount: total - fee, scriptHex: p2pk(hotXonly) }]) : signP2pkTx(privHex, funded, [{ amount: total - fee, xonly: hotXonly }]);
   return { tx: s.tx, txId: s.txId };
 }
 

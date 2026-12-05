@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView, TextInput, Alert, ActivityIndicator } from 'react-native';
 import * as SQ from './kv_savings_qr';
-import { sqPrecheck } from './kv_savings_core';
+import { sqPrecheck2 as sqPrecheck } from './kv_savings_core';
 import { VaultQRSignScreen } from './VaultQRSignScreen';
 
 type Mode = 'home' | 'add' | 'progress' | 'print' | 'verify' | 'scan' | 'slips';
@@ -175,7 +175,7 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
   const camera = (
     _cam?.CameraView && camOk ? (
       <View style={st.cam}><_cam.CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVSQ1|')) onScanned(d); }} /></View>
+        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVSQ1|') || d.startsWith('KVSQ2|')) onScanned(d); }} /></View>
     ) : (<TouchableOpacity style={st.sec} onPress={askCamera}><Text style={st.secT}>Turn on camera</Text></TouchableOpacity>)
   );
 
