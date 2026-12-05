@@ -1500,7 +1500,7 @@ export const AppNavigator: React.FC = () => {
                 try {
                   const pend = JSON.parse(_pendRaw);
                   const F = require('./frost_qr_signer');
-                  const fv = { ...F.deriveVault({ vaultId: pend.vaultId, myPubkey: preview.publicKeyHex, cosignerPubkey: pend.pubkey, network: pend.network }), paperCosign: true };
+                  const fv = { ...F.deriveVault({ vaultId: pend.vaultId, myPubkey: preview.publicKeyHex, cosignerPubkey: pend.pubkey, network: pend.network, p2sh: !!pend.p2sh }), paperCosign: true }; // KV_VAULT_P2SH: form comes from the paper QR
                   await SecureStore.setItemAsync('kv_vault_mnemonic', mnemonic, { keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY });
                   await SecureStore.setItemAsync('kv_vault_pubkey', preview.publicKeyHex);
                   await SecureStore.setItemAsync('kv_frost_vault', JSON.stringify(fv));

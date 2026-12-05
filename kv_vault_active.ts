@@ -38,7 +38,7 @@ export async function kvFrostVaultActive(): Promise<any | null> {
   if (v.network === net && onNet(v.address, net)) return v;
   try {
     const { deriveVault } = require('./frost_qr_signer');
-    const d = deriveVault({ vaultId: v.vaultId, myPubkey: v.myPubkey, cosignerPubkey: v.cosignerPubkey, network: net });
+    const d = deriveVault({ vaultId: v.vaultId, myPubkey: v.myPubkey, cosignerPubkey: v.cosignerPubkey, network: net, p2sh: !!v.p2sh }); // KV_VAULT_P2SH: keep the form it was created with
     return { ...v, ...d, createdAt: v.createdAt };
   } catch { return null; }
 }

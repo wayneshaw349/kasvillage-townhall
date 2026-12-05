@@ -81,8 +81,8 @@ export const GenerateVaultScreen: React.FC<Props> = ({
       if (withPaper) {
         const F = require('./frost_qr_signer');
         const vid = 'VLT_' + Date.now() + '_' + Math.floor(Math.random() * 0xffffffff).toString(16);
-        const k = F.makePaperCosignKey(vid, network);
-        const fv = { ...F.deriveVault({ vaultId: vid, myPubkey: w.publicKeyHex, cosignerPubkey: k.pubkey, network }), paperCosign: true };
+        const k = F.makePaperCosignKey(vid, network, true); // KV_VAULT_P2SH: new paper vaults are hashed
+        const fv = { ...F.deriveVault({ vaultId: vid, myPubkey: w.publicKeyHex, cosignerPubkey: k.pubkey, network, p2sh: true }), paperCosign: true };
         vaultAddr = fv.address;
         await SecureStore.setItemAsync('kv_frost_vault', JSON.stringify(fv));
         await SecureStore.setItemAsync('kv_vault_kind', 'cards_paper');
@@ -120,14 +120,14 @@ export const GenerateVaultScreen: React.FC<Props> = ({
         {_cam?.CameraView && camOk ? (
           <View style={{ height: 260, borderRadius: 12, overflow: 'hidden', marginVertical: 10 }}>
             <_cam.CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-              onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVCK1|')) takePaper(d); }} />
+              onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVCK1|') || d.startsWith('KVCK2|')) takePaper(d); }} />
           </View>
         ) : (
           <TouchableOpacity style={styles.secondary} onPress={async () => { try { const r = await _cam?.Camera?.requestCameraPermissionsAsync?.(); setCamOk(r?.status === 'granted'); } catch {} }}>
             <Text style={styles.secondaryText}>Turn on camera</Text>
           </TouchableOpacity>
         )}
-        <TextInput value={restoreText} onChangeText={setRestoreText} placeholder="or paste the KVCK1|… text" placeholderTextColor="#78716C" secureTextEntry autoCapitalize="none" autoCorrect={false}
+        <TextInput value={restoreText} onChangeText={setRestoreText} placeholder="or paste the KVCK|… text" placeholderTextColor="#78716C" secureTextEntry autoCapitalize="none" autoCorrect={false}
           style={{ borderWidth: 1, borderColor: '#78716C', borderRadius: 8, padding: 10, color: '#F5F5F4', marginTop: 10 }} />
         <TouchableOpacity style={[styles.primary, { marginTop: 10 }]} onPress={() => takePaper(restoreText)}>
           <Text style={styles.primaryText}>Use this paper</Text>

@@ -80,6 +80,7 @@ export interface VaultInfo {
   myPubkey: string;        // compressed 33-byte hex
   cosignerPubkey: string;  // compressed 33-byte hex
   aggXOnly: string;
+  p2sh?: boolean;          // KV_VAULT_P2SH: vault lives at the HASHED address (chain never shows the key)
   address: string;
   escrowScript: string;    // p2pkScript(aggXOnly)
   verificationCode: string; // both devices display; humans compare
@@ -96,9 +97,11 @@ export function deriveVault(params: {
   myPubkey: string;
   cosignerPubkey: string;
   network: KaspaNetwork;
+  p2sh?: boolean;          // KV_VAULT_P2SH: true = hashed address; MUST match what the vault was created with
 }): VaultInfo {
   const counter = vaultCounterFromId(params.vaultId);
   const agg = deriveAggregateKey(params.myPubkey, params.cosignerPubkey, counter);
+  const SQ = require('./kv_savings_core');
   return {
     vaultId: params.vaultId,
     counter,
@@ -106,8 +109,9 @@ export function deriveVault(params: {
     myPubkey: params.myPubkey,
     cosignerPubkey: params.cosignerPubkey,
     aggXOnly: agg.aggXOnly,
-    address: deriveAddress(agg.aggXOnly, params.network),
-    escrowScript: p2pkScript(agg.aggXOnly),
+    address: params.p2sh ? SQ.sqP2shAddress(agg.aggXOnly, params.network) : deriveAddress(agg.aggXOnly, params.network),
+    escrowScript: params.p2sh ? SQ.sqP2shScript(agg.aggXOnly) : p2pkScript(agg.aggXOnly),
+    ...(params.p2sh ? { p2sh: true } : {}),
     verificationCode: verificationCode(params.myPubkey, params.cosignerPubkey),
     createdAt: Date.now(),
   };
@@ -118,25 +122,31 @@ export function deriveVault(params: {
 // ---------------------------------------------------------------------------
 
 export interface VaultSetupPayload {
-  type: 'kvv_setup';
+  type: 'kvv_setup' | 'kvv_setup2';
   pubkey: string;
   vaultId: string;
   network: KaspaNetwork;
   name?: string;
+  pv: 1 | 2;               // KV_VAULT_P2SH: 2 = this phone derives the HASHED vault address
 }
 
+/** New phones emit kvv_setup2 (hashed vault). An un-updated phone cannot parse it, so a mixed
+ *  pair fails LOUDLY instead of the two phones silently deriving different addresses.
+ *  Pass legacy=true (responder mirroring an old phone) to emit the old payload. */
 export function makeVaultSetupQR(p: {
-  pubkey: string; vaultId: string; network: KaspaNetwork; name?: string;
+  pubkey: string; vaultId: string; network: KaspaNetwork; name?: string; legacy?: boolean;
 }): string {
-  const payload: VaultSetupPayload = { type: 'kvv_setup', ...p };
+  const { legacy, ...rest } = p;
+  const payload: VaultSetupPayload = { type: legacy ? 'kvv_setup' : 'kvv_setup2', ...rest, pv: legacy ? 1 : 2 };
   return JSON.stringify(payload);
 }
 
 export function parseVaultSetupQR(data: string): VaultSetupPayload | null {
   try {
     const obj = JSON.parse(data);
-    if (obj.type !== 'kvv_setup' || !obj.pubkey || !obj.vaultId || !obj.network) return null;
+    if ((obj.type !== 'kvv_setup' && obj.type !== 'kvv_setup2') || !obj.pubkey || !obj.vaultId || !obj.network) return null;
     if (typeof obj.pubkey !== 'string' || obj.pubkey.length !== 66) return null;
+    obj.pv = obj.type === 'kvv_setup2' ? 2 : 1;
     return obj as VaultSetupPayload;
   } catch { return null; }
 }
@@ -278,7 +288,8 @@ export function vaultVerifySpendTemplate(
     return { valid: false, error: 'Vault spend must have 1-2 outputs, saw ' + template.o.length };
   }
   for (let i = 0; i < template.o.length; i++) {
-    if (!isPureP2PK(template.o[i].s)) {
+    // KV_VAULT_P2SH: change back to a hashed vault is its own escrow script, not pure P2PK
+    if (template.o[i].s !== vault.escrowScript && !isPureP2PK(template.o[i].s)) {
       return { valid: false, error: 'Output ' + i + ' is not standard P2PK — possible covenant.' };
     }
   }
@@ -446,7 +457,8 @@ export function vaultAggregate(params: {
     signatures.push(sigHex);
   }
 
-  return { txBody: buildTxBody(template, signatures), signatures };
+  // KV_VAULT_P2SH: a hashed vault's inputs reveal the aggregate-key script at spend time
+  return { txBody: buildTxBody(template, signatures, vault.p2sh ? p2pkScript(agg.aggXOnly) : undefined), signatures };
 }
 
 // ============================================================================
@@ -543,17 +555,18 @@ export function parseAssembledResponse(payloadB64: string): SellerResponse | nul
 // and is dropped. Format: KVCK1|<vaultId>|<network>|<64-hex private key>
 // ============================================================================
 
-export function makePaperCosignKey(vaultId: string, network: KaspaNetwork): { privHex: string; pubkey: string; qr: string } {
+export function makePaperCosignKey(vaultId: string, network: KaspaNetwork, p2sh = false): { privHex: string; pubkey: string; qr: string } {
   const privHex = bytesToHex((_secp as any).utils.randomPrivateKey());
   const pubkey = bytesToHex(_secp.getPublicKey(hexToBytes(privHex), true));
-  return { privHex, pubkey, qr: 'KVCK1|' + vaultId + '|' + network + '|' + privHex };
+  // KVCK2 = the vault this key cosigns lives at a HASHED address (restore must re-derive it that way)
+  return { privHex, pubkey, qr: (p2sh ? 'KVCK2|' : 'KVCK1|') + vaultId + '|' + network + '|' + privHex };
 }
 
 /** Accepts the full KVCK1 QR text, or just the 64 hex characters (typed from paper). */
 export function parsePaperCosignKey(raw: string, vault: VaultInfo): { privHex: string } | { error: string } {
   const t = String(raw || '').trim();
   let privHex = '';
-  if (t.startsWith('KVCK1|')) {
+  if (t.startsWith('KVCK1|') || t.startsWith('KVCK2|')) {
     const [, vid, net, k] = t.split('|');
     if (vid !== vault.vaultId) return { error: 'This cosign key belongs to a different vault.' };
     if (net !== vault.network) return { error: 'This cosign key is for ' + net + ', the vault is on ' + vault.network + '.' };
@@ -578,23 +591,24 @@ export function paperCosignTemplate(vault: VaultInfo, privHex: string, template:
  *  plus the paper QR (which carries the vault id and network). Nothing secret is stored. */
 export function restorePaperVault(raw: string, myPubkey: string): { vault: VaultInfo } | { error: string } {
   const t = String(raw || '').trim();
-  if (!t.startsWith('KVCK1|')) return { error: 'Scan the cosign QR from your paper (it starts with KVCK1).' };
+  if (!t.startsWith('KVCK1|') && !t.startsWith('KVCK2|')) return { error: 'Scan the cosign QR from your paper (it starts with KVCK).' };
+  const p2sh = t.startsWith('KVCK2|'); // KV_VAULT_P2SH: KVCK2 vaults live at the hashed address
   const [, vid, net, k] = t.split('|');
   const privHex = String(k || '').toLowerCase();
   if (!vid || !/^[0-9a-f]{64}$/.test(privHex) || !['mainnet', 'testnet-10', 'testnet-11'].includes(String(net))) return { error: 'Not a valid cosign QR.' };
   let pub = '';
   try { pub = bytesToHex(_secp.getPublicKey(hexToBytes(privHex), true)); } catch { return { error: 'Invalid key.' }; }
   if (pub === myPubkey) return { error: 'That key is this phone\'s own key.' };
-  return { vault: { ...deriveVault({ vaultId: vid, myPubkey, cosignerPubkey: pub, network: net as KaspaNetwork }), paperCosign: true } };
+  return { vault: { ...deriveVault({ vaultId: vid, myPubkey, cosignerPubkey: pub, network: net as KaspaNetwork, p2sh }), paperCosign: true } };
 }
 
 /** Public facts from a paper cosign QR (vault id, network, cosign pubkey). The private key in
  *  it is used only to compute the pubkey and is not returned or stored. */
-export function paperQrPublic(raw: string): { vaultId: string; network: KaspaNetwork; pubkey: string } | { error: string } {
+export function paperQrPublic(raw: string): { vaultId: string; network: KaspaNetwork; pubkey: string; p2sh: boolean } | { error: string } {
   const t = String(raw || '').trim();
-  if (!t.startsWith('KVCK1|')) return { error: 'Scan the cosign QR from your paper (it starts with KVCK1).' };
+  if (!t.startsWith('KVCK1|') && !t.startsWith('KVCK2|')) return { error: 'Scan the cosign QR from your paper (it starts with KVCK).' };
   const [, vid, net, k] = t.split('|');
   if (!vid || !/^[0-9a-f]{64}$/i.test(String(k || '')) || !['mainnet', 'testnet-10', 'testnet-11'].includes(String(net))) return { error: 'Not a valid cosign QR.' };
-  try { return { vaultId: vid, network: net as KaspaNetwork, pubkey: bytesToHex(_secp.getPublicKey(hexToBytes(String(k).toLowerCase()), true)) }; }
+  try { return { vaultId: vid, network: net as KaspaNetwork, pubkey: bytesToHex(_secp.getPublicKey(hexToBytes(String(k).toLowerCase()), true)), p2sh: t.startsWith('KVCK2|') }; }
   catch { return { error: 'Invalid key.' }; }
 }

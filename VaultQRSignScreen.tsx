@@ -487,7 +487,7 @@ export const VaultQRSignScreen: React.FC<VaultQRSignScreenProps> = ({
               {CameraView && camGranted ? (
                 <View style={{ height: 260, borderRadius: 12, overflow: 'hidden', marginBottom: 10 }}>
                   <CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-                    onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVCK1|')) handlePaperKey(d); }} />
+                    onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVCK1|') || d.startsWith('KVCK2|')) handlePaperKey(d); }} />
                 </View>
               ) : null}
               <TextInput value={paperInput} onChangeText={setPaperInput} placeholder="or type the 64 characters" placeholderTextColor="#78716C"

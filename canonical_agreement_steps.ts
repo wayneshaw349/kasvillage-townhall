@@ -431,6 +431,13 @@ export function p2pkScript(xOnlyHex: string): string {
   return '20' + xOnlyHex + 'ac';
 }
 
+/** KV_VAULT_P2SH: the hashed (P2SH) wrap of this key's P2PK script - unkeyed blake2b-256,
+ *  OpBlake2b <hash32> OpEqual (rusty-kaspa standard.rs). The chain shows only the hash. */
+export function p2shOfP2pk(xOnlyHex: string): string {
+  const { bytesToHex: b2h, hexToBytes: h2b } = require('@noble/hashes/utils');
+  return 'aa20' + b2h(blake2b(h2b(p2pkScript(xOnlyHex)), { dkLen: 32 })) + '87';
+}
+
 /**
  * [L-GUARD] Assert the signing-side aggregate key matches the escrow script being spent.
  * If the counter (or pubkey set) used at signing diverges from the one used at address
@@ -446,9 +453,10 @@ export function assertLMatch(
   counter?: number
 ): void {
   const expected = p2pkScript(agg.aggXOnly);
+  const expectedP2sh = p2shOfP2pk(agg.aggXOnly); // KV_VAULT_P2SH: hashed vaults bind to the same key
   for (let gi = 0; gi < templateInputs.length; gi++) {
     const got = (templateInputs[gi] && templateInputs[gi].s) || '';
-    if (got !== expected) {
+    if (got !== expected && got !== expectedP2sh) {
       throw new Error(
         '[L-MISMATCH] ' + fnName + ': input ' + gi + ' escrow script does not match the aggregate key derived at signing time. ' +
         'counter=' + String(counter) + ' derived=' + expected.slice(0, 20) + '... input=' + got.slice(0, 20) + '... ' +
@@ -1040,8 +1048,9 @@ export function classifyScript(scriptPubKey: string): {
  * Build Kaspa signatureScript from a 64-byte Schnorr signature.
  * Format: 0x41 (length=65) + 64-byte sig + 0x01 (SIGHASH_ALL)
  */
-export function buildSignatureScript(sigHex: string): string {
-  return '41' + sigHex + '01';
+export function buildSignatureScript(sigHex: string, redeemHex?: string): string {
+  // KV_VAULT_P2SH: a hashed input reveals its script after the signature (sig push, script push)
+  return '41' + sigHex + '01' + (redeemHex ? '22' + redeemHex : '');
 }
 
 /**
@@ -1049,14 +1058,15 @@ export function buildSignatureScript(sigHex: string): string {
  */
 export function buildTxBody(
   template: TxTemplate,
-  signatures: string[]  // one sigHex per input
+  signatures: string[],  // one sigHex per input
+  redeemHex?: string     // KV_VAULT_P2SH: set for hashed-vault inputs
 ): object {
   return {
     transaction: {
       version: 0,
       inputs: template.u.map((u, i) => ({
         previousOutpoint: { transactionId: u.t, index: u.i },
-        signatureScript: buildSignatureScript(signatures[i]),
+        signatureScript: buildSignatureScript(signatures[i], redeemHex),
         sequence: '0',
         sigOpCount: 1,
       })),
