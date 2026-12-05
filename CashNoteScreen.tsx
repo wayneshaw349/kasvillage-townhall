@@ -132,7 +132,7 @@ export const CashNoteScreen: React.FC<{ onClose: () => void; initialMode?: 'home
   const camera = (
     _cam?.CameraView && camOk ? (
       <View style={st.cam}><_cam.CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVCN1|')) onScanned(d); }} /></View>
+        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVCN1|') || d.startsWith('KVCN2|')) onScanned(d); }} /></View>
     ) : (<TouchableOpacity style={st.sec} onPress={askCamera}><Text style={st.secT}>Turn on camera</Text></TouchableOpacity>)
   );
 

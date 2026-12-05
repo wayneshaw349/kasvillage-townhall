@@ -49,7 +49,12 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
 
   // Block screenshots while QRs exist on this phone (print + verify steps).
   useEffect(() => {
-    if (mode !== 'print' && mode !== 'verify') return;
+    if (mode !== 'print' && mode !== 'verify') {
+      // Belt-and-braces: on every other screen, force the shield OFF. A stuck shield renders the
+      // whole screen black on iOS (seen once after verify), with the buttons invisible.
+      (async () => { try { const SC = await import('expo-screen-capture'); await SC.allowScreenCaptureAsync('kv-savings-qr'); } catch {} })();
+      return;
+    }
     let cancelled = false; let SCm: any = null; // KV_SAVINGS_QR: cleanup may run before the async block finishes
     (async () => { try { const SC = await import('expo-screen-capture'); SCm = SC; await SC.preventScreenCaptureAsync('kv-savings-qr'); if (cancelled) SC.allowScreenCaptureAsync('kv-savings-qr').catch(() => {}); } catch {} })();
     return () => { cancelled = true; if (SCm) SCm.allowScreenCaptureAsync('kv-savings-qr').catch(() => {}); };

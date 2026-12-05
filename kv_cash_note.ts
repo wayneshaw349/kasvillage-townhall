@@ -8,13 +8,17 @@
 // phone so a lost or unused note can be reclaimed.
 // QR text:  KVCN1|<net>|<64-hex private key>|<printed sompi>|<8-hex checksum>
 //   (older 4-field notes without the printed amount still redeem)
+// KVCN2 (quantum-hardened): same fields, prefix KVCN2. The note's coins sit at the
+// key's HASHED (P2SH) address, so the chain never shows a public key while the
+// note circulates. The checksum covers the prefix, so a swapped prefix is refused.
+// Old KVCN1 notes keep redeeming unchanged.
 // ============================================================================
 
 import * as SecureStore from 'expo-secure-store';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
-import { sqSignSweepBack, sqXonlyFromAddress, SqNet } from './kv_savings_core';
+import { sqSignSweepBack, sqXonlyFromAddress, sqP2shAddress, SqNet } from './kv_savings_core';
 import { fetchUtxos, broadcast, txLanded, sqHotAddress, sqActiveNet, sqTutorial, kvArchivePush, kvArchiveSweep, kvArchiveList, SQ_API } from './kv_savings_qr';
 import { kvAddressValid } from './kaspa_rest_tx';
 
@@ -25,22 +29,26 @@ const NO_PASSCODE = 'Could not save the note key securely on this phone. Set a d
 const SECRET_OPTS = { keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY } as any;
 export const CN_MIN_SOMPI = 10_000_000n; // 0.1 KAS
 
-export interface CnSession { v: 1; net: SqNet; priv: string; addr: string; sompi: string; stage: 'created' | 'funded' | 'returning'; qr: string; createdAt: number;
-  hot?: string; hotXonly?: string; returnTxId?: string; returnAt?: number; } // KV_CASH_NOTE: hot wallet fixed at create
+export interface CnSession { v: 1 | 2; net: SqNet; priv: string; addr: string; sompi: string; stage: 'created' | 'funded' | 'returning'; qr: string; createdAt: number;
+  hot?: string; hotXonly?: string; returnTxId?: string; returnAt?: number; } // KV_CASH_NOTE: hot wallet fixed at create; v2 = hashed (P2SH) address
 export interface CnRow { addr: string; net: SqNet; sompi: string; createdAt: number; status?: 'unredeemed' | 'redeemed' | 'unknown'; }
 
 const hrp = (net: string) => (net.startsWith('testnet') ? 'kaspatest' : 'kaspa');
+const xonlyOf = (priv: string) => bytesToHex(secp256k1.getPublicKey(hexToBytes(priv), true).slice(1));
 const addrOf = (priv: string, net: string) => require('./wallet_registration_v2').kaspaAddressFromXOnly(secp256k1.getPublicKey(hexToBytes(priv), true).slice(1), hrp(net)) as string;
+const addrOf2 = (priv: string, net: string) => sqP2shAddress(xonlyOf(priv), net as SqNet); // KVCN2: hashed address
 const chk = (s: string) => bytesToHex(sha256(new TextEncoder().encode(s))).slice(0, 8);
-export const cnQr = (net: string, priv: string, sompi?: bigint) => { const b = 'KVCN1|' + net + '|' + priv + (sompi !== undefined ? '|' + sompi.toString() : ''); return b + '|' + chk(b); };
+/** New notes are KVCN2: funded at the key's hashed address. */
+export const cnQr = (net: string, priv: string, sompi?: bigint) => { const b = 'KVCN2|' + net + '|' + priv + (sompi !== undefined ? '|' + sompi.toString() : ''); return b + '|' + chk(b); };
 
-export function cnParse(raw: string): { error: string } | { net: SqNet; priv: string; addr: string; printedSompi?: bigint } {
+export function cnParse(raw: string): { error: string } | { net: SqNet; priv: string; addr: string; p2sh: boolean; printedSompi?: bigint } {
   const p = String(raw || '').trim().split('|');
-  if ((p.length !== 4 && p.length !== 5) || p[0] !== 'KVCN1') return { error: 'Not a KasVillage cash note.' };
+  if ((p.length !== 4 && p.length !== 5) || (p[0] !== 'KVCN1' && p[0] !== 'KVCN2')) return { error: 'Not a KasVillage cash note.' };
+  const p2sh = p[0] === 'KVCN2';
   if (!['mainnet', 'testnet-10', 'testnet-11'].includes(p[1])) return { error: 'Unknown network on the note.' };
   if (!/^[0-9a-f]{64}$/.test(p[2]) || chk(p.slice(0, -1).join('|')) !== p[p.length - 1]) return { error: 'Damaged note (checksum).' };
   if (p.length === 5 && !/^\d{1,19}$/.test(p[3])) return { error: 'Damaged note (amount).' };
-  try { return { net: p[1] as SqNet, priv: p[2], addr: addrOf(p[2], p[1]), printedSompi: p.length === 5 ? BigInt(p[3]) : undefined }; } catch { return { error: 'Invalid key on the note.' }; }
+  try { return { net: p[1] as SqNet, priv: p[2], addr: p2sh ? addrOf2(p[2], p[1]) : addrOf(p[2], p[1]), p2sh, printedSompi: p.length === 5 ? BigInt(p[3]) : undefined }; } catch { return { error: 'Invalid key on the note.' }; }
 }
 
 export async function cnLoadSession(): Promise<CnSession | null> { try { const r = await SecureStore.getItemAsync(SESSION_KEY); return r ? JSON.parse(r) : null; } catch { return null; } }
@@ -58,7 +66,7 @@ async function withOp<T>(busyResult: T, fn: () => Promise<T>): Promise<T> { if (
 let listChain: Promise<any> = Promise.resolve();
 function withList<T>(fn: () => Promise<T>): Promise<T> { const r = listChain.then(fn, fn); listChain = r.catch(() => {}); return r; }
 async function archiveSession(s: CnSession, reason: string) {
-  await kvArchivePush(ARCHIVE_KEY, { addr: s.addr, net: s.net, priv: s.priv, hotXonly: s.hotXonly, reason, time: Date.now() });
+  await kvArchivePush(ARCHIVE_KEY, { addr: s.addr, net: s.net, priv: s.priv, hotXonly: s.hotXonly, ...(s.v === 2 ? { p2sh: true } : {}), reason, time: Date.now() });
   await SecureStore.deleteItemAsync(SESSION_KEY);
 }
 export function cnArchiveList() { return kvArchiveList(ARCHIVE_KEY); }
@@ -97,8 +105,8 @@ async function createOnce(sompi: bigint): Promise<{ error?: string }> {
   const hot = await sqHotAddress(); const hotXonly = sqXonlyFromAddress(hot);
   if (!hotXonly) return { error: 'Your hot wallet address is not a standard address - a note could not be reclaimed to it.' };
   const b = (secp256k1 as any).utils.randomPrivateKey() as Uint8Array; const priv = bytesToHex(b); b.fill(0);
-  const addr = addrOf(priv, net);
-  try { await saveSession({ v: 1, net, priv, addr, sompi: sompi.toString(), stage: 'created', qr: cnQr(net, priv, sompi), createdAt: Date.now(), hot, hotXonly }); }
+  const addr = addrOf2(priv, net); // KVCN2: the chain shows only a hash while the note circulates
+  try { await saveSession({ v: 2, net, priv, addr, sompi: sompi.toString(), stage: 'created', qr: cnQr(net, priv, sompi), createdAt: Date.now(), hot, hotXonly }); }
   catch (e: any) { return { error: String(e?.message || e) }; }
   const chk = await cnLoadSession(); if (!chk || chk.priv !== priv) return { error: 'Could not save the note key - nothing was sent. Try again.' };
   const r = await require('./kasvillage_cold_wallet').sendKASWithHybridSig(addr, sompi, 'Cash note');
@@ -146,7 +154,7 @@ async function reclaimOnce(): Promise<{ error?: string; done?: boolean; pending?
     return { done: true };
   }
   const x = s.hotXonly || sqXonlyFromAddress(await sqHotAddress());
-  const r = sqSignSweepBack(s.priv, funded, x); if ('error' in r) return { error: r.error };
+  const r = sqSignSweepBack(s.priv, funded, x, s.v === 2); if ('error' in r) return { error: r.error };
   s.stage = 'returning'; s.returnTxId = r.txId; s.returnAt = Date.now();
   try { await saveSession(s); } catch (e: any) { return { error: String(e?.message || e) }; }
   const b = await broadcast(s.net, r.tx, r.txId);
@@ -184,7 +192,7 @@ export async function cnRedeem(raw: string, toAddress: string): Promise<{ error?
   const x = sqXonlyFromAddress(to); if (!x) return { error: 'Only standard kaspa: addresses can receive a note.' };
   const coins = await fetchUtxos(p.net, p.addr);
   if (!coins.length) return { error: 'This note is empty - it was already redeemed.' };
-  const r = sqSignSweepBack(p.priv, coins, x); if ('error' in r) return { error: r.error };
+  const r = sqSignSweepBack(p.priv, coins, x, p.p2sh); if ('error' in r) return { error: r.error };
   const b = await broadcast(p.net, r.tx, r.txId);
   if (!b.ok) return { error: b.error, maybe: b.maybe };
   return { txId: r.txId, sompi: BigInt(r.tx.outputs[0].amount) };
