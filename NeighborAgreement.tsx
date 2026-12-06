@@ -3256,14 +3256,14 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const buyerCounter = (agreement as any)?.frostCounter ?? (agreement as any)?.KVFrostCounter ?? (agreement as any)?.['KV-FrostCounter'];
           console.log('[Seller-Counter-DEBUG] buyerCounter=', buyerCounter, 'agrKeys=', Object.keys(agreement || {}).join(','));
           if (buyerCounter !== undefined && buyerCounter !== null) {
-            const directFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter, p2sh: kvIsHashedAddr(String((agreement as any)?.frostAddress || '')) }); // KV_ESCROW_P2SH
+            const directFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
             frostData = directFrost;
             console.log('[Seller-Counter] Using buyer counter (priority):', buyerCounter, directFrost.address.slice(0,30));
           } else if (frostData) {
             console.log('[Seller-Reuse] Skipping L1 scan (already have FROST)');
           } else {
           for (let _sc = 0; _sc < 25; _sc++) {
-            const _sCand = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _sc, p2sh: kvIsHashedAddr(String((agreement as any)?.frostAddress || '')) }); // KV_ESCROW_P2SH
+            const _sCand = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _sc, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
             try {
               const _sbr = await fetch(_sApi + '/addresses/' + _sCand.address + '/balance');
               if (_sbr.ok) {
@@ -3273,7 +3273,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               } else { frostData = _sCand; break; }
             } catch { frostData = _sCand; break; }
           }
-          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: 0, p2sh: kvIsHashedAddr(String((agreement as any)?.frostAddress || '')) }); // KV_ESCROW_P2SH
+          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: 0, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
           }
           console.log('[Neighbor] Inbox FROST address:', frostData.address);
           laUpsert({ agrId, frostAddress: frostData.address, frostCounter: frostData.frostCounter }).catch(() => {}); /* FILL-FROSTADDR */
@@ -3871,7 +3871,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         else { Alert.alert('Not Your Agreement', 'Neither party in this proposal matches your wallet.'); setIsLoading(false); return; }
                         const _net = _p.network || 'testnet-10';
                         // Counter comes from the paste — no 0..25 scan, no Arweave lookup.
-                        const _fd = deriveFrostAddressLocal({ pubkeyA: _bPk, pubkeyB: _sPk, network: _net as any, agreementId: _p.agrId, frostCounter: _p.frostCounter, p2sh: kvIsHashedAddr(String((_p as any).frostAddress || (_p as any).frost_address || '')) }); // KV_ESCROW_P2SH
+                        const _fd = deriveFrostAddressLocal({ pubkeyA: _bPk, pubkeyB: _sPk, network: _net as any, agreementId: _p.agrId, frostCounter: _p.frostCounter, p2sh: (((_p as any).escrowForm === 'p2sh') || kvIsHashedAddr(String((_p as any).frostAddress || (_p as any).frost_address || ''))) }); // KV_ESCROW_P2SH
                         const _api = _net.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                         const _bAmt = Number(_p.buyerAmountSompi || 0);
                         const _sAmt = Number(_p.sellerAmountSompi || 0);
@@ -4258,7 +4258,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                 if (match) { handleAcceptFromInbox(match); }
                                 else {
                                   // Direct accept from clipboard data
-                                  const fakeAgr = { agreementId: parsed.agrId, agreement_id: parsed.agrId, pubkey: parsed.buyerPubkey || "", counterpartyPubkey: parsed.sellerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0), buyerAmountSompi: Number(parsed.buyerAmountSompi || 0), sellerAmountSompi: Number(parsed.sellerAmountSompi || 0), description: parsed.description || "", network: parsed.network || "testnet-10", status: "Proposed", partyA: { pubkey: parsed.buyerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0) } , frostCounter: parsed.frostCounter, timeoutN: Number(parsed.timeoutN || 0) };
+                                  const fakeAgr = { agreementId: parsed.agrId, agreement_id: parsed.agrId, pubkey: parsed.buyerPubkey || "", counterpartyPubkey: parsed.sellerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0), buyerAmountSompi: Number(parsed.buyerAmountSompi || 0), sellerAmountSompi: Number(parsed.sellerAmountSompi || 0), description: parsed.description || "", network: parsed.network || "testnet-10", status: "Proposed", partyA: { pubkey: parsed.buyerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0) } , frostCounter: parsed.frostCounter, timeoutN: Number(parsed.timeoutN || 0), escrowForm: parsed.escrowForm };
                                   handleAcceptFromInbox(fakeAgr);
                                 }
                               }}
@@ -4701,6 +4701,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                             timeoutN: Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN),
                             buyerPrivKeyHex: _wallet?.privKeyHex || '', frostCounter: (contract.frostData ? contract.frostData.frostCounter : undefined) ?? 0,
                             agreementType: (agreementType === 'simple' ? 'simple' : 'trade'), /* TYPE-FIELD: collateral vs trade travels in the signed proposal */
+                            escrowForm: (kvIsHashedAddr(contract.multisigAddress || contract.frostData?.address || '') ? 'p2sh' : 'p2pk') as any, /* KV_ESCROW_P2SH */
                             description: (contract.itemDescription || '') + (contract.shippingCenter ? ' - Ship to: ' + contract.shippingCenter : ''),
                           });
                           Clipboard.setStringAsync(shareText);

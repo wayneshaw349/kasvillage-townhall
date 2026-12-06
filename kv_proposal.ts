@@ -48,6 +48,7 @@ export interface KVProposal {
   buyerPubkeyRaw?: string;
   timeoutN?: number;          // refund timeout in DAA blocks (buyer sets)
   agreementType?: 'simple' | 'trade'; // simple = collateral (return-both on fulfill); trade = payout to seller
+  escrowForm?: 'p2sh' | 'p2pk';       // KV_ESCROW_P2SH: which escrow form the buyer derived (hashed vs classic)
   valid?: boolean;
   error?: string;
 }
@@ -68,12 +69,13 @@ export function generateProposal(params: {
   sellerPubkey?: string;
   timeoutN?: number;
   agreementType?: 'simple' | 'trade';
+  escrowForm?: 'p2sh' | 'p2pk';   // KV_ESCROW_P2SH: travels in the signed body so the seller derives the same form
 }): string {
   const desc = (params.description || 'Agreement').replace(/[|\n\r]/g, ' ').trim();
-  
+
   const _body = ['KV', params.agrId, params.buyerAddress, params.sellerAddress,
     params.buyerAmountSompi.toString(), params.sellerAmountSompi.toString(),
-    params.network, params.buyerR, params.verificationCode, desc, (params as any).buyerPubkey || '', String((params as any).frostCounter ?? ''), (params as any).sellerPubkey || '', String((params as any).timeoutN ?? ''), ((params as any).agreementType === 'simple' ? 'simple' : 'trade')].join('|');
+    params.network, params.buyerR, params.verificationCode, desc, (params as any).buyerPubkey || '', String((params as any).frostCounter ?? ''), (params as any).sellerPubkey || '', String((params as any).timeoutN ?? ''), ((params as any).agreementType === 'simple' ? 'simple' : 'trade'), ((params as any).escrowForm === 'p2sh' ? 'p2sh' : 'p2pk')].join('|');
   let _sig = '';
   try {
     if ((params as any).buyerPrivKeyHex) {
@@ -104,8 +106,12 @@ export function parseProposal(text: string): KVProposal | null {
   const _p14 = parts[14] || '';
   const _hasType = (_p14 === 'simple' || _p14 === 'trade');
   proposal.agreementType = _hasType ? (_p14 as 'simple' | 'trade') : undefined;
-  const _sig = _hasType ? (parts[15] || '') : _p14;
-  const _bodyOnly = parts.slice(1, _hasType ? 15 : 14).join('|');
+  /* KV_ESCROW_P2SH v3: parts[15] = 'p2sh'|'p2pk' (signed), sig moves to parts[16]. Older pastes: parts[15] is the sig. */
+  const _p15 = parts[15] || '';
+  const _hasForm = _hasType && (_p15 === 'p2sh' || _p15 === 'p2pk');
+  proposal.escrowForm = _hasForm ? (_p15 as 'p2sh' | 'p2pk') : undefined;
+  const _sig = _hasForm ? (parts[16] || '') : (_hasType ? (parts[15] || '') : _p14);
+  const _bodyOnly = parts.slice(1, _hasForm ? 16 : (_hasType ? 15 : 14)).join('|');
 
   proposal.buyerPubkey = proposal.buyerPubkeyRaw || addressToPubkey(proposal.buyerAddress);
   proposal.sellerPubkey = sellerPubkeyRaw || addressToPubkey(proposal.sellerAddress);

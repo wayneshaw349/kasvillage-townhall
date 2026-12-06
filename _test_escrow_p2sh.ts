@@ -66,5 +66,26 @@ console.log('3. foreign hashed escrow refused by the cosigner L-guard');
   ok('cosigning a foreign hash refused', refused);
 }
 
+console.log('4. paste proposal carries the escrow form');
+{
+  const P = require('./kv_proposal');
+  const base = { buyerPrivKeyHex: bPriv, buyerPubkey: bPub, sellerPubkey: sPub, agrId: AGR, buyerAddress: 'kaspa:qp7592kfylul443ee5950xe7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx', sellerAddress: 'kaspa:qqp6m6cd5r3jdpehk4y6l8k4v275upr7lc8qpvsxde5a2gkg2hx2s3ekukcs2', buyerAmountSompi: 600000000, sellerAmountSompi: 500000000, network: 'mainnet', buyerR: bPub, verificationCode: require('./frost_complete').generateVerificationCode(bPub, sPub), description: 'Cat', frostCounter: 1408711188, timeoutN: 1130, agreementType: 'trade' as const };
+  const t2 = P.generateProposal({ ...base, escrowForm: 'p2sh' });
+  const r2 = P.parseProposal(t2);
+  ok('new paste parses with form p2sh + valid signature', !!r2 && r2.valid !== false && r2.escrowForm === 'p2sh' && r2.frostCounter === 1408711188);
+  const t1 = P.generateProposal(base); // form omitted -> p2pk token still signed
+  const r1 = P.parseProposal(t1);
+  ok('form defaults to p2pk and signs valid', !!r1 && r1.valid !== false && r1.escrowForm === 'p2pk');
+  // an OLD-format paste (no form token at all) still parses, form undefined
+  const oldBody = t1.split('|'); oldBody.splice(15, 1); // drop the form token -> old v2 shape (sig now misplaced, resign)
+  const oldPaste = (() => { const body = oldBody.slice(0, 15).join('|'); const sig = require('@noble/curves/secp256k1').secp256k1.sign(require('@noble/hashes/sha256').sha256(new TextEncoder().encode('KV_SIG_V1:' + body.split('|').slice(1).join('|'))), hexToBytes(bPriv)).toCompactRawBytes(); return body + '|' + bytesToHex(sig); })();
+  const r0 = P.parseProposal(oldPaste);
+  ok('old-format paste still parses (form undefined)', !!r0 && r0.valid !== false && r0.escrowForm === undefined);
+  // tampered form token breaks the signature
+  const evil = t2.replace('|p2sh|', '|p2pk|');
+  const re = P.parseProposal(evil);
+  ok('tampered form token fails the signature gate', !!re && re.valid === false);
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
