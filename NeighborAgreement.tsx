@@ -104,7 +104,7 @@ import {// Types
   // High-level
   exchangePubkeys,
   createFrostAgreement,
-  cleanup as cleanupFrost, aggregateToAddress} from './frost_complete';
+  cleanup as cleanupFrost, aggregateToAddress, kvIsHashedAddr} from './frost_complete';
 import { buildRecord as srBuild, signRecord as srSign, verifyRecordSig as srVerify, appendRecord as srAppend, descHash as srDescHash } from './stat_records';
 import { validateEscrowDestination } from './frost_complete';
 import { sendPushToCounterparty } from './push_notifications';
@@ -155,6 +155,7 @@ import {
   cosignKillTemplate,
   verifyKillTemplate,
   p2pkScript,
+  escrowScriptForAddress,
   buildReleaseTemplate as buildReleaseTemplateFn,
   computeReleaseOutputs,
   ReleaseMode,
@@ -2063,7 +2064,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
           let frostData: any = null;
           const _frostApi = network.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
           for (let _n = 0; _n < 1; _n++) { // PASTE-ONLY: pin buyer to counter-0 (qppw56), no scan-away
-            const _candidate = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: _n });
+            const _candidate = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: _n, p2sh: true }); // KV_ESCROW_P2SH: new escrows are hashed
             try {
               const _br = await fetch(_frostApi + '/addresses/' + _candidate.address + '/balance');
               if (_br.ok) {
@@ -2073,7 +2074,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
               } else { frostData = _candidate; break; }
             } catch { frostData = _candidate; break; }
           }
-          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: 0 });
+          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: 0, p2sh: true }); // KV_ESCROW_P2SH
           
           const verificationCode = generateVerificationCode(
             contract.buyerPubkey, 
@@ -3240,7 +3241,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
                 if (Array.isArray(_reuseUtxos) && _reuseUtxos.length >= 1) {
                   // Find which counter produces this address
                   for (let _rc = 0; _rc < 25; _rc++) {
-                    const _rcFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _rc });
+                    const _rcFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _rc, p2sh: kvIsHashedAddr(agrFrostAddr) }); // KV_ESCROW_P2SH: match the claimed form
                     if (_rcFrost.address === agrFrostAddr) {
                       frostData = _rcFrost;
                       console.log('[Seller-Reuse] FROST reused from Arweave, counter:', _rc, agrFrostAddr.slice(0,30), 'UTXOs:', _reuseUtxos.length);
@@ -3255,14 +3256,14 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const buyerCounter = (agreement as any)?.frostCounter ?? (agreement as any)?.KVFrostCounter ?? (agreement as any)?.['KV-FrostCounter'];
           console.log('[Seller-Counter-DEBUG] buyerCounter=', buyerCounter, 'agrKeys=', Object.keys(agreement || {}).join(','));
           if (buyerCounter !== undefined && buyerCounter !== null) {
-            const directFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter });
+            const directFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter, p2sh: kvIsHashedAddr(String((agreement as any)?.frostAddress || '')) }); // KV_ESCROW_P2SH
             frostData = directFrost;
             console.log('[Seller-Counter] Using buyer counter (priority):', buyerCounter, directFrost.address.slice(0,30));
           } else if (frostData) {
             console.log('[Seller-Reuse] Skipping L1 scan (already have FROST)');
           } else {
           for (let _sc = 0; _sc < 25; _sc++) {
-            const _sCand = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _sc });
+            const _sCand = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _sc, p2sh: kvIsHashedAddr(String((agreement as any)?.frostAddress || '')) }); // KV_ESCROW_P2SH
             try {
               const _sbr = await fetch(_sApi + '/addresses/' + _sCand.address + '/balance');
               if (_sbr.ok) {
@@ -3272,7 +3273,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               } else { frostData = _sCand; break; }
             } catch { frostData = _sCand; break; }
           }
-          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: 0 });
+          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: 0, p2sh: kvIsHashedAddr(String((agreement as any)?.frostAddress || '')) }); // KV_ESCROW_P2SH
           }
           console.log('[Neighbor] Inbox FROST address:', frostData.address);
           laUpsert({ agrId, frostAddress: frostData.address, frostCounter: frostData.frostCounter }).catch(() => {}); /* FILL-FROSTADDR */
@@ -3412,7 +3413,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               const _rDag = await fetch(_sApi + '/info/blockdag');
               const _rNow = BigInt((_rDag.ok ? await _rDag.json() : {})?.virtualDaaScore || 0);
               if (_rNow === 0n) { Alert.alert('Error', 'Could not read the current DAA score. Nothing was sent.'); setIsLoading(false); setAcceptingId(null); return; }
-              const _escrowScript = p2pkScript((frostData.aggregatedPubkey || '').slice(2));
+              const _escrowScript = escrowScriptForAddress((frostData.aggregatedPubkey || '').slice(2), frostData.address); // KV_ESCROW_P2SH: form follows the address
               const _refund = buildSellerRefund({
                 sellerPrivKeyHex: wallet.privKeyHex,
                 sellerPubkey: myPubkey,
@@ -3870,7 +3871,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         else { Alert.alert('Not Your Agreement', 'Neither party in this proposal matches your wallet.'); setIsLoading(false); return; }
                         const _net = _p.network || 'testnet-10';
                         // Counter comes from the paste — no 0..25 scan, no Arweave lookup.
-                        const _fd = deriveFrostAddressLocal({ pubkeyA: _bPk, pubkeyB: _sPk, network: _net as any, agreementId: _p.agrId, frostCounter: _p.frostCounter });
+                        const _fd = deriveFrostAddressLocal({ pubkeyA: _bPk, pubkeyB: _sPk, network: _net as any, agreementId: _p.agrId, frostCounter: _p.frostCounter, p2sh: kvIsHashedAddr(String((_p as any).frostAddress || (_p as any).frost_address || '')) }); // KV_ESCROW_P2SH
                         const _api = _net.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                         const _bAmt = Number(_p.buyerAmountSompi || 0);
                         const _sAmt = Number(_p.sellerAmountSompi || 0);
@@ -4771,7 +4772,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _dag = await fetch(_api + '/info/blockdag');
                               const _now = BigInt((_dag.ok ? await _dag.json() : {})?.virtualDaaScore || 0);
                               if (_now === 0n) { Alert.alert('Error', 'Could not read the current DAA score — cannot check the timeout.'); setIsLoading(false); return; }
-                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return p2pkScript(_pkA.length === 66 ? _pkA.slice(2) : _pkA); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
+                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return escrowScriptForAddress(_pkA.length === 66 ? _pkA.slice(2) : _pkA, contract.multisigAddress || ''); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
                               const _N = BigInt(Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN));
                               // predictedTxId is the seller's own prediction — the buyer cannot recompute it
                               // (they don't know the seller's UTXO selection). Lying there only breaks the
@@ -4847,7 +4848,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               if (!_pred || _in?.previousOutpoint?.index !== 0) { Alert.alert('Invalid', 'Kill tx does not spend an escrow output at index 0.'); return; }
                               if ((_kt.transaction.inputs || []).length !== 1 || (_kt.transaction.outputs || []).length !== 1) { Alert.alert('Invalid', 'Kill tx must have exactly 1 input and 1 output.'); return; }
                               // It must pay back into the escrow, never to a person.
-                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return p2pkScript(_pkA.length === 66 ? _pkA.slice(2) : _pkA); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
+                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return escrowScriptForAddress(_pkA.length === 66 ? _pkA.slice(2) : _pkA, contract.multisigAddress || ''); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
                               const _outScript = _out?.scriptPublicKey?.scriptPublicKey || _out?.scriptPublicKey || '';
                               if (String(_outScript) !== _esc) { Alert.alert('Rejected', 'The kill tx does not return the collateral to the escrow. Do not fund.'); return; }
                               if (Number(_kt.transaction.lockTime || 0) !== 0) { Alert.alert('Rejected', 'The kill tx has a lockTime — it must be broadcastable immediately.'); return; }

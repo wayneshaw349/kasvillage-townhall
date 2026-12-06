@@ -85,7 +85,11 @@ export interface FrostAddress {
   sessionId: string;
   verificationCode: string;
   createdAt: number;
+  p2sh?: boolean;          // KV_ESCROW_P2SH: escrow lives at the HASHED address (chain never shows the key)
 }
+
+/** KV_ESCROW_P2SH: a Kaspa address whose first payload character is 'p' is a hashed (ScriptHash) address. */
+export const kvIsHashedAddr = (a: string): boolean => (String(a || '').split(':')[1] || '')[0] === 'p';
 
 export interface FrostPartialSig {
   partialSig: string;
@@ -151,12 +155,14 @@ export function deriveAggregatePubkey(pubkeyA: string, pubkeyB: string, agreemen
   return bytesToHex(P_agg.toRawBytes(true)); // 33-byte compressed pubkey
 }
 
-export function aggregateToAddress(aggregatePubkey: string, network: KaspaNetwork): string {
+export function aggregateToAddress(aggregatePubkey: string, network: KaspaNetwork, p2sh = false): string {
   const prefix = network === 'mainnet' ? 'kaspa' : 'kaspatest';
   // aggregatePubkey is a real 33-byte compressed EC point
   // Use x-only (32 bytes) for P2PK address · looks like a normal Kaspa address
   const aggBytes = hexToBytes(aggregatePubkey);
   const xOnlyBytes = aggBytes.length === 33 ? aggBytes.slice(1) : aggBytes;
+  // KV_ESCROW_P2SH: hashed escrow - the chain shows blake2b-256 of the script, never the key
+  if (p2sh) return require('./kv_savings_core').sqP2shAddress(bytesToHex(xOnlyBytes), network);
 
   const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
   function kaspaPolymod(values: number[]): bigint {
@@ -208,6 +214,7 @@ export function deriveFrostAddressLocal(params: {
   pubkeyB: string;
   network: KaspaNetwork;
   agreementId?: string;
+  p2sh?: boolean;          // KV_ESCROW_P2SH: MUST match the form the agreement was created with
 }): FrostAddress {
   const { pubkeyA, pubkeyB, network, agreementId } = params;
   let frostCounter = params.frostCounter; // agrNonceDerived
@@ -216,7 +223,7 @@ export function deriveFrostAddressLocal(params: {
   }
   const [pk1, pk2] = [pubkeyA, pubkeyB].sort();
   const aggregatedPubkey = deriveAggregatePubkey(pk1, pk2, agreementId, frostCounter);
-  const address = aggregateToAddress(aggregatedPubkey, network);
+  const address = aggregateToAddress(aggregatedPubkey, network, !!params.p2sh);
   const verificationCode = generateVerificationCode(pk1, pk2);
 
   return {
@@ -229,6 +236,7 @@ export function deriveFrostAddressLocal(params: {
     sessionId: agreementId || `FROST_${Date.now()}`,
     verificationCode,
     createdAt: Date.now(),
+    ...(params.p2sh ? { p2sh: true } : {}),
   };
 }
 

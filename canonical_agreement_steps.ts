@@ -438,6 +438,12 @@ export function p2shOfP2pk(xOnlyHex: string): string {
   return 'aa20' + b2h(blake2b(h2b(p2pkScript(xOnlyHex)), { dkLen: 32 })) + '87';
 }
 
+/** KV_ESCROW_P2SH: the escrow script in the form the given ADDRESS uses (hashed 'kaspa:p…' or classic). */
+export function escrowScriptForAddress(aggXOnlyHex: string, address: string): string {
+  const first = (String(address || '').split(':')[1] || '')[0];
+  return first === 'p' ? p2shOfP2pk(aggXOnlyHex) : p2pkScript(aggXOnlyHex);
+}
+
 /**
  * [L-GUARD] Assert the signing-side aggregate key matches the escrow script being spent.
  * If the counter (or pubkey set) used at signing diverges from the one used at address
@@ -1406,8 +1412,11 @@ export function buyerAggregate(params: {
     signatures.push(sigHex);
   }
 
+  // KV_ESCROW_P2SH: a hashed escrow's inputs must reveal the aggregate-key script at spend time.
+  // The template's own input script says which form this escrow is - no flags to trust.
+  const _redeem = template.u.length && template.u[0].s === p2shOfP2pk(agg.aggXOnly) ? p2pkScript(agg.aggXOnly) : undefined;
   return {
-    txBody: buildTxBody(template, signatures),
+    txBody: buildTxBody(template, signatures, _redeem),
     signatures,
   };
 }

@@ -127,11 +127,14 @@ export function canonicalVerify(tags: any, myPubkey: string): CanonicalAgreement
   let frostAddress = '';
   let frostData: any = null;
   try {
+    // KV_ESCROW_P2SH: derive in the form the proposal claims ('kaspa:p…' = hashed); old records derive classic
+    const _claimedFrost = String(tags.frostAddress || tags.frost_address || tags['KV-FrostAddress'] || '');
     frostData = deriveFrostAddressLocal({
       pubkeyA: kvPubkey,        // buyer = always first (canonical order)
       pubkeyB: kvCounterparty,  // seller = always second
       network: kvNetwork as any,
       agreementId: kvAgrId,
+      p2sh: (_claimedFrost.split(':')[1] || '')[0] === 'p',
     });
     frostAddress = frostData.address;
   } catch (e) {
