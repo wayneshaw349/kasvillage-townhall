@@ -87,5 +87,15 @@ console.log('4. paste proposal carries the escrow form');
   ok('tampered form token fails the signature gate', !!re && re.valid === false);
 }
 
+console.log('5. kill template returns to the hashed escrow');
+{
+  const esc = sqP2shScript(aggX);
+  const k = C.buildKillTx({ sellerPrivKeyHex: sPriv, sellerPubkey: sPub, buyerPubkey: bPub, counter: fd2.frostCounter, predictedEscrowUtxo: { txId: 'ef'.repeat(32), index: 0, amount: '500000000', scriptPubKey: esc }, agrId: AGR });
+  const v = C.verifyKillTemplate(k.template, { predictedTxId: 'ef'.repeat(32), escrowScript: esc });
+  ok('hashed kill verifies (output = escrow hash)', v.valid === true, v.error);
+  const evil = JSON.parse(JSON.stringify(k.template)); evil.o[0].s = C.p2pkScript('11'.repeat(32));
+  ok('kill paying a wallet instead of escrow refused', C.verifyKillTemplate(evil, { predictedTxId: 'ef'.repeat(32), escrowScript: esc }).valid === false);
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

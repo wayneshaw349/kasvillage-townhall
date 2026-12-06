@@ -1594,7 +1594,9 @@ if (template.u.length !== 1) return { valid: false, error: 'Kill must spend exac
   if (template.o.length !== 1) return { valid: false, error: 'Kill must have exactly 1 output, saw ' + template.o.length };
   // THE point of the whole tx: the output goes back to escrow, not to a party.
   if (template.o[0].s !== expected.escrowScript) return { valid: false, error: 'Kill output does not return to the escrow — it pays someone' };
-  if (!isPureP2PK(template.o[0].s)) return { valid: false, error: 'Kill output is not standard P2PK' };
+  // KV_ESCROW_P2SH: the line above already pins the output to THIS deal's escrow script -
+  // for a hashed escrow that script is the aa20…87 wrap, which is exactly right, not a covenant.
+  if (!isPureP2PK(template.o[0].s) && template.o[0].s !== expected.escrowScript) return { valid: false, error: 'Kill output is not standard P2PK' };
 
   if (BigInt(template.lt || '0') !== 0n) return { valid: false, error: 'Kill must have no lockTime — it has to be broadcastable at once' };
 
