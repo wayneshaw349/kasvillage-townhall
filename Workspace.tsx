@@ -1225,10 +1225,10 @@ const KvChainGamePublish: React.FC = () => {
       const owner = { privateKeyHex: priv, pubkeyHex: pub, address: myAddr, network: require('./kv_net').KV_NET as any };
       const slots = Math.max(...m.frags.map((f: any) => f.slot)) + 1;
       // KV_STORE_HASHED: each slot lives where its coins are - classic while an old pledge stands, hashed otherwise
-      const { storeActiveKeys } = require('./payload_publish');
+      const { storeListedKeys } = require('./payload_publish'); // KV_SLOT_GEN: announce where the game's chunks LIVE
       const slotAddresses: string[] = [];
-      for (let i = 0; i < slots; i++) slotAddresses.push((await storeActiveKeys(priv, entry.nonceBase + i, owner.network)).address);
-      const manifestAddress = (await storeActiveKeys(priv, entry.nonceBase + 86, owner.network)).address;
+      for (let i = 0; i < slots; i++) slotAddresses.push((await storeListedKeys(priv, entry.nonceBase + i, owner.network)).address);
+      const manifestAddress = (await storeListedKeys(priv, entry.nonceBase + 86, owner.network)).address;
       gadd('announce-only for ' + gameId);
       gadd('manifest ' + manifestAddress);
       // announce-only: NEVER stamp a fresh sink - it sits AFTER the data and
@@ -2876,7 +2876,9 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
         for (let d = 0; d <= 90 && found < 0; d++) {
           const n = 7000 + ((base + d) % 1000000);
           const f = _skf(_priv, n, require('./kv_net').KV_NET);
-          if (mine.has(f.classic.address) || mine.has(f.hashed.address)) found = n;
+          let _hit = mine.has(f.classic.address) || mine.has(f.hashed.address);
+          for (let g = 1; g <= 4 && !_hit; g++) _hit = mine.has(require('./payload_publish').deriveStoreKeys(_priv, n, require('./kv_net').KV_NET, true, g).address); // KV_SLOT_GEN: republished pledges move to later keys
+          if (_hit) found = n;
         }
         for (let d = 0; d <= 20 && found < 0; d++) {
           const n = 7000 + ((base + d) % 1000000);
@@ -2911,7 +2913,7 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
         const _nS = await AS.getItem('kv_abs_nonce_' + _a.id);
         console.log('[Academic] diag', _a.id, 'title:', JSON.stringify(String(_a.title || '').slice(0, 30)), 'nonce:', _nS || 'NONE');
         if (!_nS) { _skip++; continue; }
-        const _st = (await require('./payload_publish').storeActiveKeys(_priv, parseInt(_nS, 10), _owner.network)).address; // KV_STORE_HASHED: announce the form the pledge lives at
+        const _st = (await require('./payload_publish').storeListedKeys(_priv, parseInt(_nS, 10), _owner.network)).address; // KV_STORE_HASHED: announce the form the pledge lives at
         let _h = '';
         try { const _cc = require('./config_chunks'); if (_cc.configToChunkData) _h = _cc.configToChunkData(_a).hash; } catch {}
         let _c: any = undefined;

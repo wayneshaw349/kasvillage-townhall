@@ -43,8 +43,10 @@ export interface OwnerKeys {
 // STORE KEY DERIVATION (deterministic child of owner key)
 // ---------------------------------------------------------------------------
 
-export function deriveStoreKeys(ownerPrivHex: string, nonce: number, network: string, p2sh: boolean = false) {
-  const priv = sha256(utf8ToBytes(ownerPrivHex + 'KV-STORE-V1' + String(nonce)));
+export function deriveStoreKeys(ownerPrivHex: string, nonce: number, network: string, p2sh: boolean = false, gen: number = 0) {
+  // KV_SLOT_GEN: generation 0 is the original slot key; once a generation's key has been
+  // revealed (reclaim spends it) the slot retires it and moves to gen+1 - a fresh key.
+  const priv = sha256(utf8ToBytes(ownerPrivHex + 'KV-STORE-V1' + String(nonce) + (gen > 0 ? '#' + gen : '')));
   const privHex = bytesToHex(priv);
   const xonly = bytesToHex(schnorr.getPublicKey(priv)); // 32-byte x-only
   // KV_STORE_HASHED: same key, two address forms. Classic (kaspa:q..., pubkey in the open)
@@ -52,37 +54,106 @@ export function deriveStoreKeys(ownerPrivHex: string, nonce: number, network: st
   const address = p2sh
     ? require('./kv_savings_core').sqP2shAddress(xonly, network)
     : deriveAddress(xonly, network as any);
-  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address, p2sh };
+  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address, p2sh, gen };
 }
 
-/** Both address forms of one store slot (same key). */
+/** Both address forms of one store slot's ORIGINAL key (gen 0). */
 export function storeKeyForms(ownerPrivHex: string, nonce: number, network: string) {
   return { classic: deriveStoreKeys(ownerPrivHex, nonce, network), hashed: deriveStoreKeys(ownerPrivHex, nonce, network, true) };
 }
 
-// KV_STORE_HASHED: where does this slot's money LIVE? While an old pledge still stands at the
-// classic address, updates and delists must keep landing there (the announce pinned that
-// address; readers fetch records and tally the pledge at it). Once the classic address is
-// empty — new listing, or reclaimed and republished — everything moves behind the hash.
-// Strict read: with money at stake a failed lookup must never silently pick a form.
-export async function storeActiveKeys(
-  ownerPrivHex: string, nonce: number, network: string,
-  _probe?: (address: string) => Promise<bigint>, // injectable for tests
-) {
-  const { classic, hashed } = storeKeyForms(ownerPrivHex, nonce, network);
-  const probe = _probe || ((a: string) => getPledgeSompi(a, network as any));
+// ---------------------------------------------------------------------------
+// KV_SLOT_GEN - one key per pledge life. A slot's hashed generations are walked in order:
+//   transactions-count 0          -> FRESH (key never seen on chain)       -> new money goes here
+//   history + balance > 0         -> LIVE  (listing standing)              -> updates/delists here
+//   history + balance 0           -> RETIRED (swept by reclaim = key shown) -> skip, never reuse
+// The classic gen-0 address (pre-hash listings) is checked first and kept while it holds coins.
+// Every read is strict: a failed lookup throws, never guesses (balanceAtStrict lesson).
+// ---------------------------------------------------------------------------
+export type SlotProbe = { bal: (address: string) => Promise<bigint>; txc: (address: string) => Promise<number> };
+const SLOT_GEN_MAX = 32;
+
+async function _strict<T>(what: string, fn: () => Promise<T>): Promise<T> {
   let lastErr: any = null;
-  for (let t = 0; t < 4; t++) {
+  for (let t = 0; t < 5; t++) {
     try {
-      const live = await probe(classic.address);
-      if (live === null || live === undefined) throw new Error('empty response');
-      return BigInt(live) > 0n ? classic : hashed;
+      const v = await fn();
+      if (v === null || v === undefined) throw new Error('empty response');
+      return v;
     } catch (e: any) {
       lastErr = e;
-      await new Promise((r) => setTimeout(r, /429/.test(String(e && e.message)) ? 8000 + t * 7000 : 1500));
+      const rate = /429/.test(String(e && e.message));
+      if (rate) console.log('[Slot] API says slow down (429) - waiting before retrying');
+      await new Promise((r) => setTimeout(r, rate ? 8000 + t * 7000 : ((globalThis as any).__KV_TEST_FAST ? 1 : 1500)));
     }
   }
-  throw new Error('could not read the chain to pick this listing\'s address (check your connection): ' + String((lastErr && lastErr.message) || lastErr));
+  throw new Error(/429/.test(String(lastErr && lastErr.message))
+    ? 'the public API is rate-limiting this phone right now. Nothing is wrong with your coins - wait 2-3 minutes with the app idle, then try again.'
+    : 'could not read the chain for ' + what + ' (check your connection): ' + String((lastErr && lastErr.message) || lastErr));
+}
+
+function _defaultProbe(network: string): SlotProbe {
+  return {
+    bal: (a: string) => getPledgeSompi(a, network as any),
+    txc: async (a: string) => {
+      const { apiBase } = require('./kaspa_payload');
+      const r = await fetch(`${apiBase(network)}/addresses/${encodeURIComponent(a)}/transactions-count`);
+      if (!r.ok) throw new Error('tx-count fetch failed: ' + r.status);
+      const j: any = await r.json();
+      const n = Number(j && j.total);
+      if (!Number.isFinite(n)) throw new Error('tx-count unreadable');
+      return n;
+    },
+  };
+}
+
+type SlotKeys = ReturnType<typeof deriveStoreKeys>;
+/** Walk a slot: classic gen 0, then hashed gens until the first fresh one. */
+async function _scanSlot(ownerPrivHex: string, nonce: number, network: string, probe?: SlotProbe, stopAtLive = false, needFresh = true) {
+  const P = probe || _defaultProbe(network);
+  const classic = deriveStoreKeys(ownerPrivHex, nonce, network);
+  const classicBal = await _strict('this slot', () => P.bal(classic.address));
+  const used: Array<{ k: SlotKeys; bal: bigint }> = [];
+  if (stopAtLive && classicBal > 0n) return { classic, classicBal, classicUsed: true, used, live: classic as SlotKeys, fresh: null as SlotKeys | null };
+  // hashed gen 0 shares the classic key: if the classic address was ever spent from (an old
+  // listing reclaimed), that key is already public -> gen 0 can never be "fresh" again.
+  const classicUsed = classicBal > 0n || (needFresh ? (await _strict('this slot', () => P.txc(classic.address))) > 0 : false);
+  let live: SlotKeys | null = classicBal > 0n ? classic : null;
+  for (let g = 0; g < SLOT_GEN_MAX; g++) {
+    const k = deriveStoreKeys(ownerPrivHex, nonce, network, true, g);
+    const c = await _strict('this slot', () => P.txc(k.address));
+    if (c === 0) {
+      if (g === 0 && classicUsed) continue; // revealed via classic - skip to gen 1
+      return { classic, classicBal, classicUsed, used, live, fresh: k };
+    }
+    const b = await _strict('this slot', () => P.bal(k.address));
+    used.push({ k, bal: b });
+    if (b > 0n && !live) { live = k; if (stopAtLive) return { classic, classicBal, classicUsed, used, live, fresh: null }; }
+  }
+  throw new Error('this slot has used ' + SLOT_GEN_MAX + ' keys - pick a new listing slot');
+}
+
+// KV_STORE_HASHED + KV_SLOT_GEN: where should NEW money for this slot go? A standing
+// listing keeps its address (classic or hashed); otherwise the first never-seen key.
+export async function storeActiveKeys(ownerPrivHex: string, nonce: number, network: string, _probe?: SlotProbe) {
+  const s = await _scanSlot(ownerPrivHex, nonce, network, _probe, true);
+  return (s.live || s.fresh) as SlotKeys;
+}
+
+/** Where does this slot's LISTING live (delists, re-announces)? Live first, else the last used, else fresh. */
+export async function storeListedKeys(ownerPrivHex: string, nonce: number, network: string, _probe?: SlotProbe) {
+  const s = await _scanSlot(ownerPrivHex, nonce, network, _probe, true);
+  if (s.live) return s.live;
+  if (s.used.length) return s.used[s.used.length - 1].k;
+  return s.classicUsed ? s.classic : (s.fresh as SlotKeys);
+}
+
+/** Every address of this slot that may hold coins, with its balance (reclaim / withdraw). */
+export async function storeSlotHoldings(ownerPrivHex: string, nonce: number, network: string, _probe?: SlotProbe) {
+  const s = await _scanSlot(ownerPrivHex, nonce, network, _probe, false, false); // reclaim only sums coins: no freshness reads
+  const out: Array<{ keys: SlotKeys; bal: bigint }> = [{ keys: s.classic, bal: s.classicBal }];
+  for (const u of s.used) out.push({ keys: u.k, bal: u.bal });
+  return out;
 }
 
 export function registryAddress(category: string, network: string): string {
@@ -284,7 +355,7 @@ export async function clearFlags(owner: OwnerKeys, head: string, kind: string = 
 // ---------------------------------------------------------------------------
 
 export async function publishDelist(owner: OwnerKeys, kind: KvKind, storeNonce: number) {
-  const store = await storeActiveKeys(owner.privateKeyHex, storeNonce, owner.network); // KV_STORE_HASHED: the delist must land where the listing lives
+  const store = await storeListedKeys(owner.privateKeyHex, storeNonce, owner.network); // KV_STORE_HASHED + KV_SLOT_GEN: the delist must land where the listing lives
   const rec = signRecord(makeDelist(kind, owner.pubkeyHex), owner.privateKeyHex);
   return sendKaspaViaRest({
     senderAddress: owner.address,
@@ -301,13 +372,14 @@ export async function publishDelist(owner: OwnerKeys, kind: KvKind, storeNonce: 
  * Directory readers drop the store when getPledgeSompi() hits 0.
  */
 export async function withdrawPledge(owner: OwnerKeys, storeNonce: number) {
-  // KV_STORE_HASHED: a slot may hold coins at BOTH forms (old classic pledge + new hashed
-  // top-ups). Sweep one batch from whichever form holds coins, classic first; the caller's
-  // batch loop (kv_reclaim) keeps calling until both read 0.
-  const { classic, hashed } = storeKeyForms(owner.privateKeyHex, storeNonce, owner.network);
-  for (const store of [classic, hashed]) {
-    const live = await getPledgeSompi(store.address, owner.network);
-    if (live === 0n) continue;
+  // KV_STORE_HASHED + KV_SLOT_GEN: a slot may hold coins at its classic address and at any
+  // hashed generation. Sweep one batch from the first holding coins; the caller's batch loop
+  // (kv_reclaim) keeps calling until all read 0. The sweep reveals that key -> next pledge
+  // on this slot automatically moves to a fresh generation.
+  const holdings = await storeSlotHoldings(owner.privateKeyHex, storeNonce, owner.network);
+  for (const h of holdings) {
+    if (h.bal === 0n) continue;
+    const store = h.keys;
     // KV_WITHDRAW_FEE / [KV_SWEEP_ALL]: sweep EVERY store coin to the owner, fee taken from the
     // swept total, so the pledge really reaches 0 (no residue -> store delists; no negative 2nd withdraw).
     return sendKaspaViaRest({
@@ -319,7 +391,7 @@ export async function withdrawPledge(owner: OwnerKeys, storeNonce: number) {
       network: owner.network,
     });
   }
-  console.log('[Withdraw] pledge already 0 (both forms)');
+  console.log('[Withdraw] pledge already 0 (every key of this slot)');
   return null;
 }
 

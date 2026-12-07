@@ -36,17 +36,45 @@ const tnHashed = P.deriveStoreKeys(ownerPriv, 7, 'testnet-10', true);
 ok('testnet form gets kaspatest:p...', tnHashed.address.startsWith('kaspatest:p'));
 
 (async () => {
-console.log('2. storeActiveKeys - where does the money live?');
-const picksClassic = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', async () => 123n);
-ok('live classic pledge -> stays classic (old listings keep working)', picksClassic.address === classic.address && !picksClassic.p2sh);
-const picksHashed = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', async () => 0n);
-ok('empty classic -> new money parks hashed', picksHashed.address === hashed.address && picksHashed.p2sh === true);
-let flaky = 0;
-const picksAfterRetry = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', async () => { if (flaky++ < 2) throw new Error('timeout'); return 0n; });
-ok('flaky probe retries, then picks', picksAfterRetry.address === hashed.address && flaky === 3);
+console.log('2. KV_SLOT_GEN - where does the money live? (one key per pledge life)');
+(globalThis as any).__KV_TEST_FAST = true;
+const g = (n: number) => P.deriveStoreKeys(ownerPriv, 7, 'mainnet', true, n);
+ok('gen 0 = the original hashed key', g(0).address === hashed.address && g(0).privateKeyHex === classic.privateKeyHex);
+ok('gen 1, 2 are fresh distinct keys', g(1).privateKeyHex !== g(0).privateKeyHex && g(2).privateKeyHex !== g(1).privateKeyHex && g(1).address.startsWith('kaspa:p'));
+// mock chain: address -> { bal, txc }
+const mk = (m: Record<string, [bigint, number]>, failFirst = 0) => { let f = failFirst; return {
+  bal: async (a: string) => { if (f > 0) { f--; throw new Error('timeout'); } return (m[a] || [0n, 0])[0]; },
+  txc: async (a: string) => (m[a] || [0n, 0])[1],
+}; };
+let k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({}));
+ok('brand-new slot -> hashed gen 0', k.address === g(0).address);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({ [classic.address]: [123n, 1] }));
+ok('live classic listing keeps its classic address', k.address === classic.address);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({ [g(0).address]: [5n, 1] }));
+ok('live hashed listing keeps gen 0 (updates land where readers look)', k.address === g(0).address);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({ [g(0).address]: [0n, 2] }));
+ok('reclaimed gen 0 (key revealed) -> republish goes to FRESH gen 1', k.address === g(1).address);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({ [g(0).address]: [0n, 2], [g(1).address]: [0n, 2] }));
+ok('two lives retired -> gen 2', k.address === g(2).address);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({ [classic.address]: [0n, 3] }));
+ok('reclaimed classic -> gen 1 (gen 0 shares the revealed classic key)', k.address === g(1).address);
+let lk0 = await P.storeListedKeys(ownerPriv, 7, 'mainnet', mk({ [classic.address]: [0n, 3] }));
+ok('delist of a reclaimed classic listing targets classic', lk0.address === classic.address);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({ [classic.address]: [0n, 3], [g(0).address]: [7n, 1] }));
+ok('old build parked at gen 0 after classic -> still LIVE there (no stranded listing)', k.address === g(0).address);
+let lk = await P.storeListedKeys(ownerPriv, 7, 'mainnet', mk({ [g(0).address]: [0n, 2] }));
+ok('delist after reclaim targets the LAST listing address, not a fresh key', lk.address === g(0).address);
+lk = await P.storeListedKeys(ownerPriv, 7, 'mainnet', mk({ [g(0).address]: [0n, 2], [g(1).address]: [9n, 1] }));
+ok('listed = the live generation', lk.address === g(1).address);
+const hold = await P.storeSlotHoldings(ownerPriv, 7, 'mainnet', mk({ [classic.address]: [4n, 1], [g(0).address]: [0n, 2], [g(1).address]: [9n, 1] }));
+ok('holdings cover classic + every used gen', hold.length === 3 && hold.reduce((s: bigint, h: any) => s + h.bal, 0n) === 13n);
+const hold0 = await P.storeSlotHoldings(ownerPriv, 7, 'mainnet', mk({}));
+ok('untouched slot -> only classic (2 reads)', hold0.length === 1 && hold0[0].bal === 0n);
+k = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({}, 2));
+ok('flaky probe retries, then picks', k.address === g(0).address);
 let threw = '';
-try { await P.storeActiveKeys(ownerPriv, 7, 'mainnet', async () => { throw new Error('offline'); }); } catch (e: any) { threw = String(e.message); }
-ok('dead probe throws - never silently picks a form', /could not read the chain/.test(threw));
+try { await P.storeActiveKeys(ownerPriv, 7, 'mainnet', { bal: async () => { throw new Error('offline'); }, txc: async () => 0 }); } catch (e: any) { threw = String(e.message); }
+ok('dead probe throws - never silently picks a key', /could not read the chain/.test(threw));
 
 console.log('3. KV_P2SH_SENDER - detection + reveal (mirrors sendKaspaViaRest)');
 const sPriv = hexToBytes(classic.privateKeyHex);

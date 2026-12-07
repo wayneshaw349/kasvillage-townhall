@@ -913,6 +913,18 @@ export async function sendKaspaViaRest(params: {
       for (const u of selectedUtxos) {
         _spentOutpoints.add(((u as any).outpoint?.transactionId || '') + ':' + ((u as any).outpoint?.index ?? 0));
       }
+      // KV_RECV_ROTATE: spending from the current receive address just revealed its key -
+      // rotate so the Receive screen never hands out a revealed address again.
+      if (_lane) {
+        try {
+          const HL = require('./kv_home_lane');
+          const _cur = await HL.kvRecvAddress(network);
+          if (_cur && selectedUtxos.some((u: any) => u.address === _cur)) {
+            const _nx = await HL.kvRecvAddress(network, true);
+            console.log('[REST-TX] receive address spent from -> rotated to', String(_nx).slice(0, 24));
+          }
+        } catch (e) { console.warn('[REST-TX] receive rotate skipped:', e); }
+      }
       // chain only the change output that actually exists in this tx (index 1)
       const _chgOut = outputsData.length > 1 ? outputsData[1] : null;
       if (_chgOut && _chgOut.value > 0n && /^[0-9a-f]{64}$/i.test(txId)) {
