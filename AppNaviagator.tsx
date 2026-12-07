@@ -735,6 +735,7 @@ export const AppNavigator: React.FC = () => {
         if (balResp.ok) {
           const balData = await balResp.json();
           sompi = BigInt(balData.balance);
+          try { sompi += await require('./kv_home_lane').kvLaneExtraSompi(net); } catch {} // KV_HOME_LANE: + coins behind hashes
           console.log('[AppNav] Balance loaded:', sompi.toString(), 'sompi');
           const prevSompi = balanceSompiRef.current; // KV_STALE_BAL
           balanceSompiRef.current = sompi;
@@ -1042,7 +1043,9 @@ export const AppNavigator: React.FC = () => {
       if (resp.ok) {
         const data = await resp.json();
         console.log('[Refresh]', kaspaAddress.slice(0, 20), '->', data.balance);
-        setBalanceSompi(BigInt(data.balance || '0'));
+        let _b = BigInt(data.balance || '0');
+        try { _b += await require('./kv_home_lane').kvLaneExtraSompi(kaspaAddress.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); } catch {} // KV_HOME_LANE
+        setBalanceSompi(_b);
       }
     } catch {}
   }, [kaspaAddress]);
@@ -1097,7 +1100,7 @@ export const AppNavigator: React.FC = () => {
       try {
         const a = await SecureStore.getItemAsync('kaspa_address_real') || '';
         const r = await fetch('https://api.kaspa.org/addresses/' + a + '/balance');
-        if (r.ok) { const d = await r.json(); setBalanceSompi(BigInt(d.balance)); }
+        if (r.ok) { const d = await r.json(); let _b = BigInt(d.balance); try { _b += await require('./kv_home_lane').kvLaneExtraSompi('mainnet'); } catch {} setBalanceSompi(_b); } // KV_HOME_LANE
       } catch {}
       // Auto-inscribe on mainnet if funded and not yet inscribed
       const mainInscribed = await SecureStore.getItemAsync('kv_mainnet_inscribed');

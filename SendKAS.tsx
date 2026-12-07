@@ -249,12 +249,16 @@ export const SendKAS: React.FC<SendKASProps> = ({
             // Get spendable from ledger (excludes committed + IOU)
             if (sendSource === 'vault') {
               setBalance(total); // vault: raw balance only - never sync shared ledger to vault addr
-            } else try {
-              const { syncLedger } = await import('./utxo_ledger');
-              const ledger = await syncLedger(srcAddr);
-              setBalance(ledger.spendableBalance > 0n ? ledger.spendableBalance : total);
-            } catch {
-              setBalance(total); // fallback to raw
+            } else {
+              let _extra = 0n; // KV_HOME_LANE: hot wallet coins behind hashes spend together with the identity coins
+              try { _extra = await require('./kv_home_lane').kvLaneExtraSompi(srcAddr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); } catch {}
+              try {
+                const { syncLedger } = await import('./utxo_ledger');
+                const ledger = await syncLedger(srcAddr);
+                setBalance((ledger.spendableBalance > 0n ? ledger.spendableBalance : total) + _extra);
+              } catch {
+                setBalance(total + _extra); // fallback to raw
+              }
             }
           }
         } catch (e) {

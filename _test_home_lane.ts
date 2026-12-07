@@ -1,0 +1,120 @@
+// KV_HOME_LANE unit test - the hot wallet's money behind hashes.
+// run: npx -y tsx _test_home_lane.ts
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
+import { blake2b } from '@noble/hashes/blake2b';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+
+(globalThis as any).__DEV__ = false;
+const Module = require('module');
+const _orig = Module._resolveFilename;
+Module._resolveFilename = function (request: string, ...args: any[]) {
+  if (request === 'expo-secure-store' || request === 'expo-crypto' || request === 'react-native') return _orig.call(this, './_test_stubs/' + request + '.js', ...args);
+  if (/^expo-|^@react-native-async-storage/.test(request)) return _orig.call(this, './_test_stubs/generic.js', ...args);
+  return _orig.call(this, request, ...args);
+};
+const SS = require('expo-secure-store');
+const HL = require('./kv_home_lane');
+const C = require('./canonical_agreement_steps');
+const { sqP2shScript, sqP2shAddress } = require('./kv_savings_core');
+const { kvAddressValid } = require('./kaspa_rest_tx');
+const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+
+let pass = 0, fail = 0;
+const ok = (n: string, c: boolean, x = '') => { if (c) { pass++; console.log('  ok  ' + n); } else { fail++; console.log('  FAIL ' + n + (x ? ' - ' + x : '')); } };
+
+(async () => {
+const idPriv = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
+const idXonly = bytesToHex(schnorr.getPublicKey(hexToBytes(idPriv)));
+const idAddr = kaspaAddressFromXOnly(hexToBytes(idXonly), 'kaspa');
+await SS.setItemAsync('kv_private_key', idPriv);
+// pre-seed counters so kvWalletFor's restore rescan (network reads) never fires in tests
+await SS.setItemAsync('kv_home_counter', '0');
+await SS.setItemAsync('kv_home_set', '[]');
+
+console.log('1. lane derivation');
+const h0 = HL.deriveLaneKey(idPriv, 'home', 0, 'mainnet');
+const h0b = HL.deriveLaneKey(idPriv, 'home', 0, 'mainnet');
+const h1 = HL.deriveLaneKey(idPriv, 'home', 1, 'mainnet');
+const r0 = HL.deriveLaneKey(idPriv, 'recv', 0, 'mainnet');
+ok('deterministic', h0.privateKeyHex === h0b.privateKeyHex && h0.address === h0b.address);
+ok('indices and lanes give distinct keys', h0.privateKeyHex !== h1.privateKeyHex && h0.privateKeyHex !== r0.privateKeyHex);
+ok('lane key is not the identity key (one-way child)', h0.privateKeyHex !== idPriv && h0.xonlyPubkeyHex !== idXonly);
+ok('addresses are hashed + valid', h0.address.startsWith('kaspa:p') && kvAddressValid(h0.address) && r0.address.startsWith('kaspa:p'));
+ok('address/spk match the shared recipe', h0.address === sqP2shAddress(h0.xonlyPubkeyHex, 'mainnet') && h0.spkHex === sqP2shScript(h0.xonlyPubkeyHex));
+ok('testnet form', HL.deriveLaneKey(idPriv, 'home', 0, 'testnet-10').address.startsWith('kaspatest:p'));
+
+console.log('2. receive address + change reservation');
+const recv = await HL.kvRecvAddress('mainnet');
+ok('recv address is recv#0', recv === r0.address);
+const recv2 = await HL.kvRecvAddress('mainnet', true);
+ok('fresh address rotates to recv#1', recv2 === HL.deriveLaneKey(idPriv, 'recv', 1, 'mainnet').address && recv2 !== recv);
+const c0 = await HL.kvReserveChange('mainnet');
+const c1 = await HL.kvReserveChange('mainnet');
+ok('change reserves advance: home#0 then home#1', c0.index === 0 && c1.index === 1 && c0.address === h0.address);
+ok('counter persisted before use', (await SS.getItemAsync('kv_home_counter')) === '2');
+const setJson = JSON.parse(await SS.getItemAsync('kv_home_set'));
+ok('possibly-funded set tracks reserves + recv', setJson.some((e: any) => e.l === 'home' && e.i === 0) && setJson.some((e: any) => e.l === 'recv' && e.i === 1));
+
+console.log('3. wallet-mode detection');
+const lane = await HL.kvWalletFor(idAddr, idPriv, 'mainnet');
+ok('identity sender detected', !!lane && lane.laneKeys.length >= 3);
+ok('lane set covers reserved homes + current recv', !!lane && lane.addrSet.has(h0.address) && lane.addrSet.has(h1.address) && lane.addrSet.has(recv2));
+const stranger = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
+ok('foreign key -> null (store slots, slips, vaults untouched)', (await HL.kvWalletFor(idAddr, stranger, 'mainnet')) === null);
+ok('foreign address -> null', (await HL.kvWalletFor(sqP2shAddress(idXonly, 'mainnet'), idPriv, 'mainnet')) === null);
+
+console.log('4. mixed-input signing round (identity classic + two hashed lanes)');
+const outPriv = (secp256k1 as any).utils.randomPrivateKey();
+const ins = [
+  { txId: 'a'.repeat(64), index: 0, value: 300000000n, scriptPubKey: '20' + idXonly + 'ac' },
+  { txId: 'b'.repeat(64), index: 1, value: 200000000n, scriptPubKey: h0.spkHex },
+  { txId: 'c'.repeat(64), index: 0, value: 100000000n, scriptPubKey: r0.spkHex },
+];
+const outs = [
+  { value: 250000000n, script: C.p2pkScript(bytesToHex(schnorr.getPublicKey(outPriv))) },
+  { value: 349990000n, script: h1.spkHex }, // change hides at fresh home#1
+];
+const spkKey = new Map<string, { priv: Uint8Array; redeem: string | null }>();
+spkKey.set('20' + idXonly + 'ac', { priv: hexToBytes(idPriv), redeem: null });
+for (const lk of [h0, r0]) spkKey.set(lk.spkHex, { priv: hexToBytes(lk.privateKeyHex), redeem: '20' + lk.xonlyPubkeyHex + 'ac' });
+let allGood = true, lens: number[] = [];
+for (let i = 0; i < ins.length; i++) {
+  const sighash = C.computeSighash(ins, outs, i);
+  const k = spkKey.get(ins[i].scriptPubKey)!;
+  const sig = schnorr.sign(sighash, k.priv);
+  const xo = bytesToHex(schnorr.getPublicKey(k.priv));
+  if (!schnorr.verify(sig, sighash, hexToBytes(xo))) allGood = false;
+  const script = k.redeem
+    ? new Uint8Array([65, ...sig, 1, 34, ...hexToBytes(k.redeem)])
+    : new Uint8Array([65, ...sig, 1]);
+  lens.push(script.length);
+  if (k.redeem) {
+    const spk = 'aa20' + bytesToHex(blake2b(script.slice(67), { dkLen: 32 })) + '87';
+    if (spk !== ins[i].scriptPubKey) allGood = false;
+  }
+}
+ok('every input signs with its own key and verifies', allGood);
+ok('script lengths: classic 66, hashed 101', lens[0] === 66 && lens[1] === 101 && lens[2] === 101);
+ok('float rule: 2 KAS', HL.KV_FLOAT_SOMPI === 200000000n);
+
+console.log('5. balance + rescan with mocked chain');
+const funded = new Map<string, string>([[h0.address, '150000000'], [recv2, '50000000']]);
+const realFetch = (globalThis as any).fetch;
+(globalThis as any).fetch = async (url: string) => {
+  const m = String(url).match(/addresses\/([^/]+)\/balance/);
+  if (m) return { ok: true, json: async () => ({ balance: funded.get(decodeURIComponent(m[1])) || '0' }) } as any;
+  return { ok: false, json: async () => ({}) } as any;
+};
+try {
+  ok('lane extra sums only the lanes', (await HL.kvLaneExtraSompi('mainnet')) === 200000000n);
+  await SS.deleteItemAsync('kv_home_set'); await SS.setItemAsync('kv_home_counter', '0'); await SS.setItemAsync('kv_recv_counter', '0');
+  const rs = await HL.kvHomeRescan('mainnet', 12);
+  ok('rescan finds the funded lanes', rs.found === 2);
+  ok('rescan pushes counters past what it found', parseInt(await SS.getItemAsync('kv_home_counter'), 10) >= 1 && parseInt(await SS.getItemAsync('kv_recv_counter'), 10) >= 1);
+  const set2 = JSON.parse(await SS.getItemAsync('kv_home_set'));
+  ok('rescan rebuilds the funded set', set2.some((e: any) => e.l === 'home' && e.i === 0 && e.f === 1) && set2.some((e: any) => e.l === 'recv' && e.i === 1 && e.f === 1));
+} finally { (globalThis as any).fetch = realFetch; }
+
+console.log('\n' + pass + ' passed, ' + fail + ' failed');
+if (fail) process.exit(1);
+})();

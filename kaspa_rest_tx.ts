@@ -508,11 +508,34 @@ export async function sendKaspaViaRest(params: {
     if (String(recipientAddress).split(':')[0] !== String(senderAddress).split(':')[0]) throw new Error(String(recipientAddress).split(':')[0] === 'kaspatest'
       ? 'That is a TESTNET (practice) address. Real KAS cannot go there - nothing was sent. Use a kaspa: address.'
       : 'That is a MAINNET address but this wallet is in Tutorial (testnet). Nothing was sent. Go Real on the Dashboard to pay it.'); // KV_ADDR_SAMENET
+    // KV_HOME_LANE: when the hot wallet itself spends, its coins live across the identity
+    // address AND the hashed lane addresses (kaspa:p...). Gather them all; each input signs
+    // with its own key; change above the float hides at a FRESH hashed home address.
+    // Store slots, savings slips and vaults use their own keys -> _lane stays null there.
+    let _lane: any = null;
+    try { _lane = await require('./kv_home_lane').kvWalletFor(senderAddress, privateKeyHex, network); } catch (e) { console.warn('[REST-TX] home-lane probe skipped:', e); }
     // 1. Fetch raw UTXOs from L1 + filter through UTXO ledger
     const resp = await fetch(`${API_BASES[network]}/addresses/${senderAddress}/utxos`);
     if (!resp.ok) throw new Error(`UTXO fetch failed: ${resp.status}`);
     const utxos: UtxoResponse[] = await resp.json();
+    for (const u of utxos) if (!(u as any).address) (u as any).address = senderAddress;
     console.log('[REST-TX] UTXOs fetched:', utxos.length, 'from', senderAddress);
+    if (_lane) {
+      for (const lk of _lane.laneKeys) {
+        try {
+          const lr = await fetch(`${API_BASES[network]}/addresses/${lk.address}/utxos`);
+          if (!lr.ok) throw new Error('lane UTXO fetch failed: ' + lr.status);
+          const lu: UtxoResponse[] = await lr.json();
+          if (lu.length) { try { await _lane.markFunded(lk.address); } catch {} for (const u of lu) { (u as any).address = lk.address; utxos.push(u); } }
+          else { try { await _lane.pruneEmpty(lk.address); } catch {} }
+        } catch (e) {
+          // a sweep must see EVERY coin; a normal send just loses that address's balance this tx
+          if (amountSompi === 0n) throw new Error('Could not read one of the wallet\'s hashed addresses - try again (nothing was sent): ' + String((e as any)?.message || e));
+          console.warn('[REST-TX] lane fetch skipped (coins stay safe, just not spendable this tx):', e);
+        }
+      }
+      console.log('[REST-TX] + home-lane coins -> total', utxos.length);
+    }
     // SPENT-TRACK: drop outpoints already consumed this session
     {
       const _before = utxos.length;
@@ -520,7 +543,7 @@ export async function sendKaspaViaRest(params: {
       utxos.length = 0; utxos.push(..._kept);
       if (_kept.length !== _before) console.log('[REST-TX] Spent filter:', _before, '->', utxos.length);
       for (const [k, c] of _pendingChange) {
-        if (c.address !== senderAddress) continue;
+        if (c.address !== senderAddress && !(_lane && _lane.addrSet.has(c.address))) continue;
         if (_spentOutpoints.has(k)) continue;
         if (c.at && Date.now() - c.at > 90000 && !utxos.some(u => ((u as any).outpoint?.transactionId || '') + ':' + ((u as any).outpoint?.index ?? 0) === k)) { console.log('[REST-TX] dropping stale remembered change', k); _pendingChange.delete(k); continue; }
         if (utxos.some(u => ((u as any).outpoint?.transactionId || '') + ':' + ((u as any).outpoint?.index ?? 0) === k)) { _pendingChange.delete(k); continue; }
@@ -537,7 +560,8 @@ export async function sendKaspaViaRest(params: {
       /* OWN-AGR-SPEND removed: virtual ledger has no coin tags to unlock */
       if (freeKeys && freeKeys.size > 0) {
         const before = utxos.length;
-        const filtered = utxos.filter(u => freeKeys.has(`${(u as any).outpoint?.transactionId || (u as any).transactionId}:${(u as any).outpoint?.index ?? (u as any).index ?? 0}`));
+        const filtered = utxos.filter(u => (_lane && _lane.addrSet.has((u as any).address)) // KV_HOME_LANE: the ledger tracks the identity address only - lane coins pass
+          || freeKeys.has(`${(u as any).outpoint?.transactionId || (u as any).transactionId}:${(u as any).outpoint?.index ?? (u as any).index ?? 0}`));
         if (filtered.length > 0) { utxos.length = 0; utxos.push(...filtered); console.log('[REST-TX] Ledger filter:', before, '->', utxos.length, 'free'); }
       }
     } catch (e) { console.warn('[REST-TX] Ledger filter skipped:', e); }
@@ -571,10 +595,24 @@ export async function sendKaspaViaRest(params: {
     console.log('[REST-TX] PubKey (compressed):', bytesToHex(pubKey));
     console.log('[REST-TX] x-only pubkey:', bytesToHex(xOnlyPubkey));
     console.log('[REST-TX] Sender script:', bytesToHex(senderScript), _senderP2sh ? '(hashed/P2SH sender)' : '');
-    const recipientScript = recipientAddress === senderAddress ? senderScript : addressToScript(recipientAddress);
+    // KV_HOME_LANE: per-input keys - every spendable spk maps to the key that signs it
+    const _spkKey = new Map<string, { priv: Uint8Array; redeem: Uint8Array | null }>();
+    _spkKey.set('20' + bytesToHex(xOnlyPubkey) + 'ac', { priv: privKeyBytes, redeem: null });
+    try { _spkKey.set(require('./kv_savings_core').sqP2shScript(bytesToHex(xOnlyPubkey)), { priv: privKeyBytes, redeem: hexToBytes(_redeemHex) }); } catch {}
+    if (_lane) for (const lk of _lane.laneKeys) _spkKey.set(lk.spkHex, { priv: hexToBytes(lk.privateKeyHex), redeem: hexToBytes('20' + lk.xonlyPubkeyHex + 'ac') });
+    let recipientScript = recipientAddress === senderAddress ? senderScript : addressToScript(recipientAddress);
+    let _selfHome: any = null;
+    if (_toSelf && _lane) {
+      // KV_HOME_LANE: a self-send is consolidation - land it behind a fresh hash.
+      // (Send your whole balance to yourself = everything hides in one tx.)
+      try { _selfHome = await require('./kv_home_lane').kvReserveChange(network); } catch {}
+      if (_selfHome) { recipientScript = hexToBytes(_selfHome.spkHex); console.log('[REST-TX] self-send hides at fresh home #' + _selfHome.index, _selfHome.address.slice(0, 24)); }
+    }
 
     // Signature script length: 1(push) + 64(sig) + 1(hashtype) = 66; +1+34 redeem reveal when hashed
-    const sigScriptLen = _senderP2sh ? 101 : 66;
+    const sigScriptLen = (_senderP2sh || _lane) ? 101 : 66;
+    // KV_HOME_LANE: estimate change with the 35-byte hashed script so the fee always covers it
+    const _chgEstScript = _lane ? hexToBytes('aa' + '00'.repeat(33) + '87') : senderScript;
     const payloadBytes = payload ? hexToBytes(payload) : new Uint8Array(0);
     
     // 3. Fee estimation loop — select UTXOs, calculate mass, adjust fee
@@ -609,10 +647,10 @@ export async function sendKaspaViaRest(params: {
       const outputScripts = [recipientScript];
       const outputValues = [loopSendAmount];
       const inputValues = selectedUtxos.map(u => BigInt(u.utxoEntry.amount));
-      const plan = kvPlanOutputs(inputValues, loopSendAmount, change, senderScript.length); // [KV_STORAGE_MASS_KIP9]
+      const plan = kvPlanOutputs(inputValues, loopSendAmount, change, _chgEstScript.length); // [KV_STORAGE_MASS_KIP9]
       if (plan.error) return { success: false, error: plan.error };
       if (plan.keepChange) { // [KV_DUST_148] sub-600 change -> fee; KIP-9 small change -> fee
-        outputScripts.push(senderScript);
+        outputScripts.push(_chgEstScript);
         outputValues.push(change);
       }
       
@@ -685,10 +723,21 @@ export async function sendKaspaViaRest(params: {
     ];
     if (sendAmount <= 0n || isDust(sendAmount, recipientScript.length)) return { success: false, error: 'Amount too small: ' + sendAmount + ' sompi after fee' };
     { const _fe = kvFeeCeilingError(fee, sendAmount, amountSompi === 0n, payloadBytes.length > 0); if (_fe) return { success: false, error: _fe }; } // AUDIT 2026-11-01
-    const _finalPlan = kvPlanOutputs(selectedUtxos.map(u => BigInt(u.utxoEntry.amount)), sendAmount, change, senderScript.length); // [KV_STORAGE_MASS_KIP9]
+    const _finalPlan = kvPlanOutputs(selectedUtxos.map(u => BigInt(u.utxoEntry.amount)), sendAmount, change, _chgEstScript.length); // [KV_STORAGE_MASS_KIP9]
     if (_finalPlan.error) return { success: false, error: _finalPlan.error };
+    // KV_HOME_LANE: change above the float hides at a fresh home hash; small change keeps
+    // the identity float alive (pledge-ownership proofs check the funder's main address).
+    let _chgScript = senderScript;
+    let _chgAddr = senderAddress;
     if (change > 0n && _finalPlan.keepChange) {
-      outputsData.push({ value: change, scriptVersion: 0, script: senderScript });
+      if (_selfHome) { _chgScript = hexToBytes(_selfHome.spkHex); _chgAddr = _selfHome.address; }
+      else if (_lane && change > require('./kv_home_lane').KV_FLOAT_SOMPI) {
+        try {
+          const _ck = await require('./kv_home_lane').kvReserveChange(network); // persisted BEFORE broadcast
+          if (_ck) { _chgScript = hexToBytes(_ck.spkHex); _chgAddr = _ck.address; console.log('[REST-TX] change -> fresh hashed home #' + _ck.index, _ck.address.slice(0, 24)); }
+        } catch (e) { console.warn('[REST-TX] change stays at identity (reserve failed):', e); }
+      }
+      outputsData.push({ value: change, scriptVersion: 0, script: _chgScript });
     } else if (change > 0n) {
       fee += change; // Absorb dust change into fee (v2: locked value is balance-level, never rides a specific coin)
     }
@@ -718,11 +767,12 @@ export async function sendKaspaViaRest(params: {
       const sighash = payloadBytes.length > 0
         ? computeSighashPayload(0, inputsData, outputsData, i, subnetworkId, 0n, 0n, true, payloadBytes)
         : computeSighash(0, inputsData, outputsData, i, subnetworkId, 0n, 0n, true, payloadBytes);
-      const sig = schnorr.sign(sighash, privKeyBytes);
+      // KV_HOME_LANE: sign with the key that owns THIS input's spk (identity or a lane key)
+      const _ik = _spkKey.get(bytesToHex(inputsData[i].scriptPubKey)) || { priv: privKeyBytes, redeem: _senderP2sh ? hexToBytes(_redeemHex) : null };
+      const sig = schnorr.sign(sighash, _ik.priv);
       const sigWithType = concat(sig, writeU8(SIG_HASH_ALL));
-      const _redeemBytes = hexToBytes(_redeemHex);
-      const sigScript = _senderP2sh
-        ? concat(writeU8(sigWithType.length), sigWithType, writeU8(_redeemBytes.length), _redeemBytes) // KV_P2SH_SENDER: reveal the p2pk redeem
+      const sigScript = _ik.redeem
+        ? concat(writeU8(sigWithType.length), sigWithType, writeU8(_ik.redeem.length), _ik.redeem) // KV_P2SH_SENDER: reveal the p2pk redeem
         : concat(writeU8(sigWithType.length), sigWithType);
       
       signedInputs.push({
@@ -866,7 +916,7 @@ export async function sendKaspaViaRest(params: {
       // chain only the change output that actually exists in this tx (index 1)
       const _chgOut = outputsData.length > 1 ? outputsData[1] : null;
       if (_chgOut && _chgOut.value > 0n && /^[0-9a-f]{64}$/i.test(txId)) {
-        _pendingChange.set(txId + ':1', { txId, index: 1, amount: _chgOut.value.toString(), script: '20' + bytesToHex(xOnlyPubkey) + 'ac', address: senderAddress, at: Date.now() });
+        _pendingChange.set(txId + ':1', { txId, index: 1, amount: _chgOut.value.toString(), script: bytesToHex(_chgOut.script), address: _chgAddr, at: Date.now() }); // KV_HOME_LANE: remember the REAL change script/address
       }
     } catch (e) { console.warn('[REST-TX] spent-track record failed:', e); }
     return { success: true, txId, explorerUrl: explorerBase + txId };

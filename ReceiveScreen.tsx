@@ -60,6 +60,7 @@ export interface ReceiveScreenProps {
 export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProps) {
   const [address, setAddress] = useState<string | null>(myAddress || null);
   const [vaultAddr, setVaultAddr] = useState<string | null>(null);
+  const [hashedAddr, setHashedAddr] = useState<string | null>(null); // KV_HOME_LANE: hashed receive address (kaspa:p...)
   const [recvSource, setRecvSource] = useState<'hot' | 'vault'>('hot');
   const [balance, setBalance] = useState<bigint>(0n);
   const [copied, setCopied] = useState(false);
@@ -73,6 +74,8 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
       try { setVaultAddr((await require('./kv_vault_active').kvVaultAddrActive()) || null); } catch {} // KV_VAULT_ACTIVE
       if (addr) {
         setAddress(addr);
+        // KV_HOME_LANE: the hot wallet receives behind a hash - no pubkey on display
+        try { setHashedAddr(await require('./kv_home_lane').kvRecvAddress(addr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet')); } catch {}
       // balance now loaded by toggle-aware effect below
       }
     })();
@@ -88,11 +91,19 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
         const resp = await fetch('https://' + prefix + '.kaspa.org/addresses/' + a + '/balance');
         if (resp.ok) {
           const data = await resp.json();
-          setBalance(BigInt(data.balance || '0'));
+          let _b = BigInt(data.balance || '0');
+          if (recvSource === 'hot') { try { _b += await require('./kv_home_lane').kvLaneExtraSompi(a.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); } catch {} } // KV_HOME_LANE
+          setBalance(_b);
         }
       } catch {}
     })();
   }, [visible, recvSource, address, vaultAddr]);
+
+  // KV_HOME_LANE: rotate to a brand-new hashed receive address
+  const handleFreshAddress = async () => {
+    if (!address) return;
+    try { setHashedAddr(await require('./kv_home_lane').kvRecvAddress(address.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet', true)); } catch {}
+  };
 
   const handleCopy = async () => {
     if (!shownAddress) return;
@@ -107,7 +118,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
     await Share.share({ message: `My Kaspa address: ${shownAddress}` });
   };
 
-  const shownAddress = recvSource === 'vault' ? (vaultAddr || address) : address;
+  const shownAddress = recvSource === 'vault' ? (vaultAddr || address) : (hashedAddr || address); // KV_HOME_LANE: hot receives behind a hash
   const shortAddress = shownAddress
     ? shownAddress.slice(0, 20) + '...' + shownAddress.slice(-12)
     : '';
@@ -179,6 +190,11 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                 <Text style={styles.actionBtnText}>Share</Text>
               </TouchableOpacity>
             </View>
+            {recvSource === 'hot' && hashedAddr ? (
+              <TouchableOpacity onPress={handleFreshAddress} style={{ marginTop: rs.s(10), alignSelf: 'center' }}>
+                <Text style={{ color: COLORS.primary, fontSize: rs.font(12) }}>↻ Fresh address</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
           <View style={styles.balanceBox}>
@@ -192,10 +208,21 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
           </View>
 
           <View style={styles.infoBox}>
-            <Text style={styles.infoTitle}>Standard Address</Text>
-            <Text style={styles.infoText}>
-              Your Kaspa address is public. Anyone can see your balance and transaction history.
-            </Text>
+            {recvSource === 'hot' && hashedAddr ? (
+              <>
+                <Text style={styles.infoTitle}>Hidden Address</Text>
+                <Text style={styles.infoText}>
+                  This address shows only a hash on chain - no public key until the moment you spend. Your older kaspa:q address still works and its coins spend together with these.
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.infoTitle}>Standard Address</Text>
+                <Text style={styles.infoText}>
+                  Your Kaspa address is public. Anyone can see your balance and transaction history.
+                </Text>
+              </>
+            )}
           </View>
           <KvQuote />
         </ScrollView>
