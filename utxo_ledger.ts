@@ -230,6 +230,24 @@ export async function syncLedger(address: string): Promise<SpendableResult> {
   } catch {}
 
   const store = isPrimary ? await loadStore() : emptyStore();
+  // KV_HOME_LANE: the primary wallet's coins also live at hashed lane addresses (kaspa:p...).
+  // Collateral + IOU are value-level reservations against the WHOLE wallet, so spendable =
+  // public + hidden coins - commitments. A lane read that fails is skipped (lower = safer).
+  const _ownLaneSpk = new Set<string>();
+  if (isPrimary) {
+    try {
+      const HL = require('./kv_home_lane');
+      const net = address.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
+      const lanes: Array<{ address: string; spkHex: string }> = await HL.kvLaneKeysForDisplay(net);
+      for (const lk of lanes) {
+        _ownLaneSpk.add(lk.spkHex);
+        try {
+          const lr = await fetch(`${apiBase}/addresses/${lk.address}/utxos`);
+          if (lr.ok) { const lu: any[] = await lr.json(); for (const u of lu) { u.address = lk.address; rawUtxos.push(u); } }
+        } catch (e) { console.warn('[VLedger] lane read skipped:', lk.address.slice(0, 22)); }
+      }
+    } catch {}
+  }
   const vdaa = await getVirtualDaaScore(apiBase);
   const COINBASE_MATURITY = 100n;
   const pending = new Set(store.pendingInputs.flatMap(p => p.keys));
@@ -244,7 +262,7 @@ export async function syncLedger(address: string): Promise<SpendableResult> {
     const key = `${txId}:${index}`;
     const amount = String(u.utxoEntry?.amount || u.amount || '0');
     const spk = u.utxoEntry?.scriptPublicKey?.scriptPublicKey || u.utxoEntry?.scriptPublicKey || '';
-    const pure = isPureP2PK(spk);
+    const pure = isPureP2PK(spk) || _ownLaneSpk.has(String(spk)); // KV_HOME_LANE: our own hashed coins are not covenants
     if (!pure) { console.warn('[UTXO-Safety] ⚠️ Non-standard script detected:', key, 'script:', String(spk).slice(0, 20) + '...', 'len:', String(spk).length); }
     const isCoinbase = (u.utxoEntry?.isCoinbase ?? u.isCoinbase) || false;
     const daa = String(u.utxoEntry?.blockDaaScore ?? u.blockDaaScore ?? '0');

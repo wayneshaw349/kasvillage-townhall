@@ -478,6 +478,37 @@ async function _kvLanded(network: string, txid: string): Promise<boolean> {
   return false;
 }
 
+// KV_PUBLIC_PROOF: make sure the public identity address can fund `amount` (+1 KAS fee/payload
+// buffer) on its own; if not, move the gap (+ the working float) from hidden lane coins.
+async function _kvRefillIdentity(params: any): Promise<{ ok: boolean; error?: string } | null> {
+  const { senderAddress, network } = params;
+  const r = await fetch(`${API_BASES[network as KaspaNetwork]}/addresses/${senderAddress}/utxos`);
+  if (!r.ok) return { ok: false, error: 'Could not read your public address (' + r.status + ') - nothing was sent.' };
+  const list: any[] = await r.json();
+  let reserved = new Set<string>();
+  try { reserved = await (await import('./utxo_ledger')).getReservedInputKeys(); } catch {}
+  const seen = new Set<string>();
+  let have = 0n;
+  for (const u of list) {
+    const k = (u.outpoint?.transactionId || '') + ':' + (u.outpoint?.index ?? 0);
+    seen.add(k);
+    if (_spentOutpoints.has(k) || reserved.has(k)) continue;
+    have += BigInt(u.utxoEntry?.amount || '0');
+  }
+  for (const [k, c] of _pendingChange) if (c.address === senderAddress && !seen.has(k) && !_spentOutpoints.has(k) && !reserved.has(k)) have += BigInt(c.amount);
+  const need = BigInt(params.amountSompi || 0n) + 100_000_000n;
+  if (have >= need) return null;
+  const { KV_FLOAT_SOMPI } = require('./kv_home_lane');
+  let last = '';
+  for (const top of [need - have + KV_FLOAT_SOMPI, need - have]) {
+    console.log('[REST-TX] public-proof refill: moving', Number(top) / 1e8, 'KAS from hidden addresses to', String(senderAddress).slice(0, 22));
+    const res = await sendKaspaViaRest({ senderAddress, recipientAddress: senderAddress, amountSompi: top, privateKeyHex: params.privateKeyHex, network, _laneRefill: true });
+    if (res.success) return { ok: true };
+    last = String(res.error || '');
+  }
+  return { ok: false, error: 'Could not move hidden coins to your public address for this ' + (params.fundingAgrId ? 'agreement funding' : 'listing') + ' - nothing was sent. ' + last };
+}
+
 export async function sendKaspaViaRest(params: {
   senderAddress: string;
   recipientAddress: string;
@@ -489,6 +520,7 @@ export async function sendKaspaViaRest(params: {
   fundingAgrId?: string;    // OWN-AGR-SPEND: UTXOs committed to THIS agreement are spendable by its own funding tx
   sweepAll?: boolean;       // [KV_SWEEP_ALL] with amountSompi 0n: send EVERY coin (minus fee) to recipient
   preview?: string;         // [KV_TX_SIM] who is asking; shows the simulated tx and waits for the user before signing
+  _laneRefill?: boolean;    // KV_PUBLIC_PROOF (internal): move hidden lane coins to the public identity address
 }): Promise<RestTxResult> {
   const { senderAddress, recipientAddress, amountSompi, privateKeyHex, network, payload } = params;
   // KV_TUTORIAL_GUARD: practice mode never broadcasts. prepareOnly gets a fake frozen tx too.
@@ -514,13 +546,25 @@ export async function sendKaspaViaRest(params: {
     // Store slots, savings slips and vaults use their own keys -> _lane stays null there.
     let _lane: any = null;
     try { _lane = await require('./kv_home_lane').kvWalletFor(senderAddress, privateKeyHex, network); } catch (e) { console.warn('[REST-TX] home-lane probe skipped:', e); }
+    // KV_PUBLIC_PROOF: other phones verify some txs from your PUBLIC address alone - a pledge
+    // counts as yours only if EVERY input is your kaspa:q address (kvOwnFundedSompi), and
+    // escrow fundings feed your reputation only when that address funds them (counterparty
+    // scan). So records/pledges (payload) and agreement fundings spend public coins only;
+    // when the float is short, hidden coins are first moved to the public address (one
+    // internal transfer, chained so this tx can use it immediately).
+    const _pub = !!_lane && !params._laneRefill && ((!!payload && payload.length > 0) || !!params.fundingAgrId);
+    if (_pub) {
+      const _rf = await _kvRefillIdentity(params);
+      if (_rf && !_rf.ok) return { success: false, error: _rf.error };
+    }
     // 1. Fetch raw UTXOs from L1 + filter through UTXO ledger
     const resp = await fetch(`${API_BASES[network]}/addresses/${senderAddress}/utxos`);
     if (!resp.ok) throw new Error(`UTXO fetch failed: ${resp.status}`);
     const utxos: UtxoResponse[] = await resp.json();
     for (const u of utxos) if (!(u as any).address) (u as any).address = senderAddress;
     console.log('[REST-TX] UTXOs fetched:', utxos.length, 'from', senderAddress);
-    if (_lane) {
+    if (_lane && !_pub) {
+      if (params._laneRefill) { const _id = utxos.splice(0, utxos.length); console.log('[REST-TX] refill: lane coins only (', _id.length, 'public coins left alone)'); }
       for (const lk of _lane.laneKeys) {
         try {
           const lr = await fetch(`${API_BASES[network]}/addresses/${lk.address}/utxos`);
@@ -543,7 +587,7 @@ export async function sendKaspaViaRest(params: {
       utxos.length = 0; utxos.push(..._kept);
       if (_kept.length !== _before) console.log('[REST-TX] Spent filter:', _before, '->', utxos.length);
       for (const [k, c] of _pendingChange) {
-        if (c.address !== senderAddress && !(_lane && _lane.addrSet.has(c.address))) continue;
+        if (params._laneRefill ? !(_lane && _lane.addrSet.has(c.address)) : (c.address !== senderAddress && !(_lane && !_pub && _lane.addrSet.has(c.address)))) continue; // KV_PUBLIC_PROOF
         if (_spentOutpoints.has(k)) continue;
         if (c.at && Date.now() - c.at > 90000 && !utxos.some(u => ((u as any).outpoint?.transactionId || '') + ':' + ((u as any).outpoint?.index ?? 0) === k)) { console.log('[REST-TX] dropping stale remembered change', k); _pendingChange.delete(k); continue; }
         if (utxos.some(u => ((u as any).outpoint?.transactionId || '') + ':' + ((u as any).outpoint?.index ?? 0) === k)) { _pendingChange.delete(k); continue; }
@@ -560,7 +604,8 @@ export async function sendKaspaViaRest(params: {
       /* OWN-AGR-SPEND removed: virtual ledger has no coin tags to unlock */
       if (freeKeys && freeKeys.size > 0) {
         const before = utxos.length;
-        const filtered = utxos.filter(u => (_lane && _lane.addrSet.has((u as any).address)) // KV_HOME_LANE: the ledger tracks the identity address only - lane coins pass
+        const filtered = utxos.filter(u => (_lane && _lane.addrSet.has((u as any).address)) // KV_HOME_LANE: lane coins pass
+          || _pendingChange.has(((u as any).outpoint?.transactionId || '') + ':' + ((u as any).outpoint?.index ?? 0)) // chained (refill/change) coins are ours and not indexed yet
           || freeKeys.has(`${(u as any).outpoint?.transactionId || (u as any).transactionId}:${(u as any).outpoint?.index ?? (u as any).index ?? 0}`));
         if (filtered.length > 0) { utxos.length = 0; utxos.push(...filtered); console.log('[REST-TX] Ledger filter:', before, '->', utxos.length, 'free'); }
       }
@@ -602,7 +647,7 @@ export async function sendKaspaViaRest(params: {
     if (_lane) for (const lk of _lane.laneKeys) _spkKey.set(lk.spkHex, { priv: hexToBytes(lk.privateKeyHex), redeem: hexToBytes('20' + lk.xonlyPubkeyHex + 'ac') });
     let recipientScript = recipientAddress === senderAddress ? senderScript : addressToScript(recipientAddress);
     let _selfHome: any = null;
-    if (_toSelf && _lane) {
+    if (_toSelf && _lane && !params._laneRefill) {
       // KV_HOME_LANE: a self-send is consolidation - land it behind a fresh hash.
       // (Send your whole balance to yourself = everything hides in one tx.)
       try { _selfHome = await require('./kv_home_lane').kvReserveChange(network); } catch {}
@@ -926,6 +971,9 @@ export async function sendKaspaViaRest(params: {
         } catch (e) { console.warn('[REST-TX] receive rotate skipped:', e); }
       }
       // chain only the change output that actually exists in this tx (index 1)
+      if (params._laneRefill && /^[0-9a-f]{64}$/i.test(txId)) { // KV_PUBLIC_PROOF: the refilled public coin is spendable right away
+        _pendingChange.set(txId + ':0', { txId, index: 0, amount: outputsData[0].value.toString(), script: bytesToHex(outputsData[0].script), address: senderAddress, at: Date.now() });
+      }
       const _chgOut = outputsData.length > 1 ? outputsData[1] : null;
       if (_chgOut && _chgOut.value > 0n && /^[0-9a-f]{64}$/i.test(txId)) {
         _pendingChange.set(txId + ':1', { txId, index: 1, amount: _chgOut.value.toString(), script: bytesToHex(_chgOut.script), address: _chgAddr, at: Date.now() }); // KV_HOME_LANE: remember the REAL change script/address

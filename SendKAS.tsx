@@ -255,7 +255,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
               try {
                 const { syncLedger } = await import('./utxo_ledger');
                 const ledger = await syncLedger(srcAddr);
-                setBalance((ledger.spendableBalance > 0n ? ledger.spendableBalance : total) + _extra);
+                setBalance(ledger.spendableBalance > 0n ? ledger.spendableBalance : total + _extra); // ledger already counts hidden coins (KV_HOME_LANE)
               } catch {
                 setBalance(total + _extra); // fallback to raw
               }

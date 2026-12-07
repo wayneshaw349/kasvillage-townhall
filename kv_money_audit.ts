@@ -17,19 +17,23 @@ export async function auditMyMoney(address: string, network: string): Promise<Mo
   const { apiBase } = require('./kaspa_payload');
   const ctl = new AbortController(); const _t = setTimeout(() => ctl.abort(), 20000);
   let txs: any[];
+  let mine = new Set<string>([address]);
+  let _partial = false;
   try {
-    const r = await fetch(apiBase(network) + '/addresses/' + encodeURIComponent(address) + '/full-transactions?limit=500&resolve_previous_outpoints=light', { signal: ctl.signal });
-    txs = await r.json();
+    void apiBase; void ctl;
+    // KV_LANE_HISTORY: the whole wallet - public address + hidden lane addresses
+    const w = await require('./kv_home_lane').kvFetchWalletTxs(address, network, 500);
+    txs = w.txs; mine = w.mine; _partial = w.partial;
   } finally { clearTimeout(_t); }
   if (!Array.isArray(txs)) throw new Error('could not read the chain - try again');
-  const A: MoneyAudit = { txCount: 0, sinceMs: 0, partial: txs.length >= 500, stakedOut: 0n, listingOut: 0n, sentOut: 0n, fees: 0n, received: 0n };
+  const A: MoneyAudit = { txCount: 0, sinceMs: 0, partial: _partial, stakedOut: 0n, listingOut: 0n, sentOut: 0n, fees: 0n, received: 0n };
   for (const tx of txs) {
     try {
       const ins: any[] = tx.inputs || [], outs: any[] = tx.outputs || [];
-      const mineIn = ins.filter((i) => i && i.previous_outpoint_address === address);
+      const mineIn = ins.filter((i) => i && mine.has(i.previous_outpoint_address));
       const allIn: bigint = ins.reduce((a: bigint, i: any) => a + BigInt((i && i.previous_outpoint_amount) || 0), 0n);
       const outSum: bigint = outs.reduce((a: bigint, o: any) => a + BigInt((o && o.amount) || 0), 0n);
-      const toMe: bigint = outs.filter((o: any) => o && o.script_public_key_address === address).reduce((a: bigint, o: any) => a + BigInt(o.amount || 0), 0n);
+      const toMe: bigint = outs.filter((o: any) => o && mine.has(o.script_public_key_address)).reduce((a: bigint, o: any) => a + BigInt(o.amount || 0), 0n);
       const t = Number(tx.block_time || 0); if (t && (!A.sinceMs || t < A.sinceMs)) A.sinceMs = t;
       A.txCount++;
       if (mineIn.length && mineIn.length === ins.length) {

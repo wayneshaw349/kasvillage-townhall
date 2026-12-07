@@ -124,6 +124,18 @@ export async function kvWalletFor(senderAddress: string, privateKeyHex: string, 
   };
 }
 
+/** Every lane address this wallet may hold coins at (public data only: address + script). */
+export async function kvLaneKeysForDisplay(network: string): Promise<Array<{ address: string; spkHex: string; lane: KvLane; index: number }>> {
+  const id = await _identity();
+  if (!id) return [];
+  const set = await _getSet();
+  const recvI = await _int(K_RECV, 0);
+  const out = new Map<string, { address: string; spkHex: string; lane: KvLane; index: number }>();
+  for (const e of set) { const k = deriveLaneKey(id.privHex, e.l, e.i, network); out.set(k.address, { address: k.address, spkHex: k.spkHex, lane: k.lane, index: k.index }); }
+  const c = deriveLaneKey(id.privHex, 'recv', recvI, network); out.set(c.address, { address: c.address, spkHex: c.spkHex, lane: c.lane, index: c.index });
+  return Array.from(out.values());
+}
+
 /** Sum of the lane addresses' balances (adds to the identity balance for display). */
 export async function kvLaneExtraSompi(network: string): Promise<bigint> {
   const id = await _identity();
@@ -177,4 +189,67 @@ export async function kvHomeRescan(network: string, depth: number = 25): Promise
   await _putSet(set);
   if ((await SecureStore.getItemAsync(K_HOME)) === null) await SecureStore.setItemAsync(K_HOME, '0');
   return { found };
+}
+
+// ----------------------------------------------------------------------------
+// KV_LANE_HISTORY: history / money audit / stats read the WHOLE wallet - the public
+// address plus every hidden lane address that may have seen activity - merged and
+// de-duplicated, so a move between your own addresses shows as a self transfer.
+// ----------------------------------------------------------------------------
+/** Lane addresses that may have history: recent reserved homes + shown receive addresses. */
+export async function kvWalletHistoryAddrs(network: string, maxHome: number = 20, maxRecv: number = 10): Promise<string[]> {
+  const id = await _identity();
+  if (!id) return [];
+  const homeN = await _int(K_HOME, 0);
+  const recvI = await _int(K_RECV, 0);
+  const out = new Set<string>();
+  for (let i = homeN - 1; i >= Math.max(0, homeN - maxHome); i--) out.add(deriveLaneKey(id.privHex, 'home', i, network).address);
+  for (let i = recvI; i >= Math.max(0, recvI - maxRecv + 1); i--) out.add(deriveLaneKey(id.privHex, 'recv', i, network).address);
+  for (const e of await _getSet()) out.add(deriveLaneKey(id.privHex, e.l, e.i, network).address);
+  return Array.from(out);
+}
+
+/** Is `addr` this phone's own public identity address? (only then do lanes belong to it) */
+async function _isIdentityAddr(addr: string): Promise<boolean> {
+  const id = await _identity();
+  if (!id) return false;
+  try {
+    const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+    return kaspaAddressFromXOnly(hexToBytes(id.xonly), String(addr).split(':')[0]) === addr;
+  } catch { return false; }
+}
+
+/**
+ * Full-transactions for the wallet: the public address (a failed read throws - same as
+ * before) plus each lane address (best effort). Returns the merged list, newest first,
+ * and `mine` = every address of this wallet for in/out classification.
+ */
+export async function kvFetchWalletTxs(identityAddr: string, network: string, limit: number = 50): Promise<{ txs: any[]; mine: Set<string>; partial: boolean }> {
+  const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
+  const q = '/full-transactions?limit=' + limit + '&resolve_previous_outpoints=light';
+  const r = await fetch(base + '/addresses/' + encodeURIComponent(identityAddr) + q);
+  if (!r.ok) throw new Error('API error: ' + r.status);
+  const first: any[] = await r.json();
+  if (!Array.isArray(first)) throw new Error('could not read the chain - try again');
+  const mine = new Set<string>([identityAddr]);
+  let partial = first.length >= limit;
+  const byId = new Map<string, any>();
+  for (const t of first) if (t && t.transaction_id) byId.set(t.transaction_id, t);
+  if (await _isIdentityAddr(identityAddr)) {
+    const lanes = await kvWalletHistoryAddrs(network);
+    for (const a of lanes) mine.add(a);
+    for (const a of lanes) {
+      try {
+        const lr = await fetch(base + '/addresses/' + encodeURIComponent(a) + q);
+        if (!lr.ok) continue;
+        const lt: any[] = await lr.json();
+        if (!Array.isArray(lt)) continue;
+        if (lt.length >= limit) partial = true;
+        for (const t of lt) if (t && t.transaction_id && !byId.has(t.transaction_id)) byId.set(t.transaction_id, t);
+      } catch {}
+      await new Promise((res) => setTimeout(res, 120)); // KV_API_GENTLE
+    }
+  }
+  const txs = Array.from(byId.values()).sort((a, b) => Number(b.block_time || 0) - Number(a.block_time || 0));
+  return { txs, mine, partial };
 }

@@ -143,15 +143,15 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
           try { for (const r of (await require('./stat_records').loadChain()) || []) { if (r.frostAddr) village.add(String(r.frostAddr)); try { if (r.cpPubkey) village.add(deriveAddress(xo(r.cpPubkey), NET)); } catch {} } } catch {}
           try { for (const a2 of (await require('./local_agreements').listAgreements()) || []) { if ((a2 as any).frostAddress) village.add(String((a2 as any).frostAddress)); } } catch {}
           try { for (const p of (await require('./kv_reclaim').listMyPledges()) || []) { /* own pledge addrs count as village investment */ } } catch {}
-          const txs: any[] = await (await fetch(apiBase(NET) + '/addresses/' + encodeURIComponent(addr) + '/full-transactions?limit=50&resolve_previous_outpoints=light')).json();
+          const { txs, mine: _mine } = await require('./kv_home_lane').kvFetchWalletTxs(addr, NET, 50); // KV_LANE_HISTORY
           let inside = 0, outside = 0, counted = 0;
           for (const tx of (Array.isArray(txs) ? txs : [])) {
-            const mine = (tx.inputs || []).some((i: any) => i && i.previous_outpoint_address === addr);
+            const mine = (tx.inputs || []).some((i: any) => i && _mine.has(i.previous_outpoint_address));
             if (!mine) continue;
             counted++;
             for (const o of (tx.outputs || [])) {
               const to = o && o.script_public_key_address; const amt = Number(o && o.amount || 0);
-              if (!to || to === addr || !amt) continue;           // change back to self is neither
+              if (!to || _mine.has(to) || !amt) continue;           // change back to self (public or hidden) is neither
               if (village.has(to)) inside += amt; else outside += amt;
             }
           }

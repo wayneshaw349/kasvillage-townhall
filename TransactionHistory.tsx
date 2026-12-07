@@ -108,21 +108,22 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
       const apiBase = isTestnet ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
 
       // Fetch full transactions
-      const resp = await fetch(`${apiBase}/addresses/${addr}/full-transactions?limit=50&resolve_previous_outpoints=light`);
-      if (!resp.ok) throw new Error(`API error: ${resp.status}`);
-      const txs: KaspaTx[] = await resp.json();
+      // KV_LANE_HISTORY: public address + hidden lane addresses, merged
+      void apiBase;
+      const { txs: _all, mine } = await require('./kv_home_lane').kvFetchWalletTxs(addr, isTestnet ? 'testnet-10' : 'mainnet', 50);
+      const txs: KaspaTx[] = _all;
 
       // Process each transaction
       const processed: ProcessedTx[] = txs.map(tx => {
-        const isInput = tx.inputs.some(inp => inp.previous_outpoint_address === addr);
-        const isOutput = tx.outputs.some(out => out.script_public_key_address === addr);
+        const isInput = tx.inputs.some(inp => mine.has(inp.previous_outpoint_address));
+        const isOutput = tx.outputs.some(out => mine.has(out.script_public_key_address));
 
         // Calculate amounts
         const inputAmount = tx.inputs
-          .filter(inp => inp.previous_outpoint_address === addr)
+          .filter(inp => mine.has(inp.previous_outpoint_address))
           .reduce((sum, inp) => sum + (inp.previous_outpoint_amount || 0), 0);
         const outputAmount = tx.outputs
-          .filter(out => out.script_public_key_address === addr)
+          .filter(out => mine.has(out.script_public_key_address))
           .reduce((sum, out) => sum + out.amount, 0);
 
         const totalOutputs = tx.outputs.reduce((sum, out) => sum + out.amount, 0);
@@ -145,7 +146,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
             type = 'send';
             typeLabel = 'Sent';
             amount = netAmount / 1e8;
-            const recipient = tx.outputs.find(o => o.script_public_key_address !== addr);
+            const recipient = tx.outputs.find(o => !mine.has(o.script_public_key_address));
             counterparty = recipient?.script_public_key_address || '';
           } else {
             type = 'receive';
@@ -162,7 +163,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
           type = 'send';
           typeLabel = 'Sent';
           amount = -(inputAmount - outputAmount) / 1e8;
-          const recipient = tx.outputs.find(o => o.script_public_key_address !== addr);
+          const recipient = tx.outputs.find(o => !mine.has(o.script_public_key_address));
           counterparty = recipient?.script_public_key_address || '';
         }
 

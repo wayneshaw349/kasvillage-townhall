@@ -115,6 +115,34 @@ try {
   ok('rescan rebuilds the funded set', set2.some((e: any) => e.l === 'home' && e.i === 0 && e.f === 1) && set2.some((e: any) => e.l === 'recv' && e.i === 1 && e.f === 1));
 } finally { (globalThis as any).fetch = realFetch; }
 
+console.log('6. KV_LANE_HISTORY - whole-wallet history merge');
+await SS.setItemAsync('kv_home_counter', '2'); await SS.setItemAsync('kv_recv_counter', '1');
+const hist = await HL.kvWalletHistoryAddrs('mainnet');
+ok('history covers reserved homes + shown receive addresses', hist.includes(h0.address) && hist.includes(h1.address) && hist.includes(r0.address) && hist.includes(recv2));
+const disp = await HL.kvLaneKeysForDisplay('mainnet');
+ok('display keys carry address + script only (no private keys)', disp.length > 0 && disp.every((d: any) => d.address && d.spkHex && !('privateKeyHex' in d)));
+const T = (id: string, t: number, ins: string[], outs: string[]) => ({ transaction_id: id, block_time: t, inputs: ins.map((a) => ({ previous_outpoint_address: a, previous_outpoint_amount: 100 })), outputs: outs.map((a) => ({ script_public_key_address: a, amount: 90 })) });
+const chain: Record<string, any[]> = {
+  [idAddr]: [T('aa', 3, [idAddr], ['kaspa:qstranger', h0.address]), T('bb', 1, ['kaspa:qpayer'], [idAddr])],
+  [h0.address]: [T('aa', 3, [idAddr], ['kaspa:qstranger', h0.address])],
+  [recv2]: [T('cc', 2, ['kaspa:qpayer'], [recv2])],
+};
+(globalThis as any).fetch = async (url: string) => {
+  const m = String(url).match(/addresses\/([^/]+)\/full-transactions/);
+  if (m) return { ok: true, json: async () => chain[decodeURIComponent(m[1])] || [] } as any;
+  return { ok: false, json: async () => ({}) } as any;
+};
+try {
+  const w = await HL.kvFetchWalletTxs(idAddr, 'mainnet', 50);
+  ok('merged + de-duplicated (aa once)', w.txs.length === 3 && w.txs.filter((t: any) => t.transaction_id === 'aa').length === 1);
+  ok('newest first', w.txs[0].transaction_id === 'aa' && w.txs[2].transaction_id === 'bb');
+  ok('a receive at a hidden address is in the history', w.txs.some((t: any) => t.transaction_id === 'cc'));
+  ok('mine = public + hidden addresses', w.mine.has(idAddr) && w.mine.has(h0.address) && w.mine.has(recv2) && !w.mine.has('kaspa:qstranger'));
+  const strangerAddr = kaspaAddressFromXOnly(hexToBytes(bytesToHex(schnorr.getPublicKey((secp256k1 as any).utils.randomPrivateKey()))), 'kaspa');
+  const w2 = await HL.kvFetchWalletTxs(strangerAddr, 'mainnet', 50);
+  ok('someone else\'s address never pulls in this phone\'s lanes', w2.mine.size === 1);
+} finally { (globalThis as any).fetch = realFetch; }
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exit(1);
 })();
