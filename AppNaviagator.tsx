@@ -1514,7 +1514,9 @@ export const AppNavigator: React.FC = () => {
                 } catch (e: any) { Alert.alert('Restore failed', String(e?.message || e)); return; }
               }
               const _isVault = !!preview && ((vaultPub && preview.publicKeyHex.toLowerCase() === vaultPub.toLowerCase())
-                || (vaultAddr && preview.address.split(':')[1] === vaultAddr.split(':')[1]));
+                || (vaultAddr && preview.address.split(':')[1] === vaultAddr.split(':')[1])
+                // KV_VAULT_P2SH: a hashed vault stores a kaspa:p... address of this same key
+                || (vaultAddr && require('./kv_savings_core').sqP2shAddress(preview.publicKeyHex.slice(2), vaultAddr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet') === vaultAddr));
               if (preview && _isVault) {
                 await SecureStore.setItemAsync('kv_vault_mnemonic', mnemonic, {
                   keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY,

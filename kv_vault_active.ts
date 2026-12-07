@@ -24,6 +24,9 @@ export async function kvVaultAddrActive(): Promise<string> {
   if (!stored || onNet(stored, net)) return stored;
   const pub = (await SecureStore.getItemAsync('kv_vault_pubkey')) || '';
   if (pub.length < 66) return '';           // cannot re-derive without the pubkey: show nothing rather than a wrong-network address
+  if ((await SecureStore.getItemAsync('kv_vault_p2sh')) === '1') { // KV_VAULT_P2SH: re-derive the HASHED form on the active network
+    return require('./kv_savings_core').sqP2shAddress(pub.slice(2, 66), net);
+  }
   const { hexToBytes } = require('@noble/hashes/utils');
   const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
   return kaspaAddressFromXOnly(hexToBytes(pub.slice(2, 66)), hrpOf(net));

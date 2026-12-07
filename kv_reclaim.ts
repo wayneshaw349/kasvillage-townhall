@@ -19,34 +19,47 @@ async function owner() {
   return { privateKeyHex: priv, pubkeyHex: bytesToHex(secp256k1.getPublicKey(hexToBytes(priv), true)), address, network: NET as any };
 }
 
+// KV_STORE_HASHED: a slot's coins can sit at its classic address (old pledges) AND its
+// hashed kaspa:p... address (new pledges) - same key, two forms. Every read sums both.
+function slotAddrs(priv: string, nonce: number): string[] {
+  const { storeKeyForms } = require('./payload_publish');
+  const f = storeKeyForms(priv, nonce, NET);
+  return [f.classic.address, f.hashed.address];
+}
+
 async function balanceAt(priv: string, nonce: number): Promise<bigint> {
-  const { deriveStoreKeys } = require('./payload_publish');
   const { getPledgeSompi } = require('./kaspa_payload');
-  try { return BigInt(await getPledgeSompi(deriveStoreKeys(priv, nonce, NET).address, NET)); } catch { return 0n; }
+  try {
+    let s = 0n;
+    for (const a of slotAddrs(priv, nonce)) s += BigInt(await getPledgeSompi(a, NET));
+    return s;
+  } catch { return 0n; }
 }
 
 // KV_BALANCE_STRICT: a failed lookup must never read as "empty" - that made Reclaim report
 // 0.00 on flaky connections while the coins sat untouched. Retries, then throws.
 async function balanceAtStrict(priv: string, nonce: number): Promise<bigint> {
-  const { deriveStoreKeys } = require('./payload_publish');
   const { getPledgeSompi } = require('./kaspa_payload');
-  const addr = deriveStoreKeys(priv, nonce, NET).address;
-  let lastErr: any = null;
-  for (let t = 0; t < 6; t++) {
-    try {
-      const v = await getPledgeSompi(addr, NET);
-      if (v === null || v === undefined) throw new Error('empty response');
-      return BigInt(v);
-    } catch (e: any) {
-      lastErr = e;
-      const rate = /429/.test(String(e && e.message)); // KV_API_429: rate-limited, not broken - back off and it clears
-      if (rate) console.log('[Reclaim] API says slow down (429) - waiting before retrying');
-      await new Promise((r) => setTimeout(r, rate ? 8000 + t * 7000 : 1500));
+  let sum = 0n;
+  for (const addr of slotAddrs(priv, nonce)) {
+    let lastErr: any = null; let got = false;
+    for (let t = 0; t < 6 && !got; t++) {
+      try {
+        const v = await getPledgeSompi(addr, NET);
+        if (v === null || v === undefined) throw new Error('empty response');
+        sum += BigInt(v); got = true;
+      } catch (e: any) {
+        lastErr = e;
+        const rate = /429/.test(String(e && e.message)); // KV_API_429: rate-limited, not broken - back off and it clears
+        if (rate) console.log('[Reclaim] API says slow down (429) - waiting before retrying');
+        await new Promise((r) => setTimeout(r, rate ? 8000 + t * 7000 : 1500));
+      }
     }
+    if (!got) throw new Error(/429/.test(String(lastErr && lastErr.message))
+      ? 'the public API is rate-limiting this phone right now. Nothing is wrong with your coins - wait 2-3 minutes with the app idle, then tap Reclaim again.'
+      : 'could not read the chain for this address (check your connection): ' + String((lastErr && lastErr.message) || lastErr));
   }
-  throw new Error(/429/.test(String(lastErr && lastErr.message))
-    ? 'the public API is rate-limiting this phone right now. Nothing is wrong with your coins - wait 2-3 minutes with the app idle, then tap Reclaim again.'
-    : 'could not read the chain for this address (check your connection): ' + String((lastErr && lastErr.message) || lastErr));
+  return sum;
 }
 
 // KV_PLEDGE_FAST: check many derived addresses at once - a one-by-one scan took minutes.

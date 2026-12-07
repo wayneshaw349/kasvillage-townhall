@@ -1224,8 +1224,11 @@ const KvChainGamePublish: React.FC = () => {
       const pub = bytesToHex(secp256k1.getPublicKey(hexToBytes(priv), true));
       const owner = { privateKeyHex: priv, pubkeyHex: pub, address: myAddr, network: require('./kv_net').KV_NET as any };
       const slots = Math.max(...m.frags.map((f: any) => f.slot)) + 1;
-      const slotAddresses = Array.from({ length: slots }, (_, i) => deriveStoreKeys(priv, entry.nonceBase + i, owner.network).address);
-      const manifestAddress = deriveStoreKeys(priv, entry.nonceBase + 86, owner.network).address;
+      // KV_STORE_HASHED: each slot lives where its coins are - classic while an old pledge stands, hashed otherwise
+      const { storeActiveKeys } = require('./payload_publish');
+      const slotAddresses: string[] = [];
+      for (let i = 0; i < slots; i++) slotAddresses.push((await storeActiveKeys(priv, entry.nonceBase + i, owner.network)).address);
+      const manifestAddress = (await storeActiveKeys(priv, entry.nonceBase + 86, owner.network)).address;
       gadd('announce-only for ' + gameId);
       gadd('manifest ' + manifestAddress);
       // announce-only: NEVER stamp a fresh sink - it sits AFTER the data and
@@ -1353,8 +1356,12 @@ const KvChainGamePublish: React.FC = () => {
       } catch (pf: any) { gadd('preflight warn: ' + String(pf?.message || pf)); }
       const m = entry.bundle.manifest;
       const slots = Math.max(...m.frags.map((f: any) => f.slot)) + 1;
-      const slotAddresses = Array.from({ length: slots }, (_, i) => deriveStoreKeys(priv, entry.nonceBase + i, owner.network).address);
-      const manifestAddress = deriveStoreKeys(priv, entry.nonceBase + 86, owner.network).address;
+      // KV_STORE_HASHED: a NEW game parks every chunk behind a hash (kaspa:p...); a game whose
+      // classic slots still hold coins keeps them (reclaim + republish migrates it)
+      const { storeActiveKeys: _sak } = require('./payload_publish');
+      const slotAddresses: string[] = [];
+      for (let i = 0; i < slots; i++) slotAddresses.push((await _sak(priv, entry.nonceBase + i, owner.network)).address);
+      const manifestAddress = (await _sak(priv, entry.nonceBase + 86, owner.network)).address;
       slotAddresses.forEach((a: string, i: number) => gadd('slot ' + i + ' ' + a));
       gadd('manifest ' + manifestAddress);
       let publishAnchor = '';
@@ -2865,13 +2872,16 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
         if (!(ms > 0)) continue;
         const base = Math.floor(ms / 1000);
         let found = -1;
+        const { storeKeyForms: _skf } = require('./payload_publish'); // KV_STORE_HASHED: an abstract pledge can live at either form
         for (let d = 0; d <= 90 && found < 0; d++) {
           const n = 7000 + ((base + d) % 1000000);
-          if (mine.has(deriveStoreKeys(_priv, n, require('./kv_net').KV_NET).address)) found = n;
+          const f = _skf(_priv, n, require('./kv_net').KV_NET);
+          if (mine.has(f.classic.address) || mine.has(f.hashed.address)) found = n;
         }
         for (let d = 0; d <= 20 && found < 0; d++) {
           const n = 7000 + ((base + d) % 1000000);
-          try { if ((await getPledgeSompi(deriveStoreKeys(_priv, n, require('./kv_net').KV_NET).address, require('./kv_net').KV_NET)) > 0n) found = n; } catch {}
+          const f = _skf(_priv, n, require('./kv_net').KV_NET);
+          try { if ((await getPledgeSompi(f.classic.address, require('./kv_net').KV_NET)) > 0n || (await getPledgeSompi(f.hashed.address, require('./kv_net').KV_NET)) > 0n) found = n; } catch {}
         }
         if (found >= 0) { await AS.setItem('kv_abs_nonce_' + _a.id, String(found)); console.log('[Academic] nonce RECOVERED', _a.id, '->', found); }
         else console.log('[Academic] nonce not recoverable', _a.id, '(announce pruned and no live pledge)');
@@ -2901,7 +2911,7 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
         const _nS = await AS.getItem('kv_abs_nonce_' + _a.id);
         console.log('[Academic] diag', _a.id, 'title:', JSON.stringify(String(_a.title || '').slice(0, 30)), 'nonce:', _nS || 'NONE');
         if (!_nS) { _skip++; continue; }
-        const _st = deriveStoreKeys(_priv, parseInt(_nS, 10), _owner.network).address;
+        const _st = (await require('./payload_publish').storeActiveKeys(_priv, parseInt(_nS, 10), _owner.network)).address; // KV_STORE_HASHED: announce the form the pledge lives at
         let _h = '';
         try { const _cc = require('./config_chunks'); if (_cc.configToChunkData) _h = _cc.configToChunkData(_a).hash; } catch {}
         let _c: any = undefined;

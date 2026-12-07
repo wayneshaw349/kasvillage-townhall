@@ -554,14 +554,27 @@ export async function sendKaspaViaRest(params: {
     const privKeyBytes = hexToBytes(privateKeyHex);
     const pubKey = secp256k1.getPublicKey(privKeyBytes, true);
     const xOnlyPubkey = pubKey.slice(1);
-    const senderScript = hexToBytes('20' + bytesToHex(xOnlyPubkey) + 'ac');
+    let senderScript = hexToBytes('20' + bytesToHex(xOnlyPubkey) + 'ac');
+    // KV_P2SH_SENDER: the sender address may be the HASH of this key's p2pk script
+    // (kaspa:p..., KIP-22 form — same recipe as the savings/escrow vaults). The sighash
+    // already commits each utxo's own spk, so signing is unchanged; the reveal happens
+    // in the signature script: 41<sig>01 + 22<redeem>. Change stays behind the hash.
+    const _redeemHex = '20' + bytesToHex(xOnlyPubkey) + 'ac';
+    let _senderP2sh = false;
+    try {
+      const _sspk = addressToScript(senderAddress);
+      if (bytesToHex(_sspk) === 'aa20' + bytesToHex(blake2b(hexToBytes(_redeemHex), { dkLen: 32 })) + '87') {
+        _senderP2sh = true;
+        senderScript = _sspk;
+      }
+    } catch {}
     console.log('[REST-TX] PubKey (compressed):', bytesToHex(pubKey));
     console.log('[REST-TX] x-only pubkey:', bytesToHex(xOnlyPubkey));
-    console.log('[REST-TX] Sender script:', '20' + bytesToHex(xOnlyPubkey) + 'ac');
+    console.log('[REST-TX] Sender script:', bytesToHex(senderScript), _senderP2sh ? '(hashed/P2SH sender)' : '');
     const recipientScript = recipientAddress === senderAddress ? senderScript : addressToScript(recipientAddress);
-    
-    // Signature script length estimate: 1(push) + 64(sig) + 1(hashtype) = 66
-    const sigScriptLen = 66;
+
+    // Signature script length: 1(push) + 64(sig) + 1(hashtype) = 66; +1+34 redeem reveal when hashed
+    const sigScriptLen = _senderP2sh ? 101 : 66;
     const payloadBytes = payload ? hexToBytes(payload) : new Uint8Array(0);
     
     // 3. Fee estimation loop — select UTXOs, calculate mass, adjust fee
@@ -707,7 +720,10 @@ export async function sendKaspaViaRest(params: {
         : computeSighash(0, inputsData, outputsData, i, subnetworkId, 0n, 0n, true, payloadBytes);
       const sig = schnorr.sign(sighash, privKeyBytes);
       const sigWithType = concat(sig, writeU8(SIG_HASH_ALL));
-      const sigScript = concat(writeU8(sigWithType.length), sigWithType);
+      const _redeemBytes = hexToBytes(_redeemHex);
+      const sigScript = _senderP2sh
+        ? concat(writeU8(sigWithType.length), sigWithType, writeU8(_redeemBytes.length), _redeemBytes) // KV_P2SH_SENDER: reveal the p2pk redeem
+        : concat(writeU8(sigWithType.length), sigWithType);
       
       signedInputs.push({
         previousOutpoint: { transactionId: selectedUtxos[i].outpoint.transactionId, index: selectedUtxos[i].outpoint.index },

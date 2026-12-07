@@ -87,8 +87,13 @@ export const GenerateVaultScreen: React.FC<Props> = ({
         await SecureStore.setItemAsync('kv_frost_vault', JSON.stringify(fv));
         await SecureStore.setItemAsync('kv_vault_kind', 'cards_paper');
         setPaperQR(k.qr); setPaperHex(k.privHex); setPaperCheck('');
+        try { await SecureStore.deleteItemAsync('kv_vault_p2sh'); } catch {} // form rides kv_frost_vault for paper vaults
       } else {
         try { await SecureStore.deleteItemAsync('kv_vault_kind'); } catch {}
+        // KV_VAULT_P2SH: new plain cards vaults park behind a hash (kaspa:p...) - the vault
+        // pubkey never shows on chain until the moment it spends. Same key, same cards.
+        vaultAddr = require('./kv_savings_core').sqP2shAddress(w.publicKeyHex.slice(2), network);
+        await SecureStore.setItemAsync('kv_vault_p2sh', '1');
       }
       await SecureStore.setItemAsync('kv_vault_mnemonic', w.mnemonic, {
         keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY,

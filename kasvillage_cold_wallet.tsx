@@ -919,9 +919,12 @@ async function sendKASFromVault(
 
     const preview = await previewAddressFromMnemonic(mnemonic, network);
     if (!preview) return { success: false, error: 'Vault key derivation failed' };
+    // KV_VAULT_P2SH: a hashed vault's coins sit at the P2SH form of this same key
+    const _vaultP2sh = (await SecureStore.getItemAsync('kv_vault_p2sh')) === '1';
+    const _hashedAddr = require('./kv_savings_core').sqP2shAddress(preview.publicKeyHex.slice(2), network);
     const _sameKey = storedVaultPub
       ? preview.publicKeyHex.toLowerCase() === storedVaultPub.toLowerCase()
-      : (!storedVaultAddr || preview.address === storedVaultAddr);
+      : (!storedVaultAddr || preview.address === storedVaultAddr || _hashedAddr === storedVaultAddr);
     if (!_sameKey) {
       return { success: false, error: 'Vault key does not match stored vault. Re-scan cards.' };
     }
@@ -931,9 +934,10 @@ async function sendKASFromVault(
     hdPriv = hdKey.privateKey;
     const privKeyHex = bytesToHex(hdPriv);
 
-    console.log('[VaultSend] Sending from vault', preview.address.slice(0, 22), 'via REST...');
+    const _fromAddr = _vaultP2sh ? _hashedAddr : preview.address; // KV_VAULT_P2SH
+    console.log('[VaultSend] Sending from vault', _fromAddr.slice(0, 22), 'via REST...');
     const restResult = await sendKaspaViaRest({ preview: 'You - send from vault', /* KV_TX_SIM */
-      senderAddress: preview.address,
+      senderAddress: _fromAddr,
       recipientAddress,
       amountSompi,
       privateKeyHex: privKeyHex,

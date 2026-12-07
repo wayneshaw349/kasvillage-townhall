@@ -43,12 +43,46 @@ export interface OwnerKeys {
 // STORE KEY DERIVATION (deterministic child of owner key)
 // ---------------------------------------------------------------------------
 
-export function deriveStoreKeys(ownerPrivHex: string, nonce: number, network: string) {
+export function deriveStoreKeys(ownerPrivHex: string, nonce: number, network: string, p2sh: boolean = false) {
   const priv = sha256(utf8ToBytes(ownerPrivHex + 'KV-STORE-V1' + String(nonce)));
   const privHex = bytesToHex(priv);
   const xonly = bytesToHex(schnorr.getPublicKey(priv)); // 32-byte x-only
-  const address = deriveAddress(xonly, network as any);
-  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address };
+  // KV_STORE_HASHED: same key, two address forms. Classic (kaspa:q..., pubkey in the open)
+  // for pledges parked before this change; hashed (kaspa:p..., KIP-22 P2SH) for new money.
+  const address = p2sh
+    ? require('./kv_savings_core').sqP2shAddress(xonly, network)
+    : deriveAddress(xonly, network as any);
+  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address, p2sh };
+}
+
+/** Both address forms of one store slot (same key). */
+export function storeKeyForms(ownerPrivHex: string, nonce: number, network: string) {
+  return { classic: deriveStoreKeys(ownerPrivHex, nonce, network), hashed: deriveStoreKeys(ownerPrivHex, nonce, network, true) };
+}
+
+// KV_STORE_HASHED: where does this slot's money LIVE? While an old pledge still stands at the
+// classic address, updates and delists must keep landing there (the announce pinned that
+// address; readers fetch records and tally the pledge at it). Once the classic address is
+// empty — new listing, or reclaimed and republished — everything moves behind the hash.
+// Strict read: with money at stake a failed lookup must never silently pick a form.
+export async function storeActiveKeys(
+  ownerPrivHex: string, nonce: number, network: string,
+  _probe?: (address: string) => Promise<bigint>, // injectable for tests
+) {
+  const { classic, hashed } = storeKeyForms(ownerPrivHex, nonce, network);
+  const probe = _probe || ((a: string) => getPledgeSompi(a, network as any));
+  let lastErr: any = null;
+  for (let t = 0; t < 4; t++) {
+    try {
+      const live = await probe(classic.address);
+      if (live === null || live === undefined) throw new Error('empty response');
+      return BigInt(live) > 0n ? classic : hashed;
+    } catch (e: any) {
+      lastErr = e;
+      await new Promise((r) => setTimeout(r, /429/.test(String(e && e.message)) ? 8000 + t * 7000 : 1500));
+    }
+  }
+  throw new Error('could not read the chain to pick this listing\'s address (check your connection): ' + String((lastErr && lastErr.message) || lastErr));
 }
 
 export function registryAddress(category: string, network: string): string {
@@ -71,7 +105,7 @@ export async function publishContent(
   storeNonce: number,
   pledgeSompi: bigint,
 ) {
-  const store = deriveStoreKeys(owner.privateKeyHex, storeNonce, owner.network);
+  const store = await storeActiveKeys(owner.privateKeyHex, storeNonce, owner.network); // KV_STORE_HASHED: new money parks behind a hash; live classic listings keep their address
   const rec = signRecord(makeContentRecord(kind, owner.pubkeyHex, data), owner.privateKeyHex);
   const res = await sendKaspaViaRest({
     senderAddress: owner.address,
@@ -81,7 +115,7 @@ export async function publishContent(
     network: owner.network,
     payload: buildPayloadHex(rec),
   });
-  console.log('[Publish]', kind, '-> store', store.address.slice(0, 24), 'pledge', Number(pledgeSompi) / 1e8, 'KAS');
+  console.log('[Publish]', kind, '-> store', store.address.slice(0, 24), 'pledge', Number(pledgeSompi) / 1e8, 'KAS', store.p2sh ? '(hashed)' : '(classic)');
   return { ...res, storeAddress: store.address };
 }
 
@@ -250,7 +284,7 @@ export async function clearFlags(owner: OwnerKeys, head: string, kind: string = 
 // ---------------------------------------------------------------------------
 
 export async function publishDelist(owner: OwnerKeys, kind: KvKind, storeNonce: number) {
-  const store = deriveStoreKeys(owner.privateKeyHex, storeNonce, owner.network);
+  const store = await storeActiveKeys(owner.privateKeyHex, storeNonce, owner.network); // KV_STORE_HASHED: the delist must land where the listing lives
   const rec = signRecord(makeDelist(kind, owner.pubkeyHex), owner.privateKeyHex);
   return sendKaspaViaRest({
     senderAddress: owner.address,
@@ -267,19 +301,26 @@ export async function publishDelist(owner: OwnerKeys, kind: KvKind, storeNonce: 
  * Directory readers drop the store when getPledgeSompi() hits 0.
  */
 export async function withdrawPledge(owner: OwnerKeys, storeNonce: number) {
-  const store = deriveStoreKeys(owner.privateKeyHex, storeNonce, owner.network);
-  const live = await getPledgeSompi(store.address, owner.network);
-  if (live === 0n) { console.log('[Withdraw] pledge already 0'); return null; }
-  // KV_WITHDRAW_FEE / [KV_SWEEP_ALL]: sweep EVERY store coin to the owner, fee taken from the
-  // swept total, so the pledge really reaches 0 (no residue -> store delists; no negative 2nd withdraw).
-  return sendKaspaViaRest({
-    senderAddress: store.address,
-    recipientAddress: owner.address,
-    amountSompi: 0n,
-    sweepAll: true,
-    privateKeyHex: store.privateKeyHex,
-    network: owner.network,
-  });
+  // KV_STORE_HASHED: a slot may hold coins at BOTH forms (old classic pledge + new hashed
+  // top-ups). Sweep one batch from whichever form holds coins, classic first; the caller's
+  // batch loop (kv_reclaim) keeps calling until both read 0.
+  const { classic, hashed } = storeKeyForms(owner.privateKeyHex, storeNonce, owner.network);
+  for (const store of [classic, hashed]) {
+    const live = await getPledgeSompi(store.address, owner.network);
+    if (live === 0n) continue;
+    // KV_WITHDRAW_FEE / [KV_SWEEP_ALL]: sweep EVERY store coin to the owner, fee taken from the
+    // swept total, so the pledge really reaches 0 (no residue -> store delists; no negative 2nd withdraw).
+    return sendKaspaViaRest({
+      senderAddress: store.address,
+      recipientAddress: owner.address,
+      amountSompi: 0n,
+      sweepAll: true,
+      privateKeyHex: store.privateKeyHex,
+      network: owner.network,
+    });
+  }
+  console.log('[Withdraw] pledge already 0 (both forms)');
+  return null;
 }
 
 // ---------------------------------------------------------------------------
