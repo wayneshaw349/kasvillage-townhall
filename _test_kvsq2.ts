@@ -115,12 +115,51 @@ console.log('6. plan + precheck');
 ok('precheck ok: 12 KAS / 10 slips', sqPrecheck2(12n * KAS, 10) === '');
 ok('precheck refuses dust slips', sqPrecheck2(5n * KAS, 10) !== '');
 ok('precheck refuses 0', sqPrecheck2(0n, 3) !== '');
-ok('precheck refuses 11 slips', sqPrecheck2(100n * KAS, 11) !== '');
+ok('precheck refuses 101 slips (new cap 100)', sqPrecheck2(100_000n * KAS, 101) !== '');
 const big = sqPlan2([{ txId: '00'.repeat(32), index: 0, amount: 1000n * KAS }], 10);
 ok('10-slip plan fits mass', !big.error && big.coinValues!.length === 10);
 if (!big.error) {
   const f = sqFee2([1000n * KAS], big.coinValues!);
   ok('10-slip mass under limit', f.mass <= SQ_MAX_MASS, 'mass=' + f.mass);
+}
+
+
+// ---- KV_SQ_SHEET: batch deposits ------------------------------------------------
+console.log('9. KV_SQ_SHEET - batch slips, KIP-9 storage mass');
+const { sqStorageMass, sqMaxSlips, SQ_MAX_QRS } = require('./kv_savings_core');
+ok('cap raised to 100', SQ_MAX_QRS === 100);
+// node formula: C*(sum 1/out - |ins|^2/sum ins)
+ok('storage: 10 x 1 KAS from 10 KAS = 99,000', sqStorageMass([10n * KAS], Array.from({ length: 10 }, () => KAS)) === 99_000n);
+ok('storage: big slips are cheap (100 x 100 KAS = 9,999)', sqStorageMass([10_000n * KAS], Array.from({ length: 100 }, () => 100n * KAS)) === 9_999n);
+ok('storage clamps at 0', sqStorageMass([KAS], [2n * KAS]) === 0n);
+const tooMany = sqPlan2([{ txId: '0'.repeat(64), index: 0, amount: 50n * KAS }], 50);
+ok('50 x 1 KAS refused BEFORE money moves (KIP-9)', !!tooMany.error && /KIP-9/.test(tooMany.error));
+const sheet100 = sqPlan2([{ txId: '0'.repeat(64), index: 0, amount: 10_000n * KAS }], 100);
+ok('100 x 100 KAS allowed', !tooMany.coinValues && !sheet100.error && sheet100.coinValues!.length === 100);
+if (!sheet100.error) {
+  const st = sqStorageMass([10_000n * KAS], sheet100.coinValues!);
+  const by = sqFee2([10_000n * KAS], sheet100.coinValues!);
+  ok('100-slip split under both mass limits', st <= SQ_MAX_MASS && by.mass <= SQ_MAX_MASS, 'storage=' + st + ' bytes=' + by.mass);
+}
+ok('101 slips refused', !!sqPlan2([{ txId: '0'.repeat(64), index: 0, amount: 100_000n * KAS }], 101).error);
+const m1 = sqMaxSlips(10n * KAS); const m2 = sqMaxSlips(1_000n * KAS); const m3 = sqMaxSlips(37_900_000n * KAS);
+ok('max slips ~ rule of thumb (10/KAS of slip size): 10 KAS -> ' + m1 + ', 1000 KAS -> ' + m2, m1 >= 8 && m1 <= 10 && m2 >= 90 && m2 <= 100);
+ok('$1M-scale deposit -> full 100', m3 === 100);
+ok('tiny deposit -> 0', sqMaxSlips(KAS / 2n) === 0);
+// a 20-slip signed batch round-trips and the sheet HTML holds every slip twice
+const funded20: SqCoin = { txId: 'f'.repeat(64), index: 0, amount: 2_000n * KAS };
+const v20 = sqSignAllV2({ privHex: priv, net: 'mainnet', funded: [funded20], n: 20, hotXonly });
+ok('20-slip batch signs', !('error' in v20));
+if (!('error' in v20)) {
+  ok('20 fresh keys, 20 hashed addresses', v20.coinPrivs.length === 20 && new Set(v20.coinAddrs).size === 20 && v20.coinAddrs.every((a: string) => a.startsWith('kaspa:p')));
+  const html = require('./kv_savings_note').sheetPrintHtml({ qrs: v20.qrs, outs: v20.exits.map((e: any) => e.outSompi.toString()), hotLast6: 'abc123', net: 'mainnet', usdPerKas: 0 });
+  ok('sheet: every slip printed twice (original + backup)', (html.match(/<svg /g) || []).length === 40);
+  ok('sheet: one original page + one backup page of 20', (html.match(/class="page"/g) || []).length === 2 && html.includes('ORIGINAL · sheet 1 of 1') && html.includes('BACKUP COPY · sheet 1 of 1'));
+  ok('sheet: slips numbered', html.includes('Slip 1 of 20') && html.includes('Slip 20 of 20'));
+  const html50 = require('./kv_savings_note').sheetPrintHtml({ qrs: Array.from({ length: 50 }, (_, i) => v20.qrs[i % 20]), outs: Array.from({ length: 50 }, () => '100000000'), hotLast6: 'abc123', net: 'mainnet', usdPerKas: 0 });
+  ok('50 slips -> 3+3 pages', (html50.match(/class="page"/g) || []).length === 6);
+  const routed = require('./kv_savings_qr').sqPrintHtml(v20.qrs, v20.exits.map((e: any) => e.outSompi.toString()), 'abc123', 'mainnet', 0);
+  ok('12+ slips auto-route to the sheet layout', routed.includes('sheet 1 of 1'));
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

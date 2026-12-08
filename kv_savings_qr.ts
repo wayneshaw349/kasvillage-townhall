@@ -393,7 +393,9 @@ export async function sqRefresh(): Promise<SqRow[]> {
 }
 
 /** Printable HTML: one QR per coin, two copies reminder. QR drawn as SVG (pure JS, no network). */
-export function sqPrintHtml(qrs: string[], outs: string[], hotLast6: string, net: string, usdPerKas = 0): string {
+export function sqPrintHtml(qrs: string[], outs: string[], hotLast6: string, net: string, usdPerKas = 0, sheet = false): string {
+  // KV_SQ_SHEET: batch deposits (12+) print as compact sheets, 20 slips per page
+  if (sheet || qrs.length >= 12) return require('./kv_savings_note').sheetPrintHtml({ qrs, outs, hotLast6, net, usdPerKas });
   // Banknote-style slips in random earth-tone palettes (kv_savings_note.ts)
   return require('./kv_savings_note').notePrintHtml({ qrs, outs, hotLast6, net, usdPerKas });
 }

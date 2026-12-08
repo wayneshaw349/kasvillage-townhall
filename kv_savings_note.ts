@@ -131,3 +131,42 @@ export function bearerNotePages(o: { qr: string; kas: number; usdPerKas: number;
   const print = '<html><head><style>body{margin:0.3in;font-family:Helvetica,Arial,sans-serif}.n svg{display:block}</style></head><body><div class="n">' + svg + '</div><p style="font-size:10px">Paper wallet: anyone holding this QR can sweep it. Store it safely.</p></body></html>';
   return { screen, print };
 }
+
+// --- KV_SQ_SHEET: 20 slips per page for batch deposits --------------------------------------
+// Compact grid (4 x 5) instead of banknotes: QR + slip number + amount + the pays-only line.
+// ORIGINAL pages first, then the same slips again as BACKUP COPY pages. Verify is unchanged:
+// sweep the camera over each sheet; every slip must scan before any key is deleted.
+export function sheetPrintHtml(o: { qrs: string[]; outs: string[]; hotLast6: string; net: string; usdPerKas: number }): string {
+  const QR = require('qrcode');
+  const date = new Date().toISOString().slice(0, 10);
+  const esc2 = (t: string) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const cell = (t: string, i: number, copy: 'ORIGINAL' | 'BACKUP COPY') => {
+    const q = QR.create(t, { errorCorrectionLevel: 'M' }); const n = q.modules.size; const d = q.modules.data; const m = 2;
+    let path = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (d[y * n + x]) path += 'M' + (x + m) + ' ' + (y + m) + 'h1v1h-1z';
+    const kas = Number(o.outs[i]) / 1e8;
+    const usd = o.usdPerKas > 0 ? ' · $' + (kas * o.usdPerKas).toFixed(2) : '';
+    return '<div class="cell' + (copy === 'BACKUP COPY' ? ' bk' : '') + '">' +
+      '<svg viewBox="0 0 ' + (n + 2 * m) + ' ' + (n + 2 * m) + '" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="' + path + '" fill="#000"/></svg>' +
+      '<div class="meta"><b>Slip ' + (i + 1) + ' of ' + o.qrs.length + '</b> · ' + kas.toFixed(4) + ' KAS' + usd + '<br/>' +
+      (copy === 'BACKUP COPY' ? 'BACKUP COPY - same coins as its original' : 'pays only wallet …' + esc2(o.hotLast6)) +
+      ' · ' + esc2(o.net) + ' · ' + date + '</div></div>';
+  };
+  const pages = (copy: 'ORIGINAL' | 'BACKUP COPY') => {
+    let html = '';
+    for (let p = 0; p * 20 < o.qrs.length; p++) {
+      const part = o.qrs.slice(p * 20, p * 20 + 20).map((t, j) => cell(t, p * 20 + j, copy)).join('');
+      html += '<div class="page"><div class="hd">' + copy + ' · sheet ' + (p + 1) + ' of ' + Math.ceil(o.qrs.length / 20) +
+        ' · scan EVERY slip from the paper to finish the deposit · whoever scans a slip can only move its coins into wallet …' + esc2(o.hotLast6) + '</div>' + part + '</div>';
+    }
+    return html;
+  };
+  return '<html><head><meta name="viewport" content="width=device-width"/><style>' +
+    'body{margin:0.25in;font-family:Helvetica,Arial,sans-serif}' +
+    '.page{page-break-after:always}' +
+    '.hd{font-size:8pt;color:#444;margin:0 0 6pt;border-bottom:1px solid #999;padding-bottom:3pt}' +
+    '.cell{display:inline-block;width:24%;margin:0 0.4% 6pt;text-align:center;vertical-align:top;page-break-inside:avoid}' +
+    '.cell svg{width:1.45in;height:1.45in;display:block;margin:0 auto}' +
+    '.cell.bk svg{outline:2px dashed #b45309;outline-offset:2px}' +
+    '.meta{font-size:6.5pt;color:#222;line-height:1.35;margin-top:2pt}' +
+    '</style></head><body>' + pages('ORIGINAL') + pages('BACKUP COPY') + '</body></html>';
+}

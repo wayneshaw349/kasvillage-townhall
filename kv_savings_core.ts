@@ -27,7 +27,10 @@ export type SqNet = 'mainnet' | 'testnet-10' | 'testnet-11';
 export const SQ_PREFIX = 'KVSQ1';
 export const SQ_FEE_RATE = 300n;          // sompi/gram = 3x the Toccata floor (100) so QRs still pass years later
 export const SQ_MIN_COIN = 100_000_000n;  // 1 KAS per QR minimum (keeps KIP-9 storage mass low)
-export const SQ_MAX_QRS = 10;
+// KV_SQ_SHEET: batch deposits print 20 slips per page and verify by sweeping the camera over
+// the sheet. The real ceiling is Kaspa's KIP-9 storage mass (see sqStorageMass): roughly
+// 10 slips per KAS of slip size, so 100 slips need ~10-KAS slips. 100 = 5 sheets (+5 backup).
+export const SQ_MAX_QRS = 100;
 export const SQ_MAX_MASS = 90_000n;       // stay under the 100k standard limit
 const SUBNET = '0000000000000000000000000000000000000000';
 const SIG_SCRIPT_LEN = 66;                // push(65) + 64-byte schnorr sig + sighash type
@@ -195,12 +198,26 @@ export function sqPlan(funded: SqCoin[], n: number): { error?: string; split?: {
     const each = (total - fee) / BigInt(n);
     vals = Array.from({ length: n }, (_, i) => (i === n - 1 ? total - fee - each * BigInt(n - 1) : each));
     const f = sqFee(funded.map((c) => c.amount), vals);
-    if (f.mass > SQ_MAX_MASS) return { error: 'Too many QRs for this amount - use fewer QRs or a larger deposit.' };
+    if (f.mass > SQ_MAX_MASS) return { error: storageMass(funded.map((c) => c.amount), vals) > SQ_MAX_MASS
+      ? 'Too many small slips for the network (KIP-9): bigger slips allow more - about 10 slips per KAS of slip size.'
+      : 'Too many QRs for this amount - use fewer QRs or a larger deposit.' };
     if (f.fee <= fee) break;
     fee = f.fee;
   }
   if (vals.some((v) => v < SQ_MIN_COIN)) return { error: 'Each QR must hold at least 1 KAS - use fewer QRs or a larger deposit.' };
   return { split: { coinValues: vals, fee }, coins: vals };
+}
+
+// KIP-9 storage mass - the node-faithful implementation lives in kaspa_rest_tx (sqFee/sqFee2
+// already include it, so the fee loop has always refused over-mass splits). Re-exported for
+// callers and tests that reason about batch limits.
+export const sqStorageMass = storageMass;
+
+/** Largest slip count this deposit can be split into (mass + 1-KAS minimum), for the UI. */
+export function sqMaxSlips(depositSompi: bigint): number {
+  let best = 0;
+  for (let n = 1; n <= SQ_MAX_QRS; n++) { if (sqPrecheck2(depositSompi, n) === '') best = n; else if (best > 0) break; }
+  return best;
 }
 
 /** KV_SAVINGS_QR pre-check before any coin moves: plan the typed deposit as ONE funded coin
@@ -251,7 +268,9 @@ export function sqPlan2(funded: SqCoin[], n: number): { error?: string; coinValu
     const each = (total - fee) / BigInt(n);
     vals = Array.from({ length: n }, (_, i) => (i === n - 1 ? total - fee - each * BigInt(n - 1) : each));
     const f = sqFee2(funded.map((c) => c.amount), vals);
-    if (f.mass > SQ_MAX_MASS) return { error: 'Too many QRs for this amount - use fewer QRs or a larger deposit.' };
+    if (f.mass > SQ_MAX_MASS) return { error: storageMass(funded.map((c) => c.amount), vals) > SQ_MAX_MASS
+      ? 'Too many small slips for the network (KIP-9): bigger slips allow more - about 10 slips per KAS of slip size.'
+      : 'Too many QRs for this amount - use fewer QRs or a larger deposit.' };
     if (f.fee <= fee) break;
     fee = f.fee;
   }

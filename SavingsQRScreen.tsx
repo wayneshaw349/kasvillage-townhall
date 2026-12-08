@@ -86,7 +86,8 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
   const startDepositInner = async () => {
     const s = kasToSompi(amount); const n = Number(count);
     if (s === null || s <= 0n) { Alert.alert('Amount', 'Enter an amount in KAS, e.g. 250 or 12.5'); return; }
-    if (!Number.isInteger(n) || n < 1 || n > 10) { Alert.alert('QRs', 'Choose 1 to 10 QRs.'); return; }
+    const _maxQ = require('./kv_savings_core').SQ_MAX_QRS;
+    if (!Number.isInteger(n) || n < 1 || n > _maxQ) { Alert.alert('QRs', 'Choose 1 to ' + _maxQ + ' QRs. Big batches need big slips - about 10 slips per KAS of slip size (KIP-9).'); return; }
     const pre = sqPrecheck(s, n); // same plan + minimum the signer uses, before any coin moves
     if (pre) { Alert.alert('Cannot make these QRs', pre); return; }
     setBusy(true);
@@ -172,7 +173,7 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
         { text: 'Cancel', style: 'cancel' },
         { text: 'Send', onPress: async () => { setBusy(true); const r = await SQ.sqSpend(i); setBusy(false); if (r.error) Alert.alert(r.maybe ? 'Check before retrying' : 'Failed', r.error); else Alert.alert('Sent', 'Coins are on their way to your hot wallet.'); setMode('home'); await reload(); } },
       ]);
-    } finally { setTimeout(() => { scanLock.current = false; }, 1500); }
+    } finally { setTimeout(() => { scanLock.current = false; }, mode === 'verify' ? 300 : 1500); } // KV_SQ_SHEET: sweeping a sheet ticks slips fast
   };
 
   const unspent = rows.filter((r) => r.status !== 'spent');
@@ -190,8 +191,11 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
       <Text style={st.b}>Moves KAS from your hot wallet into printed Savings QRs. After you print and scan one back, the key is deleted: the paper is the only way to move these coins, and only into your hot wallet.</Text>
       <Text style={st.l}>Amount (KAS)</Text>
       <TextInput style={st.in} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="e.g. 500" placeholderTextColor="#78716C" />
-      <Text style={st.l}>Split into how many QRs (1-10)</Text>
+      <Text style={st.l}>Split into how many QRs (1-{require('./kv_savings_core').SQ_MAX_QRS})</Text>
       <TextInput style={st.in} value={count} onChangeText={setCount} keyboardType="number-pad" />
+      {(() => { const sp = kasToSompi(amount); if (!sp || sp <= 0n) return null; const m = require('./kv_savings_core').sqMaxSlips(sp); return (
+        <Text style={st.s}>{m > 0 ? 'Max for this amount: ' + m + ' QR' + (m === 1 ? '' : 's') + (m >= 12 ? ' - 12+ prints as sheets of 20, verified by sweeping the camera over each sheet.' : '.') : 'Too small to split - 1 KAS per QR minimum.'}</Text>
+      ); })()}
       <Text style={st.s}>Each QR returns its share minus a small network fee (~0.005 KAS). A split also pays one small fee.</Text>
       <TouchableOpacity style={[st.pri, busy && { opacity: 0.5 }]} disabled={busy} onPress={startDeposit}>{busy ? <ActivityIndicator color="#000" /> : <Text style={st.priT}>Deposit</Text>}</TouchableOpacity>
       <TouchableOpacity style={st.sec} onPress={() => setMode('home')}><Text style={st.secT}>Back</Text></TouchableOpacity>
@@ -255,6 +259,9 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
       <Text style={st.t}>{mode === 'verify' ? 'Scan every printed QR' : 'Scan a Savings QR'}</Text>
       <Text style={st.b}>{mode === 'verify' ? 'Scan EACH QR from the PAPER (not a screen) - the original or its backup copy. This proves every print is readable; after the last one the key is deleted.' : 'The coins move to your hot wallet. Nothing else is possible with a Savings QR.'}</Text>
       {mode === 'verify' ? <Text style={st.cardH}>{scanInfo || ('Scanned ' + (session?.scanned?.length || 0) + ' of ' + (session?.qrs?.length || 0))}</Text> : null}
+      {mode === 'verify' && session?.qrs && (session.scanned?.length || 0) > 0 && session.qrs.length - (session.scanned?.length || 0) > 0 && session.qrs.length - (session.scanned?.length || 0) <= 8 ? (
+        <Text style={st.s}>Missing: {session.qrs.map((_: any, i: number) => i).filter((i: number) => !(session.scanned || []).includes(i)).map((i: number) => '#' + (i + 1)).join(', ')}</Text>
+      ) : null}
       {camera}
       {busy ? <ActivityIndicator color="#D4AF37" /> : null}
       <TouchableOpacity style={st.sec} onPress={() => setMode(mode === 'verify' ? 'print' : 'home')}><Text style={st.secT}>Back</Text></TouchableOpacity>
