@@ -162,8 +162,9 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
         if (r.total) setScanInfo('Scanned ' + (r.have || 0) + ' of ' + r.total);
         if (r.error) { Alert.alert('Not yet', r.error); return; }
         if (!r.done) { setSession(await SQ.sqLoadSession()); return; } // keep scanning the next ORIGINAL
-        Alert.alert('Saved to the vault', 'The key is deleted. Your printed QRs are now the only way to move these coins, and they can only pay your hot wallet. Keep the two copies in different places.');
-        setMode('home'); await reload(); return;
+        setMode('home'); await reload(); // KV_SQ_BLACKSCREEN: leave the camera + capture shield FIRST
+        setTimeout(() => Alert.alert('Saved to the vault', 'The key is deleted. Your printed QRs are now the only way to move these coins, and they can only pay your hot wallet. Keep the two copies in different places.'), 400);
+        return;
       }
       const c = await SQ.sqCheckQr(data);
       if (c.error || !c.info) { Alert.alert('Savings QR', c.error || 'Not valid'); return; }
@@ -197,6 +198,15 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
       <TextInput style={st.in} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="e.g. 500" placeholderTextColor="#78716C" />
       <Text style={st.l}>Split into how many QRs (1-{require('./kv_savings_core').SQ_MAX_QRS})</Text>
       <TextInput style={st.in} value={count} onChangeText={setCount} keyboardType="number-pad" />
+      {/* KV_SQ_DENOM: pick the BILL SIZE directly - the count follows. 100 x 1 KAS = type 1 here. */}
+      <Text style={st.l}>…or KAS per bill</Text>
+      <TextInput style={st.in} value={(() => { const a = kasToSompi(amount); const n = parseInt(count, 10); return a && n > 0 ? (Number(a / BigInt(n)) / 1e8).toFixed(4).replace(/\.?0+$/, '') : ''; })()} onChangeText={(v) => {
+        const a = kasToSompi(amount); const per = kasToSompi(v);
+        if (a && per && per > 0n) { const MAXQ = require('./kv_savings_core').SQ_MAX_QRS; const n = Number(a / per); setCount(String(Math.max(1, Math.min(MAXQ, n || 1)))); }
+      }} keyboardType="decimal-pad" placeholder="e.g. 1" placeholderTextColor="#78716C" />
+      {(() => { const a = kasToSompi(amount); const n = parseInt(count, 10); if (!a || !(n > 0)) return null; return (
+        <Text style={st.s}>{n} bill{n === 1 ? '' : 's'} of ~{(Number(a / BigInt(n)) / 1e8).toFixed(4)} KAS each{n >= 12 ? ' · prints as sheets of 20 bills per page (originals + backup pages)' : ''}</Text>
+      ); })()}
       {(() => { const sp = kasToSompi(amount); if (!sp || sp <= 0n) return null; const m = require('./kv_savings_core').sqMaxSlips(sp); return (
         <Text style={st.s}>{m > 0 ? 'Max for this amount: ' + m + ' QR' + (m === 1 ? '' : 's') + (m >= 12 ? ' - 12+ prints as sheets of 20, verified by sweeping the camera over each sheet.' : '.') : 'Too small to split - 1 KAS per QR minimum.'}</Text>
       ); })()}
