@@ -11,12 +11,18 @@
 //   home — change from the wallet's own spends (fresh index when change > float)
 //   recv — what the Receive screen shows; "fresh address" advances the counter
 //
-// Derivation is ONE-WAY from the identity private key (sha256(priv+tag+index),
-// the same recipe the store slots use): a leaked lane key never reveals the
-// identity key, and the same backup that restores the identity restores every
-// lane address. Counters and the possibly-funded set persist in SecureStore and
-// are reserved BEFORE any broadcast (a failed send leaves a prunable gap, never
-// a lost coin).
+// Derivation is ONE-WAY from a root secret (sha256(root+tag+index), the store-
+// slot recipe): a leaked lane key never reveals the root. Two generations:
+//   gen 1 (legacy): root = the identity private key - one backup restores all,
+//     but a future quantum crack of the PUBLIC identity key recovers that same
+//     private key and with it every gen-1 lane.
+//   gen 2 (KV_LANE_SEED): root = an independent random seed that never appears
+//     on chain in any form - the identity pubkey stays your ID, the money
+//     derives from something unrelated. Costs one extra backup: a printed seed
+//     card, which must be SCANNED BACK from paper before gen 2 activates
+//     (identity backup cards alone can NOT recover gen-2 coins).
+// Counters and the possibly-funded set persist in SecureStore and are reserved
+// BEFORE any broadcast (a failed send leaves a prunable gap, never a lost coin).
 // ============================================================================
 import * as SecureStore from 'expo-secure-store';
 import { sha256 } from '@noble/hashes/sha256';
@@ -25,28 +31,51 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 
 export type KvLane = 'home' | 'recv';
 const TAG: Record<KvLane, string> = { home: 'KV-HOME-V1', recv: 'KV-RECV-V1' };
-const K_HOME = 'kv_home_counter';   // next unused home (change) index
-const K_RECV = 'kv_recv_counter';   // CURRENT receive index
-const K_SET = 'kv_home_set';        // JSON [{l,i,t,f?}] possibly-funded lane entries
+const K_HOME = 'kv_home_counter';   // next unused home (change) index (gen 2 adds '2')
+const K_RECV = 'kv_recv_counter';   // CURRENT receive index (gen 2 adds '2')
+const K_SET = 'kv_home_set';        // JSON [{l,i,t,f?,g?}] possibly-funded lane entries (g absent = gen 1)
+const K_SEED = 'kv_lane_seed';      // KV_LANE_SEED: independent random root for gen-2 lanes
+const K_SEED_OK = 'kv_lane_seed_ok';// '1' once the printed seed card scanned back from paper
 export const KV_FLOAT_SOMPI = 200_000_000n; // change at or under 2 KAS returns to the identity float
 
-export interface KvLaneKey { privateKeyHex: string; xonlyPubkeyHex: string; address: string; spkHex: string; lane: KvLane; index: number; }
+export type KvGen = 1 | 2;
+export interface KvLaneKey { privateKeyHex: string; xonlyPubkeyHex: string; address: string; spkHex: string; lane: KvLane; index: number; gen: KvGen; }
+const _ck = (base: string, g: KvGen) => (g === 2 ? base + '2' : base); // counter key per generation
 
-export function deriveLaneKey(identityPrivHex: string, lane: KvLane, index: number, network: string): KvLaneKey {
-  const priv = sha256(utf8ToBytes(identityPrivHex + TAG[lane] + String(index)));
+export function deriveLaneKey(rootHex: string, lane: KvLane, index: number, network: string, gen: KvGen = 1): KvLaneKey {
+  const priv = sha256(utf8ToBytes(rootHex + TAG[lane] + String(index)));
   const privHex = bytesToHex(priv);
   const xonly = bytesToHex(schnorr.getPublicKey(priv));
   const SQ = require('./kv_savings_core');
-  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address: SQ.sqP2shAddress(xonly, network), spkHex: SQ.sqP2shScript(xonly), lane, index };
+  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address: SQ.sqP2shAddress(xonly, network), spkHex: SQ.sqP2shScript(xonly), lane, index, gen };
+}
+
+/** Roots in use: gen 1 (identity) always; gen 2 (seed) once its card is verified. */
+async function _roots(): Promise<null | { id: { privHex: string; xonly: string }; seed: string | null; active: KvGen }> {
+  const id = await _identity();
+  if (!id) return null;
+  let seed: string | null = null;
+  try {
+    const sv = (await SecureStore.getItemAsync(K_SEED)) || '';
+    if (/^[0-9a-f]{64}$/i.test(sv) && (await SecureStore.getItemAsync(K_SEED_OK)) === '1') seed = sv.toLowerCase();
+  } catch {}
+  return { id, seed, active: seed ? 2 : 1 };
+}
+const _rootOf = (R: { id: { privHex: string }; seed: string | null }, g: KvGen) => (g === 2 ? (R.seed as string) : R.id.privHex);
+/** Derive a set entry with the root its generation calls for (gen-2 entry without a seed = null). */
+function _entryKey(R: { id: { privHex: string }; seed: string | null }, e: { l: KvLane; i: number; g?: KvGen }, network: string): KvLaneKey | null {
+  const g: KvGen = e.g === 2 ? 2 : 1;
+  if (g === 2 && !R.seed) return null;
+  return deriveLaneKey(_rootOf(R, g), e.l, e.i, network, g);
 }
 
 async function _int(key: string, dflt: number): Promise<number> {
   try { const v = await SecureStore.getItemAsync(key); const n = parseInt(String(v), 10); return Number.isFinite(n) && n >= 0 ? n : dflt; } catch { return dflt; }
 }
-async function _getSet(): Promise<Array<{ l: KvLane; i: number; t: number; f?: 1 }>> {
+async function _getSet(): Promise<Array<{ l: KvLane; i: number; t: number; f?: 1; g?: KvGen }>> {
   try { const v = await SecureStore.getItemAsync(K_SET); const a = JSON.parse(String(v || '[]')); return Array.isArray(a) ? a : []; } catch { return []; }
 }
-async function _putSet(a: Array<{ l: KvLane; i: number; t: number; f?: 1 }>) {
+async function _putSet(a: Array<{ l: KvLane; i: number; t: number; f?: 1; g?: KvGen }>) {
   try { await SecureStore.setItemAsync(K_SET, JSON.stringify(a.slice(-60))); } catch {}
 }
 
@@ -60,9 +89,10 @@ async function _identity(): Promise<{ privHex: string; xonly: string } | null> {
 
 /** The current receive address (hashed). advance=true rotates to a fresh one. */
 export async function kvRecvAddress(network: string, advance: boolean = false): Promise<string | null> {
-  const id = await _identity();
-  if (!id) return null;
-  let i = await _int(K_RECV, 0);
+  const R = await _roots();
+  if (!R) return null;
+  const g = R.active; const root = _rootOf(R, g); const CK = _ck(K_RECV, g);
+  let i = await _int(CK, 0);
   if (advance) {
     // AUDIT 2026-12-07: only move past an address that has actually been used. Tapping "Fresh"
     // on an unused address used to burn indices - 8+ taps opened a gap the restore scan
@@ -70,15 +100,15 @@ export async function kvRecvAddress(network: string, advance: boolean = false): 
     let used = true;
     try {
       const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
-      const a = deriveLaneKey(id.privHex, 'recv', i, network).address;
+      const a = deriveLaneKey(root, 'recv', i, network, g).address;
       const r = await fetch(base + '/addresses/' + encodeURIComponent(a) + '/transactions-count');
       if (r.ok) { const j: any = await r.json(); used = Number(j && j.total) > 0; }
     } catch {}
-    if (used) { i += 1; await SecureStore.setItemAsync(K_RECV, String(i)); }
+    if (used) { i += 1; await SecureStore.setItemAsync(CK, String(i)); }
   }
   const set = await _getSet();
-  if (!set.some((e) => e.l === 'recv' && e.i === i)) { set.push({ l: 'recv', i, t: Date.now() }); await _putSet(set); }
-  return deriveLaneKey(id.privHex, 'recv', i, network).address;
+  if (!set.some((e) => e.l === 'recv' && e.i === i && (e.g === 2 ? 2 : 1) === g)) { set.push({ l: 'recv', i, t: Date.now(), ...(g === 2 ? { g: 2 as KvGen } : {}) }); await _putSet(set); }
+  return deriveLaneKey(root, 'recv', i, network, g).address;
 }
 
 /**
@@ -87,17 +117,18 @@ export async function kvRecvAddress(network: string, advance: boolean = false): 
  * preview no longer burns an index (8+ cancels used to open a gap the restore scan skipped).
  */
 export async function kvPeekChange(network: string): Promise<KvLaneKey | null> {
-  const id = await _identity();
-  if (!id) return null;
-  return deriveLaneKey(id.privHex, 'home', await _int(K_HOME, 0), network);
+  const R = await _roots();
+  if (!R) return null;
+  return deriveLaneKey(_rootOf(R, R.active), 'home', await _int(_ck(K_HOME, R.active), 0), network, R.active);
 }
 
 /** Consume home index `index` (persist BEFORE broadcast). Never moves the counter backwards. */
 export async function kvCommitChange(index: number): Promise<void> {
-  const cur = await _int(K_HOME, 0);
-  if (index + 1 > cur) await SecureStore.setItemAsync(K_HOME, String(index + 1));
+  const R = await _roots(); const g: KvGen = R ? R.active : 1; const CK = _ck(K_HOME, g);
+  const cur = await _int(CK, 0);
+  if (index + 1 > cur) await SecureStore.setItemAsync(CK, String(index + 1));
   const set = await _getSet();
-  if (!set.some((e) => e.l === 'home' && e.i === index)) { set.push({ l: 'home', i: index, t: Date.now() }); await _putSet(set); }
+  if (!set.some((e) => e.l === 'home' && e.i === index && (e.g === 2 ? 2 : 1) === g)) { set.push({ l: 'home', i: index, t: Date.now(), ...(g === 2 ? { g: 2 as KvGen } : {}) }); await _putSet(set); }
 }
 
 /** Reserve the next home (change) index immediately (peek + commit). */
@@ -128,23 +159,26 @@ export async function kvWalletFor(senderAddress: string, privateKeyHex: string, 
   } catch { return null; }
   // restored wallet with no lane state yet? quick rescan so its lane coins are seen
   try { if ((await SecureStore.getItemAsync(K_HOME)) === null && (await SecureStore.getItemAsync(K_SET)) === null) await kvHomeRescan(network, 40); } catch {}
+  const R = (await _roots())!;
   const set = await _getSet();
-  const recvI = await _int(K_RECV, 0);
   const idx = new Map<string, KvLaneKey>();
-  for (const e of set) { const k = deriveLaneKey(id.privHex, e.l, e.i, network); idx.set(k.address, k); }
-  const cur = deriveLaneKey(id.privHex, 'recv', recvI, network); idx.set(cur.address, cur);
+  for (const e of set) { const k = _entryKey(R, e, network); if (k) idx.set(k.address, k); }
+  // the CURRENT receive address of each generation (either may be being paid right now)
+  const recvG: Partial<Record<KvGen, number>> = { 1: await _int(K_RECV, 0) };
+  if (R.seed) recvG[2] = await _int(_ck(K_RECV, 2), 0);
+  for (const g of [1, 2] as KvGen[]) { if (recvG[g] === undefined || (g === 2 && !R.seed)) continue; const c = deriveLaneKey(_rootOf(R, g), 'recv', recvG[g]!, network, g); idx.set(c.address, c); }
   const laneKeys = Array.from(idx.values());
   return {
     laneKeys,
     addrSet: new Set(laneKeys.map((k) => k.address)),
     markFunded: async (address: string) => {
       const s = await _getSet(); const k = idx.get(address); if (!k) return;
-      const e = s.find((x) => x.l === k.lane && x.i === k.index); if (e && !e.f) { e.f = 1; await _putSet(s); }
+      const e = s.find((x) => x.l === k.lane && x.i === k.index && (x.g === 2 ? 2 : 1) === k.gen); if (e && !e.f) { e.f = 1; await _putSet(s); }
     },
     pruneEmpty: async (address: string) => {
       const s = await _getSet(); const k = idx.get(address); if (!k) return;
-      if (k.lane === 'recv' && k.index === recvI) return; // never prune the address someone may be paying right now
-      const n = s.filter((x) => !(x.l === k.lane && x.i === k.index && (x.f === 1 || Date.now() - x.t > 600000)));
+      if (k.lane === 'recv' && k.index === recvG[k.gen]) return; // never prune the address someone may be paying right now
+      const n = s.filter((x) => !(x.l === k.lane && x.i === k.index && (x.g === 2 ? 2 : 1) === k.gen && (x.f === 1 || Date.now() - x.t > 600000)));
       if (n.length !== s.length) await _putSet(n);
     },
   };
@@ -152,25 +186,22 @@ export async function kvWalletFor(senderAddress: string, privateKeyHex: string, 
 
 /** Every lane address this wallet may hold coins at (public data only: address + script). */
 export async function kvLaneKeysForDisplay(network: string): Promise<Array<{ address: string; spkHex: string; lane: KvLane; index: number }>> {
-  const id = await _identity();
-  if (!id) return [];
-  const set = await _getSet();
-  const recvI = await _int(K_RECV, 0);
+  const R = await _roots();
+  if (!R) return [];
   const out = new Map<string, { address: string; spkHex: string; lane: KvLane; index: number }>();
-  for (const e of set) { const k = deriveLaneKey(id.privHex, e.l, e.i, network); out.set(k.address, { address: k.address, spkHex: k.spkHex, lane: k.lane, index: k.index }); }
-  const c = deriveLaneKey(id.privHex, 'recv', recvI, network); out.set(c.address, { address: c.address, spkHex: c.spkHex, lane: c.lane, index: c.index });
+  for (const e of await _getSet()) { const k = _entryKey(R, e, network); if (k) out.set(k.address, { address: k.address, spkHex: k.spkHex, lane: k.lane, index: k.index }); }
+  const c = deriveLaneKey(_rootOf(R, R.active), 'recv', await _int(_ck(K_RECV, R.active), 0), network, R.active);
+  out.set(c.address, { address: c.address, spkHex: c.spkHex, lane: c.lane, index: c.index });
   return Array.from(out.values());
 }
 
 /** Sum of the lane addresses' balances (adds to the identity balance for display). */
 export async function kvLaneExtraSompi(network: string): Promise<bigint> {
-  const id = await _identity();
-  if (!id) return 0n;
-  const set = await _getSet();
-  const recvI = await _int(K_RECV, 0);
+  const R = await _roots();
+  if (!R) return 0n;
   const addrs = new Set<string>();
-  for (const e of set) addrs.add(deriveLaneKey(id.privHex, e.l, e.i, network).address);
-  addrs.add(deriveLaneKey(id.privHex, 'recv', recvI, network).address);
+  for (const e of await _getSet()) { const k = _entryKey(R, e, network); if (k) addrs.add(k.address); }
+  addrs.add(deriveLaneKey(_rootOf(R, R.active), 'recv', await _int(_ck(K_RECV, R.active), 0), network, R.active).address);
   const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
   let sum = 0n;
   for (const a of addrs) {
@@ -186,31 +217,35 @@ export async function kvLaneExtraSompi(network: string): Promise<bigint> {
  */
 export const KV_SCAN_GAP = 20;
 export async function kvHomeRescan(network: string, depth: number = 60): Promise<{ found: number } | null> {
-  const id = await _identity();
-  if (!id) return null;
+  const R = await _roots();
+  if (!R) return null;
   const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
   const set = await _getSet();
   let found = 0;
-  for (const lane of ['home', 'recv'] as KvLane[]) {
-    let gap = 0;
-    for (let i = 0; i < depth && gap < KV_SCAN_GAP; i++) { // AUDIT 2026-12-07: gap 8 -> 20
-      const a = deriveLaneKey(id.privHex, lane, i, network).address;
-      let bal = -1n;
-      for (let t = 0; t < 3 && bal < 0n; t++) {
-        try { const r = await fetch(base + '/addresses/' + a + '/balance'); if (r.ok) { const j: any = await r.json(); bal = BigInt(j.balance || '0'); } } catch {}
-        if (bal < 0n) await new Promise((res) => setTimeout(res, 1200));
+  for (const g of [1, 2] as KvGen[]) {
+    if (g === 2 && !R.seed) continue;
+    const root = _rootOf(R, g);
+    for (const lane of ['home', 'recv'] as KvLane[]) {
+      let gap = 0;
+      for (let i = 0; i < depth && gap < KV_SCAN_GAP; i++) { // AUDIT 2026-12-07: gap 8 -> 20
+        const a = deriveLaneKey(root, lane, i, network, g).address;
+        let bal = -1n;
+        for (let t = 0; t < 3 && bal < 0n; t++) {
+          try { const r = await fetch(base + '/addresses/' + a + '/balance'); if (r.ok) { const j: any = await r.json(); bal = BigInt(j.balance || '0'); } } catch {}
+          if (bal < 0n) await new Promise((res) => setTimeout(res, 1200));
+        }
+        if (bal < 0n) break; // can't read -> stop, never guess
+        if (bal > 0n) {
+          found++;
+          gap = 0;
+          if (!set.some((e) => e.l === lane && e.i === i && (e.g === 2 ? 2 : 1) === g)) set.push({ l: lane, i, t: Date.now(), f: 1, ...(g === 2 ? { g: 2 as KvGen } : {}) });
+          const key = _ck(lane === 'home' ? K_HOME : K_RECV, g);
+          const cur = await _int(key, 0);
+          const want = lane === 'home' ? i + 1 : i;
+          if (want > cur) await SecureStore.setItemAsync(key, String(want));
+        } else gap++;
+        await new Promise((res) => setTimeout(res, 150));
       }
-      if (bal < 0n) break; // can't read -> stop, never guess
-      if (bal > 0n) {
-        found++;
-        gap = 0;
-        if (!set.some((e) => e.l === lane && e.i === i)) set.push({ l: lane, i, t: Date.now(), f: 1 });
-        const key = lane === 'home' ? K_HOME : K_RECV;
-        const cur = await _int(key, 0);
-        const want = lane === 'home' ? i + 1 : i;
-        if (want > cur) await SecureStore.setItemAsync(key, String(want));
-      } else gap++;
-      await new Promise((res) => setTimeout(res, 150));
     }
   }
   await _putSet(set);
@@ -225,14 +260,18 @@ export async function kvHomeRescan(network: string, depth: number = 60): Promise
 // ----------------------------------------------------------------------------
 /** Lane addresses that may have history: recent reserved homes + shown receive addresses. */
 export async function kvWalletHistoryAddrs(network: string, maxHome: number = 20, maxRecv: number = 10): Promise<string[]> {
-  const id = await _identity();
-  if (!id) return [];
-  const homeN = await _int(K_HOME, 0);
-  const recvI = await _int(K_RECV, 0);
+  const R = await _roots();
+  if (!R) return [];
   const out = new Set<string>();
-  for (let i = homeN - 1; i >= Math.max(0, homeN - maxHome); i--) out.add(deriveLaneKey(id.privHex, 'home', i, network).address);
-  for (let i = recvI; i >= Math.max(0, recvI - maxRecv + 1); i--) out.add(deriveLaneKey(id.privHex, 'recv', i, network).address);
-  for (const e of await _getSet()) out.add(deriveLaneKey(id.privHex, e.l, e.i, network).address);
+  for (const g of [1, 2] as KvGen[]) {
+    if (g === 2 && !R.seed) continue;
+    const root = _rootOf(R, g);
+    const homeN = await _int(_ck(K_HOME, g), 0);
+    const recvI = await _int(_ck(K_RECV, g), 0);
+    for (let i = homeN - 1; i >= Math.max(0, homeN - maxHome); i--) out.add(deriveLaneKey(root, 'home', i, network, g).address);
+    for (let i = recvI; i >= Math.max(0, recvI - maxRecv + 1); i--) out.add(deriveLaneKey(root, 'recv', i, network, g).address);
+  }
+  for (const e of await _getSet()) { const k = _entryKey(R, e, network); if (k) out.add(k.address); }
   return Array.from(out);
 }
 
@@ -317,4 +356,83 @@ export async function kvIsMyWalletAddr(addr: string): Promise<boolean> {
   if (await _isIdentityAddr(addr)) return true;
   const net = String(addr).startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
   try { return (await kvWalletHistoryAddrs(net, 64, 64)).includes(addr); } catch { return false; }
+}
+
+// ----------------------------------------------------------------------------
+// KV_LANE_SEED: identity shows WHO you are; the seed decides WHERE the money is.
+// A quantum crack of the public identity key could rebuild gen-1 lanes (they
+// derive from that same private key). Gen 2 derives from this independent random
+// seed - never on chain, never in any record - so a cracked identity key can
+// impersonate you but cannot find or take a single gen-2 coin.
+// House rule: the seed activates ONLY after its printed card scans back from
+// paper, because identity backup cards alone can NOT recover gen-2 coins.
+// ----------------------------------------------------------------------------
+const _seedCheck = (hex: string) => bytesToHex(sha256(utf8ToBytes('KVLS1|' + hex.toLowerCase()))).slice(0, 8);
+
+export async function kvLaneSeedStatus(): Promise<'none' | 'unverified' | 'active'> {
+  try {
+    const sv = (await SecureStore.getItemAsync(K_SEED)) || '';
+    if (!/^[0-9a-f]{64}$/i.test(sv)) return 'none';
+    return (await SecureStore.getItemAsync(K_SEED_OK)) === '1' ? 'active' : 'unverified';
+  } catch { return 'none'; }
+}
+
+/** Create (or re-fetch) the seed and return its card QR. Never overwrites an existing seed. */
+export async function kvLaneSeedCreate(): Promise<{ qr: string } | { error: string }> {
+  try {
+    let sv = (await SecureStore.getItemAsync(K_SEED)) || '';
+    if (!/^[0-9a-f]{64}$/i.test(sv)) {
+      const b = (require('@noble/curves/secp256k1').secp256k1 as any).utils.randomPrivateKey() as Uint8Array;
+      sv = bytesToHex(b); b.fill(0);
+      await SecureStore.setItemAsync(K_SEED, sv);
+    }
+    sv = sv.toLowerCase();
+    return { qr: 'KVLS1|' + sv + '|' + _seedCheck(sv) };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+/**
+ * Scan result of a printed seed card. Activates a pending seed (print proven readable),
+ * or IMPORTS a seed on a restored phone (then rescans so its coins appear).
+ * Never overwrites a different stored seed.
+ */
+export async function kvLaneSeedScan(data: string, network: string): Promise<{ error?: string; activated?: boolean; imported?: boolean; already?: boolean }> {
+  const m = String(data || '').trim().match(/^KVLS1\|([0-9a-f]{64})\|([0-9a-f]{8})$/i);
+  if (!m) return { error: 'That is not a seed card.' };
+  const hex = m[1].toLowerCase();
+  if (_seedCheck(hex) !== m[2].toLowerCase()) return { error: 'This seed card is damaged (checksum failed). Print a fresh one before trusting it.' };
+  const stored = ((await SecureStore.getItemAsync(K_SEED)) || '').toLowerCase();
+  if (stored && /^[0-9a-f]{64}$/.test(stored) && stored !== hex) {
+    return { error: 'This is a DIFFERENT seed than the one on this phone. Nothing was changed - coins could be lost by switching seeds.' };
+  }
+  const wasActive = (await SecureStore.getItemAsync(K_SEED_OK)) === '1';
+  if (stored === hex && wasActive) return { already: true };
+  await SecureStore.setItemAsync(K_SEED, hex);
+  await SecureStore.setItemAsync(K_SEED_OK, '1');
+  if (!stored) { try { await kvHomeRescan(network, 40); } catch {} return { imported: true }; }
+  return { activated: true };
+}
+
+/** Print HTML for the seed card (QR + hex fallback + the warnings that matter). */
+export async function kvLaneSeedCardHtml(): Promise<string | null> {
+  const c = await kvLaneSeedCreate();
+  if ('error' in c) return null;
+  const QR = require('qrcode');
+  const q = QR.create(c.qr, { errorCorrectionLevel: 'Q' }); const n = q.modules.size; const d = q.modules.data; const mg = 2;
+  let path = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (d[y * n + x]) path += 'M' + (x + mg) + ' ' + (y + mg) + 'h1v1h-1z';
+  const hex = c.qr.split('|')[1];
+  const grp = (hex.match(/.{1,8}/g) || []).join(' ');
+  const date = new Date().toISOString().slice(0, 10);
+  const card = '<div class="card"><h2>KasVillage money seed</h2>' +
+    '<svg viewBox="0 0 ' + (n + 2 * mg) + ' ' + (n + 2 * mg) + '" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="' + path + '" fill="#000"/></svg>' +
+    '<p class="hex">' + grp + '</p>' +
+    '<p>Printed ' + date + '. This card is the root of your hidden money addresses.</p>' +
+    '<ul><li><b>Your identity backup cards do NOT cover this.</b> Without this card, coins at seed addresses cannot be recovered on a new phone.</li>' +
+    '<li>Whoever holds this card AND your identity backup can take those coins. Store them in different places.</li>' +
+    '<li>To restore: open Receive on the new phone and scan this card.</li></ul></div>';
+  return '<html><head><meta name="viewport" content="width=device-width"/><style>body{margin:0.4in;font-family:Helvetica,Arial,sans-serif}' +
+    '.card{border:2px solid #000;border-radius:10px;padding:0.3in;max-width:5in;margin:0 auto;page-break-inside:avoid}' +
+    'h2{margin:0 0 0.2in;font-size:14pt}.card svg{width:2.4in;height:2.4in;display:block;margin:0 auto}' +
+    '.hex{font-family:monospace;font-size:8.5pt;text-align:center;word-break:break-all;letter-spacing:0.5px}' +
+    'p,li{font-size:9pt;color:#222;line-height:1.5}ul{padding-left:0.2in}</style></head><body>' + card + card + '</body></html>';
 }

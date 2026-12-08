@@ -61,6 +61,10 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
   const [address, setAddress] = useState<string | null>(myAddress || null);
   const [vaultAddr, setVaultAddr] = useState<string | null>(null);
   const [hashedAddr, setHashedAddr] = useState<string | null>(null); // KV_HOME_LANE: hashed receive address (kaspa:p...)
+  const [seedStatus, setSeedStatus] = useState<'none' | 'unverified' | 'active'>('none'); // KV_LANE_SEED
+  const [seedScan, setSeedScan] = useState(false);
+  const _cam = React.useMemo(() => { try { return require('expo-camera'); } catch { return null; } }, []);
+  const seedLock = React.useRef(false);
   const [recvSource, setRecvSource] = useState<'hot' | 'vault'>('hot');
   const [balance, setBalance] = useState<bigint>(0n);
   const [copied, setCopied] = useState(false);
@@ -76,6 +80,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
         setAddress(addr);
         // KV_HOME_LANE: the hot wallet receives behind a hash - no pubkey on display
         try { setHashedAddr(await require('./kv_home_lane').kvRecvAddress(addr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet')); } catch {}
+        try { setSeedStatus(await require('./kv_home_lane').kvLaneSeedStatus()); } catch {} // KV_LANE_SEED
       // balance now loaded by toggle-aware effect below
       }
     })();
@@ -127,6 +132,31 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
       try { proof = (await require('./kv_home_lane').kvSignAddrProof(hashedAddr)) || ''; } catch {}
     }
     await Share.share({ message: `My Kaspa address: ${shownAddress}` + (proof ? `\n\nKasVillage owner proof (paste this whole message into Send):\n${proof}` : '') });
+  };
+
+  // KV_LANE_SEED: print the seed card, then scan it back from paper to activate
+  const handleSeedPrint = async () => {
+    let Print: any = null; try { if (require('expo-modules-core').requireOptionalNativeModule('ExpoPrint')) Print = require('expo-print'); } catch {}
+    if (!Print?.printAsync) { require('react-native').Alert.alert('Printing not available', 'This build cannot print yet. Update the app build first.'); return; }
+    const html = await require('./kv_home_lane').kvLaneSeedCardHtml();
+    if (!html) { require('react-native').Alert.alert('Seed', 'Could not prepare the seed card.'); return; }
+    try { await Print.printAsync({ html }); } catch {}
+    try { setSeedStatus(await require('./kv_home_lane').kvLaneSeedStatus()); } catch {}
+    require('react-native').Alert.alert('Now prove the print', 'Scan the printed card (from PAPER, not a screen). Only then does the new seed go live - identity backup cards alone cannot recover seed coins.',
+      [{ text: 'Later' }, { text: 'Scan now', onPress: async () => { try { const r = await _cam?.Camera?.requestCameraPermissionsAsync?.(); if (r?.status === 'granted') setSeedScan(true); } catch {} } }]);
+  };
+  const handleSeedScanned = async (data: string) => {
+    if (seedLock.current) return; seedLock.current = true;
+    try {
+      const net = (address || '').startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
+      const r = await require('./kv_home_lane').kvLaneSeedScan(data, net);
+      if (r.error) { require('react-native').Alert.alert('Seed card', r.error); return; }
+      setSeedScan(false);
+      try { setSeedStatus(await require('./kv_home_lane').kvLaneSeedStatus()); } catch {}
+      try { setHashedAddr(await require('./kv_home_lane').kvRecvAddress(net)); } catch {}
+      require('react-native').Alert.alert(r.already ? 'Already active' : r.imported ? 'Seed restored' : 'Seed active',
+        r.imported ? 'Your seed coins will appear after the scan finishes.' : 'New hidden addresses now come from your money seed - independent of your identity key. Keep the card safe and APART from your identity backup.');
+    } finally { setTimeout(() => { seedLock.current = false; }, 1200); }
   };
 
   const shownAddress = recvSource === 'vault' ? (vaultAddr || address) : (hashedAddr || address); // KV_HOME_LANE: hot receives behind a hash
@@ -235,6 +265,36 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
               </>
             )}
           </View>
+          {recvSource === 'hot' && !require('./kv_tutorial').kvIsTutorial() ? (
+            <View style={styles.infoBox}>
+              <Text style={styles.infoTitle}>Money seed {seedStatus === 'active' ? '✓ separate from identity' : ''}</Text>
+              {seedStatus === 'active' ? (
+                <Text style={styles.infoText}>Your hidden addresses derive from a seed that never touches the chain. Reprint the card anytime; store it apart from your identity backup.</Text>
+              ) : (
+                <Text style={styles.infoText}>{seedStatus === 'unverified'
+                  ? 'Seed created but NOT active: scan the printed card from paper to finish.'
+                  : 'Today your hidden addresses derive from your identity key. One printed card gives the money its own root - an attacker who someday cracks your public identity key still could not find or take these coins.'}</Text>
+              )}
+              {seedScan && _cam?.CameraView ? (
+                <View style={{ height: rs.s(220), borderRadius: rs.s(12), overflow: 'hidden', marginTop: rs.s(10) }}>
+                  <_cam.CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+                    onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVLS1|')) handleSeedScanned(d); }} />
+                </View>
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: rs.s(10), marginTop: rs.s(10) }}>
+                {seedStatus !== 'active' || !seedScan ? (
+                  <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} onPress={handleSeedPrint}>
+                    <Text style={styles.actionBtnText}>{seedStatus === 'none' ? 'Print seed card' : 'Reprint card'}</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {seedStatus !== 'active' ? (
+                  <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} onPress={async () => { if (seedScan) { setSeedScan(false); return; } try { const r = await _cam?.Camera?.requestCameraPermissionsAsync?.(); if (r?.status === 'granted') setSeedScan(true); else require('react-native').Alert.alert('Camera', 'Camera permission is needed to scan the card.'); } catch {} }}>
+                    <Text style={styles.actionBtnText}>{seedScan ? 'Stop scanning' : 'Scan seed card'}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
           <KvQuote />
         </ScrollView>
       </View>

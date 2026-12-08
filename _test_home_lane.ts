@@ -160,6 +160,60 @@ ok('Fresh on an UNUSED address keeps it (no burned index)', (await HL.kvRecvAddr
 ok('Fresh on a USED address rotates', (await HL.kvRecvAddress('mainnet', true)) === HL.deriveLaneKey(idPriv, 'recv', 4, 'mainnet').address);
 (globalThis as any).fetch = realFetch;
 
+console.log('8. KV_LANE_SEED - identity shows WHO, the seed decides WHERE the money is');
+// before any seed: status none, lanes derive from the identity key (gen 1)
+ok('status starts none', (await HL.kvLaneSeedStatus()) === 'none');
+const sc1 = await HL.kvLaneSeedCreate();
+ok('create returns a KVLS1 card QR', !('error' in sc1) && /^KVLS1\|[0-9a-f]{64}\|[0-9a-f]{8}$/.test(sc1.qr));
+const sc2 = await HL.kvLaneSeedCreate();
+ok('create is idempotent (never a second seed)', !('error' in sc2) && sc2.qr === sc1.qr);
+ok('printed but unverified -> NOT active', (await HL.kvLaneSeedStatus()) === 'unverified');
+const seedHex = sc1.qr.split('|')[1];
+const preRecv = await HL.kvRecvAddress('mainnet');
+ok('unverified seed changes nothing (still identity-derived)', preRecv === HL.deriveLaneKey(idPriv, 'recv', parseInt(await SS.getItemAsync('kv_recv_counter'), 10) || 0, 'mainnet').address);
+// damaged + tampered cards refused
+const badChk = 'KVLS1|' + seedHex + '|00000000';
+ok('checksum failure refused', (await HL.kvLaneSeedScan(badChk, 'mainnet')).error !== undefined);
+ok('still unverified after bad card', (await HL.kvLaneSeedStatus()) === 'unverified');
+// activation by scanning the real card
+const act = await HL.kvLaneSeedScan(sc1.qr, 'mainnet');
+ok('scanning the printed card activates', act.activated === true && (await HL.kvLaneSeedStatus()) === 'active');
+// gen 2: new addresses derive from the SEED, not the identity key
+const r2 = await HL.kvRecvAddress('mainnet');
+const want2 = HL.deriveLaneKey(seedHex, 'recv', 0, 'mainnet', 2);
+ok('receive now derives from the seed (gen 2, index 0)', r2 === want2.address && r2 !== preRecv);
+ok('gen-2 address differs from identity-derived index 0', r2 !== HL.deriveLaneKey(idPriv, 'recv', 0, 'mainnet').address);
+const spk2 = await HL.kvPeekChange('mainnet');
+ok('change peeks from the seed root at its own counter', spk2.gen === 2 && spk2.index === 0 && spk2.privateKeyHex === HL.deriveLaneKey(seedHex, 'home', 0, 'mainnet', 2).privateKeyHex);
+await HL.kvCommitChange(spk2.index);
+ok('gen-2 commit advances the gen-2 counter only', (await SS.getItemAsync('kv_home_counter2')) === '1' && (await SS.getItemAsync('kv_home_counter')) === '6');
+// legacy coins stay visible: wallet gathers BOTH generations
+const lane2 = await HL.kvWalletFor(idAddr, idPriv, 'mainnet');
+ok('wallet mode carries legacy + seed addresses together', !!lane2 && lane2.addrSet.has(h0.address) && lane2.addrSet.has(r2) && lane2.addrSet.has(want2.address));
+const hist2 = await HL.kvWalletHistoryAddrs('mainnet');
+ok('history covers both generations', hist2.includes(h0.address) && hist2.includes(r2));
+// a DIFFERENT seed can never replace this one
+const otherSeed = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
+const otherQr = 'KVLS1|' + otherSeed + '|' + bytesToHex(require('@noble/hashes/sha256').sha256(new TextEncoder().encode('KVLS1|' + otherSeed))).slice(0, 8);
+const sw = await HL.kvLaneSeedScan(otherQr, 'mainnet');
+ok('a different seed is refused (never overwrite)', sw.error !== undefined && /DIFFERENT/.test(sw.error));
+ok('original seed untouched', (await SS.getItemAsync('kv_lane_seed')) === seedHex);
+ok('re-scan of the right card says already active', (await HL.kvLaneSeedScan(sc1.qr, 'mainnet')).already === true);
+// restore on a fresh phone: identity only -> gen 1; scanning the card imports + rescans
+await SS.deleteItemAsync('kv_lane_seed'); await SS.deleteItemAsync('kv_lane_seed_ok');
+ok('wiped phone: status none again', (await HL.kvLaneSeedStatus()) === 'none');
+const funded2 = new Map<string, string>([[want2.address, '700000000']]);
+(globalThis as any).fetch = async (url: string) => {
+  const m2 = String(url).match(/addresses\/([^/]+)\/balance/);
+  if (m2) return { ok: true, json: async () => ({ balance: funded2.get(decodeURIComponent(m2[1])) || '0' }) } as any;
+  return { ok: true, json: async () => ({ total: 0 }) } as any;
+};
+try {
+  const imp = await HL.kvLaneSeedScan(sc1.qr, 'mainnet');
+  ok('scanning the card on a restored phone imports + activates', imp.imported === true && (await HL.kvLaneSeedStatus()) === 'active');
+  ok('import rescan found the seed coins', ((await HL.kvLaneExtraSompi('mainnet'))) >= 700000000n);
+} finally { (globalThis as any).fetch = realFetch; }
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exit(1);
 })();
