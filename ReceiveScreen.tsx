@@ -63,6 +63,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
   const [hashedAddr, setHashedAddr] = useState<string | null>(null); // KV_HOME_LANE: hashed receive address (kaspa:p...)
   const [seedStatus, setSeedStatus] = useState<'none' | 'unverified' | 'active'>('none'); // KV_LANE_SEED
   const [seedScan, setSeedScan] = useState(false);
+  const [idAnchor, setIdAnchor] = useState<'unknown' | 'none' | 'committed' | 'foreign' | 'busy'>('unknown'); // KV_ID_COMMIT
   const _cam = React.useMemo(() => { try { return require('expo-camera'); } catch { return null; } }, []);
   const seedLock = React.useRef(false);
   const [recvSource, setRecvSource] = useState<'hot' | 'vault'>('hot');
@@ -269,7 +270,33 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
             <View style={styles.infoBox}>
               <Text style={styles.infoTitle}>Money seed {seedStatus === 'active' ? '✓ separate from identity' : ''}</Text>
               {seedStatus === 'active' ? (
+                <>
                 <Text style={styles.infoText}>Your hidden addresses derive from a seed that never touches the chain. Reprint the card anytime; store it apart from your identity backup.</Text>
+                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain. If your identity key is ever cracked, only the seed can claim your name.'
+                  : idAnchor === 'foreign' ? '⚠ A DIFFERENT identity commitment exists on chain. Investigate before trusting this identity.'
+                  : idAnchor === 'none' ? 'Identity anchor: not yet published. One small tx commits the hash of your NEXT identity key (derived from the seed) - a thief who someday cracks your public key still cannot claim your name.'
+                  : 'Identity anchor: tap Check to read the chain.'}</Text>
+                <View style={{ flexDirection: 'row', gap: rs.s(10), marginTop: rs.s(8) }}>
+                  {idAnchor !== 'committed' ? (
+                    <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} disabled={idAnchor === 'busy'} onPress={async () => {
+                      setIdAnchor('busy');
+                      try { const st = await require('./kv_id_commit').kvIdCommitStatus(); setIdAnchor(st.state); }
+                      catch (e: any) { setIdAnchor('unknown'); require('react-native').Alert.alert('Identity anchor', String(e?.message || e)); }
+                    }}><Text style={styles.actionBtnText}>{idAnchor === 'busy' ? '…' : 'Check'}</Text></TouchableOpacity>
+                  ) : null}
+                  {idAnchor === 'none' ? (
+                    <TouchableOpacity style={[styles.actionBtn, { flex: 2 }]} onPress={() => {
+                      require('react-native').Alert.alert('Anchor your identity?', 'Publishes one small record (0.2 KAS self-send + fee): the hash of your NEXT identity key, derived from your money seed. Earliest commitment wins - do this while your identity key is safe.',
+                        [{ text: 'Cancel', style: 'cancel' }, { text: 'Anchor', onPress: async () => {
+                          setIdAnchor('busy');
+                          const r = await require('./kv_id_commit').kvIdPublishCommit().catch((e: any) => ({ error: String(e?.message || e) }));
+                          if (r.error) { setIdAnchor('none'); require('react-native').Alert.alert('Not anchored', r.error); }
+                          else { setIdAnchor('committed'); require('react-native').Alert.alert(r.already ? 'Already anchored' : 'Anchored', 'Your name now belongs to whoever holds the money seed - not to whoever cracks the old key.'); }
+                        } }]);
+                    }}><Text style={styles.actionBtnText}>Anchor identity</Text></TouchableOpacity>
+                  ) : null}
+                </View>
+                </>
               ) : (
                 <Text style={styles.infoText}>{seedStatus === 'unverified'
                   ? 'Seed created but NOT active: scan the printed card from paper to finish.'

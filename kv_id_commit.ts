@@ -1,0 +1,112 @@
+// ============================================================================
+// KV_ID_COMMIT — identity anchored to the money seed by a hash commitment.
+//
+// Today your identity IS an exposed pubkey: a future quantum crack could forge
+// your signatures and walk off with your name. This record flips the anchor:
+// while the identity key is still uncrackable, it signs ONE on-chain statement
+//   "the hash of my NEXT identity key is H"
+// where the next key derives from the MONEY SEED (never shown anywhere). A
+// thief who later cracks the old pubkey can forge old signatures - but cannot
+// produce a key hashing to H. The rule every wallet can check:
+//   when two claimants fight over an identity, the one who REVEALS a key
+//   matching the EARLIEST committed hash wins (Kaspa's ordering is the clock).
+// Limits, stated honestly: the commitment protects only if published BEFORE
+// the old key is cracked (so: now), and it defends against cryptographic
+// cracking, not against theft of the phone itself.
+// ============================================================================
+import * as SecureStore from 'expo-secure-store';
+import { sha256 } from '@noble/hashes/sha256';
+import { schnorr } from '@noble/curves/secp256k1';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+
+const TAG = 'KV-ID-NEXT-V1';
+
+/** The successor identity key, derived one-way from the money seed. Requires the seed ACTIVE. */
+export async function kvIdNextKey(n: number = 1): Promise<{ privateKeyHex: string; xonlyPubkeyHex: string } | null> {
+  const HL = require('./kv_home_lane');
+  if ((await HL.kvLaneSeedStatus()) !== 'active') return null;
+  const seed = ((await SecureStore.getItemAsync('kv_lane_seed')) || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(seed)) return null;
+  const priv = sha256(utf8ToBytes(seed + TAG + String(n)));
+  return { privateKeyHex: bytesToHex(priv), xonlyPubkeyHex: bytesToHex(schnorr.getPublicKey(priv)) };
+}
+
+/** Domain-separated commitment hash of a successor key. */
+export function kvIdCommitHash(successorXonlyHex: string): string {
+  return bytesToHex(sha256(utf8ToBytes(TAG + '|' + successorXonlyHex.toLowerCase())));
+}
+
+/** Build + sign the commitment record (k:'identity', d.idnext) with the identity key. */
+export async function kvIdCommitRecord(): Promise<{ record: any; payloadHex: string } | { error: string }> {
+  const nk = await kvIdNextKey();
+  if (!nk) return { error: 'Set up the money seed first (Receive -> Money seed) - the successor key derives from it.' };
+  try {
+    const P = require('./kaspa_payload');
+    const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+    const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+    if (!/^[0-9a-f]{64}$/i.test(priv) || pub.length < 66) return { error: 'No identity key on this phone.' };
+    const record = P.signRecord({ k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex) } }, priv);
+    return { record, payloadHex: P.buildPayloadHex(record) };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+/**
+ * Commitment state from the CHAIN (the only view that counts):
+ *  none      - no commitment published yet
+ *  committed - earliest commitment at your address matches YOUR seed-derived successor
+ *  foreign   - earliest commitment does NOT match (someone committed first, or a different
+ *              seed made it) - do not publish over it; investigate
+ * Throws on network failure - never guesses about identity.
+ */
+export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' | 'foreign'; count: number; earliestT?: number }> {
+  const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+  const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+  if (!/^[0-9a-f]{64}$/i.test(priv) || pub.length < 66) throw new Error('No identity key on this phone.');
+  const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+  const net = require('./kv_net').KV_NET as string;
+  const addr = kaspaAddressFromXOnly(hexToBytes(pub.slice(2, 66)), net === 'mainnet' ? 'kaspa' : 'kaspatest');
+  const base = net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
+  const r = await fetch(base + '/addresses/' + encodeURIComponent(addr) + '/full-transactions?limit=200&resolve_previous_outpoints=no');
+  if (!r.ok) throw new Error('could not read the chain (' + r.status + ') - try again');
+  const txs: any[] = await r.json();
+  if (!Array.isArray(txs)) throw new Error('could not read the chain - try again');
+  const P = require('./kaspa_payload');
+  const commits: Array<{ h: string; t: number }> = [];
+  for (const tx of txs) {
+    const rec = P.decodePayloadHex(tx && tx.payload);
+    if (!rec || rec.k !== 'identity' || !rec.d || !rec.d.idnext) continue;
+    if (String(rec.o).toLowerCase() !== pub.toLowerCase()) continue; // only records claiming to be this identity
+    if (!P.verifyRecord(rec)) continue;                               // and actually signed by it
+    commits.push({ h: String(rec.d.idnext).toLowerCase(), t: Number(tx.block_time || rec.t || 0) });
+  }
+  if (!commits.length) return { state: 'none', count: 0 };
+  commits.sort((a, b) => a.t - b.t); // earliest wins - Kaspa's ordering is the clock
+  const nk = await kvIdNextKey();
+  const mine = nk ? kvIdCommitHash(nk.xonlyPubkeyHex) : '';
+  return { state: commits[0].h === mine ? 'committed' : 'foreign', count: commits.length, earliestT: commits[0].t };
+}
+
+/**
+ * Publish the commitment: one small self-send carrying the signed record. Payload txs ride
+ * KV_PUBLIC_PROOF (funded from the public address), so the record sits in the identity
+ * address's own history where anyone can find and verify it. Refuses if the chain already
+ * holds a commitment (earliest wins - a second one would only add noise).
+ */
+export async function kvIdPublishCommit(): Promise<{ error?: string; txId?: string; already?: boolean }> {
+  const st = await kvIdCommitStatus();
+  if (st.state === 'committed') return { already: true };
+  if (st.state === 'foreign') return { error: 'The chain already holds a DIFFERENT commitment for this identity (earliest wins). Nothing was sent - investigate before anything else.' };
+  const rec = await kvIdCommitRecord();
+  if ('error' in rec) return { error: rec.error };
+  const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+  const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+  const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+  const net = require('./kv_net').KV_NET as string;
+  const addr = kaspaAddressFromXOnly(hexToBytes(pub.slice(2, 66)), net === 'mainnet' ? 'kaspa' : 'kaspatest');
+  const res = await require('./kaspa_rest_tx').sendKaspaViaRest({
+    senderAddress: addr, recipientAddress: addr, amountSompi: 20_000_000n,
+    privateKeyHex: priv, network: net, payload: rec.payloadHex,
+  });
+  if (!res.success) return { error: res.error || 'send failed' };
+  return { txId: res.txId };
+}
