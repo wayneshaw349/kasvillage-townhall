@@ -106,7 +106,7 @@ export async function kvArchiveSweep(key: string): Promise<{ checked: number; sw
 export function sweepArchive() { return withOp({ checked: 0, swept: 0, pending: 0, skipped: 0, errors: ['Busy - try again in a moment.'] }, () => kvArchiveSweep(ARCHIVE_KEY)); }
 /** Move the session's key(s) into the archive, then clear the session. If archiving fails the session stays. */
 async function archiveSession(s: SqSession, reason: string) {
-  const p2sh = s.v === 2;
+  const p2sh = s.v >= 2; // KVSQ3 sessions are hashed too - v===2 silently dropped v3 per-coin keys from the archive
   if (p2sh && s.coinPrivs && s.coinAddrs) {
     for (let i = 0; i < s.coinPrivs.length; i++) await kvArchivePush(ARCHIVE_KEY, { addr: s.coinAddrs[i] || s.addr, net: s.net, priv: s.coinPrivs[i], hotXonly: s.hotXonly, p2sh: true, reason, time: Date.now() });
   }
@@ -319,7 +319,7 @@ export function sqReturnToHot(): Promise<{ error?: string; done?: boolean; pendi
 async function returnOnce(): Promise<{ error?: string; done?: boolean; pending?: boolean }> {
   const s = await sqLoadSession(); if (!s) return { error: 'No deposit in progress.' };
   const g = sessionGuard(s); if (g) return { error: g };
-  const p2sh = s.v === 2;
+  const p2sh = s.v >= 2; // KVSQ3 return: v===2 signed hashed coins classic-style -> node rejected ('false stack entry') - Wayne's live cancel caught it
   // KVSQ2 after the split: each slip coin sits at its own hashed address with its own key
   const slots: { addr: string; priv: string }[] = [{ addr: s.addr, priv: s.priv }];
   if (s.coinAddrs && s.coinPrivs) for (let i = 0; i < s.coinAddrs.length; i++) if (s.coinPrivs[i] && s.coinAddrs[i]) slots.push({ addr: s.coinAddrs[i], priv: s.coinPrivs[i] });
