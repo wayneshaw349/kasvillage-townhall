@@ -132,12 +132,16 @@ function rustMerkle(ids: string[]): string {
   const rec = await ID.kvIdCommitRecord();
   ok('record builds', !('error' in rec));
   // OUR payload tx, raw fields exactly as the sender makes them (v0/0/0/seq 0)
+  // real-world shape from Wayne's anchor: committed mass = KIP-9 STORAGE mass (50720),
+  // while the REST 'mass' column reports the COMPUTE mass (2577) - the capture must
+  // discover the right one from the input/output values, not trust the column.
   const ourTx = {
     version: 0,
     inputs: [{ prevTxId: rid(), prevIndex: 1, sequence: '0', sigScriptHex: '41' + 'cd'.repeat(64) + '01', sigOpCount: 1 }],
-    outputs: [{ amount: '20000000', scriptVersion: 0, scriptHex: '20' + idPub.slice(2) + 'ac' }, { amount: '7311337', scriptVersion: 0, scriptHex: 'aa20' + 'ef'.repeat(32) + '87' }],
-    lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: rec.payloadHex, mass: '3001',
+    outputs: [{ amount: '20000000', scriptVersion: 0, scriptHex: '20' + idPub.slice(2) + 'ac' }, { amount: '174440800', scriptVersion: 0, scriptHex: 'aa20' + 'ef'.repeat(32) + '87' }],
+    lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: rec.payloadHex, mass: '50720',
   };
+  ok('storage-mass formula reproduces the real committed mass', String(require('./kaspa_rest_tx').storageMass([199500000n], [20000000n, 174440800n])) === '50720');
   const txId = SPV.kvTxIdOf(ourTx);
   const ourHash = SPV.kvTxFullHash(ourTx);
   const otherHashes = [rid(), rid(), rid()];
@@ -147,18 +151,18 @@ function rustMerkle(ids: string[]): string {
     { inputs: [], outputs: [], verboseData: { transactionId: rid(), hash: otherHashes[0], mass: '0' } },
     { inputs: ourTx.inputs.map((i) => ({ previousOutpoint: { transactionId: i.prevTxId, index: i.prevIndex }, signatureScript: i.sigScriptHex, sigOpCount: i.sigOpCount })),
       outputs: ourTx.outputs.map((o) => ({ amount: o.amount, scriptPublicKey: { scriptPublicKey: o.scriptHex } })),
-      verboseData: { transactionId: txId, hash: ourHash, mass: '3001' } },
+      verboseData: { transactionId: txId, hash: ourHash, mass: '2577' } }, // DECOY: compute mass, not the commitment
     { inputs: [], outputs: [], verboseData: { transactionId: rid(), hash: otherHashes[1], mass: '0' } },
     { inputs: [], outputs: [], verboseData: { transactionId: rid(), hash: otherHashes[2], mass: '0' } },
   ];
   (globalThis as any).fetch = async (url: string) => {
     const u = String(url);
-    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789', mass: '3001' }) } as any;
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789', mass: '2577', inputs: [{ previous_outpoint_amount: '199500000' }] }) } as any;
     if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header, transactions: blockTxsJson }) } as any;
     return { ok: false, status: 404, json: async () => ({}) } as any;
   };
   const cap = await SPV.kvCaptureIdProof(txId, rec.record, rec.payloadHex, 'mainnet');
-  ok('capture succeeds: root, binding and local id recompute all pass', !!cap.proof && cap.merkleMismatch === false);
+  ok('capture succeeds: storage mass discovered from values, decoy column ignored', !!cap.proof && cap.merkleMismatch === false && cap.proof.tx.mass === '50720');
   const stored = await SPV.kvStoredIdProof();
   ok('v2 bundle persisted with our tx hash + raw fields', !!stored && stored.v === 2 && stored.txHash === ourHash && stored.tx.payloadHex === rec.payloadHex);
   const v = SPV.kvIdProofVerify(stored);
@@ -184,7 +188,7 @@ function rustMerkle(ids: string[]): string {
   const badHeader = { ...header, hashMerkleRoot: '22'.repeat(32) };
   (globalThis as any).fetch = async (url: string) => {
     const u = String(url);
-    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1, block_daa_score: '5', mass: '3001' }) } as any;
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1, block_daa_score: '5', mass: '2577', inputs: [{ previous_outpoint_amount: '199500000' }] }) } as any;
     if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header: badHeader, transactions: blockTxsJson }) } as any;
     return { ok: false, status: 404, json: async () => ({}) } as any;
   };
@@ -196,7 +200,7 @@ function rustMerkle(ids: string[]): string {
   (globalThis as any).fetch = async (url: string) => {
     const u = String(url);
     if (/\/addresses\//.test(u)) return { ok: true, json: async () => ([{ payload: rec.payloadHex, transaction_id: txId, block_time: 1765190000000 }]) } as any;
-    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789', mass: '3001' }) } as any;
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789', mass: '2577', inputs: [{ previous_outpoint_amount: '199500000' }] }) } as any;
     if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header, transactions: blockTxsJson }) } as any;
     return { ok: false, status: 404, json: async () => ({}) } as any;
   };

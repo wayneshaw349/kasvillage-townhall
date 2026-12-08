@@ -149,7 +149,10 @@ export function kvMerkleMatch(leaves: string[], wantRoot: string): { ok: boolean
 export async function kvCaptureIdProof(txId: string, record: any, payloadHex: string, network: string): Promise<{ proof?: KvIdProof; error?: string; merkleMismatch?: boolean }> {
   const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
   try {
-    const tr = await fetch(base + '/transactions/' + txId + '?resolve_previous_outpoints=no');
+    // light resolution: we need the INPUT VALUES to compute the storage-mass commitment
+    // (the REST 'mass' column holds the COMPUTE mass - Wayne's first anchor proved the
+    // committed mass is the KIP-9 storage mass, 50720 vs 2577 on the real block).
+    const tr = await fetch(base + '/transactions/' + txId + '?resolve_previous_outpoints=light');
     if (!tr.ok) return { error: 'tx not indexed yet (' + tr.status + ')' };
     const txr: any = await tr.json();
     const blockHash = Array.isArray(txr.block_hash) ? (txr.block_hash[0] || '') : (txr.block_hash || '');
@@ -183,15 +186,31 @@ export async function kvCaptureIdProof(txId: string, record: any, payloadHex: st
       })),
       lockTime: '0', subnetworkId: '0000000000000000000000000000000000000000', gas: '0',
       payloadHex: String(payloadHex || '').toLowerCase(),
-      mass: String(vd(mine).mass ?? txr.mass ?? 0),
+      mass: '0',
     };
-    const ourHash = kvTxFullHash(tx);
+    // The committed mass (inside the hash when > 0) is the KIP-9 STORAGE mass. Compute it
+    // from the real input/output values; also try the node-reported masses and 0, and keep
+    // whichever candidate actually lands among the block's leaves. The winner is stored in
+    // the bundle, so offline verification stays a pure recompute.
+    const candidates: string[] = [];
+    try {
+      const inVals: bigint[] = (txr.inputs || []).map((i: any) => BigInt(i?.previous_outpoint_amount ?? i?.previous_outpoint_resolved?.amount ?? 0));
+      const outVals: bigint[] = tx.outputs.map((o) => BigInt(o.amount));
+      if (inVals.length && !inVals.some((v: bigint) => v <= 0n)) candidates.push(String(require('./kaspa_rest_tx').storageMass(inVals, outVals)));
+    } catch {}
+    for (const m of [vd(mine).mass, txr.mass, 0]) { const s = String(m ?? 0); if (/^\d+$/.test(s) && !candidates.includes(s)) candidates.push(s); }
+    let ourHash = '';
+    for (const m of candidates) {
+      const h = kvTxFullHash({ ...tx, mass: m });
+      if (leaves.includes(h)) { tx.mass = m; ourHash = h; break; }
+    }
+    if (!ourHash) { tx.mass = candidates[0] || '0'; ourHash = kvTxFullHash(tx); }
     const idOk = kvTxIdOf(tx) === txId.toLowerCase();
     const inBlock = leaves.includes(ourHash);
     const mm = kvMerkleMatch(leaves, String(header.hashMerkleRoot));
     const merkleOk = mm.ok && inBlock && idOk;
     if (!idOk) console.warn('[IdSPV] local txid recompute differs - raw fields incomplete?');
-    if (!inBlock) console.warn('[IdSPV] our recomputed tx hash is not among the block leaves (mass=' + tx.mass + ')');
+    if (!inBlock) console.warn('[IdSPV] our recomputed tx hash is not among the block leaves (tried masses: ' + candidates.join(',') + ')');
     const proof: KvIdProof = {
       v: 2, record, payloadHex, txId: txId.toLowerCase(), txHash: ourHash, tx,
       blockHash, header, blockTxHashes: mm.ordered,
