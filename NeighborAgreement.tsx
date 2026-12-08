@@ -5113,9 +5113,8 @@ nonces: _killNonces,
                               // Read back — never fund on the strength of a write we did not confirm.
                               const _verify = await SecureStore.getItemAsync('kv_refund_' + _agrId);
                               if (!_verify) { Alert.alert('Storage Failed', 'Could not save the signed refund. Nothing was sent.'); setIsLoading(false); return; }
-                              // ARWEAVE DURABILITY: SecureStore dies with the phone; the refund must not.
-                              // Blocking on purpose - a refund that exists only on this device is the
-                              // failure this whole track was built to prevent.
+                              // REFUND DURABILITY (post-Arweave): the signed refund is persisted + verified in
+                              // SecureStore above and recorded in the exportable agreement dossier below.
                               try {
                                 const _arBody = JSON.stringify({
                                   txBody: _agg.txBody,
@@ -5132,37 +5131,15 @@ nonces: _killNonces,
                                   try { let _skj = await SecureStore.getItemAsync('kv_killsend_' + _agrId); if (!_skj && _killAgg?.txBody) { _skj = JSON.stringify({ txBody: _killAgg.txBody, predictedTxId: _p.predictedTxId, createdAt: Date.now() }); await SecureStore.setItemAsync('kv_killsend_' + _agrId, _skj); console.log('[Kill] FUND-SENTINEL: kill persisted (kv_killsend_)'); }
                                     const _skb = _skj ? JSON.parse(_skj).txBody : null; if (_skb) { try { await Clipboard.setStringAsync(JSON.stringify(_skb)); } catch {} Alert.alert('Already Funded - Kill Tx Copied', 'Your collateral was already sent. The signed KILL TX is on your clipboard again - send it to the buyer (their GREEN box) if they do not have it yet.'); } } catch (_ske) { console.warn('[Kill] FUND-SENTINEL resurface failed:', _ske); }
                                   setIsLoading(false); return; }
-      const _arRes = await uploadToIrys(_arBody, [
-                                  { name: 'App-Name', value: 'KasVillage' },
-                                  { name: 'Content-Type', value: 'application/json' },
-                                  { name: 'KV-Type', value: 'refund' },
-                                  { name: 'KV-Status', value: 'Refund' },
-                                  { name: 'KV-AgreementId', value: _agrId },
-                                  { name: 'KV-Pubkey', value: String(_p.sellerPubkey || '') },
-                                  { name: 'KV-Counterparty', value: String(_p.buyerPubkey || '') },
-                                  { name: 'KV-FrostAddress', value: String(_p.frostAddr || '') },
-                                  { name: 'KV-Network', value: String(_p.network || 'testnet-10') },
-                                  { name: 'Unix-Time', value: String(Math.floor(Date.now() / 1000)) },
-                                ]);
-                                if (!_arRes || !_arRes.success || !_arRes.txId) {
-                                  /* COOLDOWN-TOLERANT: refund is already signed + persisted in SecureStore (kv_refund_pending_).
-                                     A rate-limit is not a durability failure - the SlothQueue holds the item and lands it when
-                                     poison decays. Funding must not be hostage to Irys cooldowns. Hard-block only on real failures. */
-                                  const _arErr = String((_arRes && _arRes.error) || '');
-                                  if (/cooldown|queued|rate|402|x402/i.test(_arErr)) { /* 402-TOLERANT */
-                                    console.warn('[Refund] Arweave rate-limited (' + _arErr.slice(0,60) + ') - proceeding to fund; SlothQueue will land the inscription.');
-                                  } else {
-                                  console.warn('[Refund] Arweave inscription FAILED:', _arRes && _arRes.error);
-                                  Alert.alert('Backup Failed', 'Could not publish the signed refund to Arweave, so it would only exist on this phone. Nothing was sent - try again.');
-                                  setIsLoading(false); return;
-                                  }
-                                }
-                                console.log('[Refund] Inscribed to Arweave:', _arRes.txId, '- survives phone loss.');
-                              } catch (_arE) {
-                                console.warn('[Refund] Arweave inscription threw:', _arE); if (/cooldown|queued|rate|402|x402/i.test(String(_arE))) { console.warn('[Refund] threw rate-limit - proceeding; SlothQueue lands it.'); } else {
-                                Alert.alert('Backup Failed', 'Could not publish the signed refund to Arweave. Nothing was sent.');
-                                setIsLoading(false); return;
-                              } }
+      /* KV_ARWEAVE_RETIRED: the signed refund used to be inscribed to Arweave and funding was
+         BLOCKED until that worked. Arweave is retired (uploads fail fast by design), which blocked
+         every deal at this step. The signed refund is already persisted + read-back-verified in
+         SecureStore above; it is now ALSO written to this agreement's payload dossier (public
+         data - a co-signed tx only broadcastable after lockTime; no keys), which Export Rep can
+         carry off the phone. Funding is no longer hostage to a retired service. */
+      try { await recordPayload(_agrId, 'refund', _arBody, 'out'); console.log('[Refund] signed refund recorded in the agreement dossier (exportable)'); }
+      catch (_rpE) { console.warn('[Refund] dossier record failed (refund still in SecureStore):', _rpE); }
+                              } catch (_arE) { console.warn('[Refund] refund dossier step threw (non-blocking):', _arE); }
                               console.log('[Refund] Signed refund STORED. lockTime =', _lockTime, '— now funding.');
                               const _sentK = 'kv_funded_' + _agrId;
       await SecureStore.setItemAsync(_sentK, _p.predictedTxId);
@@ -5236,7 +5213,7 @@ nonces: _killNonces,
                                 }
                               } catch (_arQe) { console.warn('[Reclaim] Arweave refund lookup failed:', _arQe); }
                             }
-                            if (!_rj) { Alert.alert('No Reclaim Stored', 'There is no co-signed refund for this agreement, on this phone or on Arweave. Your collateral can only be released by mutual signature.'); return; }
+                            if (!_rj) { Alert.alert('No Reclaim Stored', 'There is no co-signed refund for this agreement on this phone. Your collateral can only be released by mutual signature.'); return; }
                             const _r = JSON.parse(_rj);
                             const _api = String(_r.network || 'testnet-10').includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                             const _dag = await fetch(_api + '/info/blockdag');
