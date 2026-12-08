@@ -25,12 +25,13 @@ const API = SQ_API;
 const NO_PASSCODE = 'Could not save the key securely on this phone. Set a device passcode (Settings → Face ID & Passcode), then try again. No coins moved.';
 
 export interface SqSession {
-  v: 1 | 2; net: SqNet; priv: string; xonly: string; addr: string; n: number;
+  v: 1 | 2 | 3; net: SqNet; priv: string; xonly: string; addr: string; n: number;
   depositSompi: string; stage: 'created' | 'funded' | 'signed' | 'returning';
   hot?: string; hotXonly?: string;               // KV_SAVINGS_QR: fixed at start, never re-read
   fundTxId?: string; splitTxId?: string | null; qrs?: string[];
   exits?: { txId: string; outSompi: string; coin: { txId: string; index: number; amount: string } }[];
   coinPrivs?: string[]; coinAddrs?: string[];    // KVSQ2: one throwaway key per slip, kept only until verified
+  dests?: { xonly: string; idx: number }[];      // KVSQ3: seed 'sexit' homes the exits pay (reserved + saved BEFORE broadcast)
   scanned?: number[];                            // indexes of qrs scanned back from paper
   returnTxId?: string; returnAt?: number; prevStage?: string;
   createdAt: number;
@@ -38,6 +39,7 @@ export interface SqSession {
 export interface SqRow {
   id: string; net: SqNet; addr: string; coinTxId: string; coinIndex: number; outSompi: string;
   hotLast6: string; label: string; createdAt: number; status?: 'unspent' | 'spent' | 'unknown';
+  homeIdx?: number;                              // KVSQ3: which seed 'sexit' home the exit pays
 }
 /** Archived throwaway key: kept (never hard-deleted) so coins that arrive late can still be swept home. */
 export interface SqArchived { addr: string; net: SqNet; priv: string; hotXonly?: string; p2sh?: boolean; reason: string; time: number; lastSweepTxId?: string; lastSweepAt?: number; }
@@ -196,7 +198,9 @@ async function startDeposit(depositSompi: bigint, n: number): Promise<{ error?: 
   const addr = sqP2shAddress(xonly, net);
   if (String(addr).split(':')[0] !== String(hot).split(':')[0]) return { error: 'Network mismatch between hot wallet and vault.' };
   // Save the key BEFORE any coin moves: a crash after funding must never strand the deposit.
-  try { await saveSession({ v: 2, net, priv, xonly, addr, n, depositSompi: depositSompi.toString(), stage: 'created', hot, hotXonly, createdAt: Date.now() }); }
+  let _v: 2 | 3 = 2;
+  try { if ((await require('./kv_home_lane').kvLaneSeedStatus()) === 'active') _v = 3; } catch {} // KVSQ3: exits pay hidden seed homes once the seed card is proven
+  try { await saveSession({ v: _v, net, priv, xonly, addr, n, depositSompi: depositSompi.toString(), stage: 'created', hot, hotXonly, createdAt: Date.now() }); }
   catch (e: any) { return { error: String(e?.message || e) }; }
   const chk = await sqLoadSession(); if (!chk || chk.priv !== priv) return { error: 'Could not save the deposit key - nothing was sent. Try again.' };
   const { sendKASWithHybridSig } = require('./kasvillage_cold_wallet');
@@ -232,14 +236,25 @@ async function signOnce(): Promise<{ error?: string; waiting?: boolean }> {
   const funded = await fetchUtxos(s.net, s.addr);
   if (!funded.length) return { waiting: true };
   const hotXonly = await sessionHotXonly(s);
-  const r = s.v === 2
+  // KVSQ3: reserve the exit homes ONCE and persist them in the session BEFORE any broadcast -
+  // a retry must reuse the same indices, never burn new ones.
+  if (s.v === 3 && !s.dests) {
+    const HL = require('./kv_home_lane');
+    const rs3 = await HL.kvReserveSlipExits(s.n, s.net);
+    if (!rs3) return { error: 'The money seed is no longer active - scan your seed card, or cancel and redeposit.' };
+    s.dests = rs3.keys.map((k: any) => ({ xonly: k.xonlyPubkeyHex, idx: k.index }));
+    try { await saveSession(s); } catch (e: any) { return { error: String(e?.message || e) }; }
+  }
+  const r = s.v === 3
+    ? require('./kv_savings_core').sqSignAllV3({ privHex: s.priv, net: s.net, funded, n: s.n, dests: s.dests! }) // KVSQ3: exits pay hidden seed homes
+    : s.v === 2
     ? sqSignAllV2({ privHex: s.priv, net: s.net, funded, n: s.n, hotXonly })   // KVSQ2: fresh hashed key per slip
     : sqSignAll({ privHex: s.priv, net: s.net, funded, n: s.n, hotXonly });    // KVSQ1: old in-flight deposits finish the old way
   if ('error' in r) return { error: r.error };
   // self-check every QR before anything is broadcast
   for (const q of r.qrs) { const p = sqParse(q); if ('error' in p) return { error: 'Self-check failed: ' + p.error }; }
   // KVSQ2: save the slip keys BEFORE the split broadcasts - a crash must never strand the coins
-  if (s.v === 2 && 'coinPrivs' in r) {
+  if (s.v >= 2 && 'coinPrivs' in r) {
     const pre = await sqLoadSession(); if (!pre || pre.addr !== s.addr) return { error: 'The deposit changed while signing - open it again.' };
     pre.coinPrivs = r.coinPrivs; pre.coinAddrs = r.coinAddrs;
     try { await saveSession(pre); } catch (e: any) { return { error: String(e?.message || e) }; }
@@ -253,7 +268,7 @@ async function signOnce(): Promise<{ error?: string; waiting?: boolean }> {
   const cur = await sqLoadSession(); if (!cur || cur.addr !== s.addr) return { error: 'The deposit changed while signing - open it again.' };
   if (cur.qrs && cur.qrs.length) return {};
   cur.stage = 'signed'; cur.splitTxId = r.splitTxId; cur.qrs = r.qrs; cur.scanned = []; if (!cur.hotXonly) cur.hotXonly = hotXonly;
-  cur.exits = r.exits.map((e) => ({ txId: e.txId, outSompi: e.outSompi.toString(), coin: { txId: e.coin.txId, index: e.coin.index, amount: e.coin.amount.toString() } }));
+  cur.exits = r.exits.map((e: { txId: string; outSompi: bigint; coin: SqCoin }) => ({ txId: e.txId, outSompi: e.outSompi.toString(), coin: { txId: e.coin.txId, index: e.coin.index, amount: e.coin.amount.toString() } }));
   try { await saveSession(cur); } catch (e: any) { return { error: String(e?.message || e) }; }
   return {};
 }
@@ -279,7 +294,7 @@ async function verifyOnce(scanned: string): Promise<{ error?: string; done?: boo
   const hot = s.hot || (await sqHotAddress());
   await withList(async () => {
     const rows = await sqList();
-    s.exits!.forEach((e, i) => { if (!rows.some((r) => r.id === e.txId)) rows.push({ id: e.txId, net: s.net, addr: (s.coinAddrs && s.coinAddrs[e.coin.index]) || s.addr, coinTxId: e.coin.txId, coinIndex: e.coin.index, outSompi: e.outSompi, hotLast6: hot.slice(-6), label: (i + 1) + ' of ' + s.exits!.length, createdAt: Date.now() }); }); // KVSQ2: track each coin at ITS OWN hashed address
+    s.exits!.forEach((e, i) => { if (!rows.some((r) => r.id === e.txId)) rows.push({ ...(s.v === 3 && s.dests && s.dests[e.coin.index] ? { homeIdx: s.dests[e.coin.index].idx } : {}), id: e.txId, net: s.net, addr: (s.coinAddrs && s.coinAddrs[e.coin.index]) || s.addr, coinTxId: e.coin.txId, coinIndex: e.coin.index, outSompi: e.outSompi, hotLast6: hot.slice(-6), label: (i + 1) + ' of ' + s.exits!.length, createdAt: Date.now() }); }); // KVSQ2: track each coin at ITS OWN hashed address
     await saveList(rows);
   });
   // Intentional: after a verified print every key is deleted (that is the product). Overwrite first, then delete.
@@ -342,13 +357,13 @@ async function returnOnce(): Promise<{ error?: string; done?: boolean; pending?:
 }
 
 // --- spend: scan a printed QR -> checks -> broadcast to the hot wallet -----------------------
-export async function sqCheckQr(raw: string): Promise<{ error?: string; info?: { outSompi: bigint; paysHot: boolean; hotLast6: string; net: SqNet; txId: string; tx: any } }> {
+export async function sqCheckQr(raw: string): Promise<{ error?: string; info?: { outSompi: bigint; paysHot: boolean; hotLast6: string; net: SqNet; txId: string; tx: any; homeIdx?: number } }> {
   const p = sqParse(raw); if ('error' in p) return { error: p.error };
   const net = sqActiveNet();
   if (p.qr.net !== net) return { error: 'This QR is for ' + p.qr.net + ' but the app is on ' + net + '.' };
   const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
-  const addr = p.qr.v === 2
-    ? sqP2shAddress(p.qr.coinXonly, net)  // KVSQ2: the coin sits at the hashed address
+  const addr = p.qr.v >= 2
+    ? sqP2shAddress(p.qr.coinXonly, net)  // KVSQ2/3: the coin sits at the hashed address
     : kaspaAddressFromXOnly(require('@noble/hashes/utils').hexToBytes(p.qr.coinXonly), net.startsWith('testnet') ? 'kaspatest' : 'kaspa');
   let on: SqCoin[]; try { on = await fetchUtxos(net, addr); } catch (e: any) { return { error: e?.message || 'Network error' }; }
   const coin = on.find((u) => u.txId === p.qr.coinTxId && u.index === p.qr.coinIndex);
@@ -356,16 +371,34 @@ export async function sqCheckQr(raw: string): Promise<{ error?: string; info?: {
   if (coin.amount !== p.qr.coinSompi) return { error: 'Coin amount does not match the QR.' };
   // the coin is PROVEN alive on chain: heal a tracker row that pointed at the wrong address or was wrongly marked spent
   await withList(async () => { const rows = await sqList(); const row = rows.find((x) => x.id === p.txId); if (row && (row.addr !== addr || row.status === 'spent')) { row.addr = addr; row.status = 'unspent'; await saveList(rows); } });
+  if (p.qr.v === 3) {
+    // KVSQ3: the exit pays a hidden seed home - verify it is THIS wallet's home #idx
+    const HL = require('./kv_home_lane');
+    const want = await HL.kvSlipExitXonly(p.qr.homeIdx, net);
+    if (want === null) return { error: 'This slip pays a hidden savings home that needs your money seed. Scan your seed card (Receive -> Money seed) first - nothing was sent.' };
+    const destAddr = sqP2shAddress(p.qr.hotXonly, net);
+    return { info: { outSompi: p.qr.outSompi, paysHot: want === p.qr.hotXonly, hotLast6: destAddr.slice(-6), net, txId: p.txId, tx: p.tx, homeIdx: p.qr.homeIdx } };
+  }
   const hot = await sqHotAddress();
   const { kaspaAddressFromXOnly: k2 } = require('./wallet_registration_v2');
   const pays = k2(require('@noble/hashes/utils').hexToBytes(p.qr.hotXonly), net.startsWith('testnet') ? 'kaspatest' : 'kaspa') as string;
   return { info: { outSompi: p.qr.outSompi, paysHot: pays === hot, hotLast6: pays.slice(-6), net, txId: p.txId, tx: p.tx } };
 }
-export async function sqSpend(info: { net: SqNet; txId: string; tx: any }): Promise<{ error?: string; maybe?: boolean; txId?: string }> {
+export async function sqSpend(info: { net: SqNet; txId: string; tx: any; homeIdx?: number }): Promise<{ error?: string; maybe?: boolean; txId?: string }> {
   const b = await broadcast(info.net, info.tx, info.txId);
   if (!b.ok) return { error: b.error, maybe: b.maybe };
-  await withList(async () => { const rows = await sqList(); const row = rows.find((r) => r.id === info.txId); if (row) { row.status = 'spent'; await saveList(rows); } });
+  await withList(async () => { const rows = await sqList(); const row = rows.find((r) => r.id === info.txId); if (row) { row.status = 'spent'; if (info.homeIdx !== undefined) row.homeIdx = info.homeIdx; await saveList(rows); } });
+  if (info.homeIdx !== undefined) { try { await require('./kv_home_lane').kvMarkSlipExitFunded(info.homeIdx); } catch {} } // KVSQ3: the hidden home now holds the coins
   return { txId: info.txId };
+}
+
+/** KVSQ3 restore: redeemed slips' exit homes rejoin the watched set (called after a seed import). */
+export async function sqRestoreSexitSet(): Promise<void> {
+  try {
+    const rows = await sqList();
+    const HL = require('./kv_home_lane');
+    for (const r of rows) if (r.homeIdx !== undefined && r.status === 'spent') await HL.kvMarkSlipExitFunded(r.homeIdx);
+  } catch {}
 }
 
 /** Vault tally from the phone's tracker (no network): unspent = what you have, spent = what is used. */

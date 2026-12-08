@@ -162,5 +162,39 @@ if (!('error' in v20)) {
   ok('12+ slips auto-route to the sheet layout', routed.includes('sheet 1 of 1'));
 }
 
+
+// ---- KVSQ3: slip exits pay hidden seed homes ------------------------------------
+console.log('10. KVSQ3 - exits land at seed-derived hidden homes');
+(async () => {})(); // (file runs top-level sync; v3 checks below are sync-safe via pre-derived keys)
+const { sqSignAllV3 } = require('./kv_savings_core');
+const HL3 = require('./kv_home_lane');
+const seed3 = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
+const dests = [0, 1, 2].map((i) => ({ xonly: HL3.deriveLaneKey(seed3, 'sexit', i, 'mainnet', 2).xonlyPubkeyHex, idx: i }));
+const funded3: SqCoin = { txId: 'e'.repeat(64), index: 0, amount: 30n * KAS };
+const v3 = sqSignAllV3({ privHex: priv, net: 'mainnet', funded: [funded3], n: 3, dests });
+ok('v3 signs', !('error' in v3));
+if (!('error' in v3)) {
+  ok('3 slips, 3 fresh hashed coin addresses', v3.qrs.length === 3 && v3.coinAddrs.every((a: string) => a.startsWith('kaspa:p')));
+  const p0 = sqParse(v3.qrs[0]);
+  ok('KVSQ3 parses with its home index', !('error' in p0) && (p0 as any).qr.v === 3 && (p0 as any).qr.homeIdx === 0);
+  if (!('error' in p0)) {
+    const q0 = (p0 as any).qr;
+    ok('exit output pays the HASHED home (p2sh of the sexit key), not a p2pk', (p0 as any).tx.outputs[0].scriptPublicKey.scriptPublicKey === sqP2shScript(dests[0].xonly));
+    ok('QR carries the home key the tx is signed to', q0.hotXonly === dests[0].xonly);
+    // the dest is inside the SIGNED tx: a reprinted slip cannot redirect the money.
+    // homeIdx itself is a LABEL - tampering it survives parse but fails the wallet's
+    // derive-check (kvSlipExitXonly(homeIdx) != destXonly -> loud warning, wrong home never silently trusted)
+    const parts = v3.qrs[0].split('|'); parts[8] = '7';
+    const pT = sqParse(parts.join('|'));
+    ok('tampered homeIdx still parses (label only) …', !('error' in pT) && (pT as any).qr.homeIdx === 7);
+    ok('… but the derive-check catches it', HL3.deriveLaneKey(seed3, 'sexit', 7, 'mainnet', 2).xonlyPubkeyHex !== (pT as any).qr.hotXonly);
+    const asV2 = v3.qrs[0].replace('KVSQ3', 'KVSQ2');
+    ok('prefix downgrade refused (field count)', 'error' in sqParse(asV2));
+    const sigT = parts.slice(); sigT[8] = '0'; sigT[7] = dests[1].xonly; // swap dest key -> signature over old output fails
+    ok('swapped destination fails the signature', 'error' in sqParse([sigT[0],sigT[1],sigT[2],sigT[3],sigT[4],sigT[5],sigT[6],dests[1].xonly,'0',parts[9]].join('|')));
+  }
+  ok('wrong dest count refused', 'error' in sqSignAllV3({ privHex: priv, net: 'mainnet', funded: [funded3], n: 3, dests: dests.slice(0, 2) }));
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

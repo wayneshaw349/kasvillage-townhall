@@ -168,8 +168,11 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
       const c = await SQ.sqCheckQr(data);
       if (c.error || !c.info) { Alert.alert('Savings QR', c.error || 'Not valid'); return; }
       const i = c.info;
-      const warn = i.paysHot ? '' : '\n\nWARNING: this QR pays wallet …' + i.hotLast6 + ', not your current wallet. Continue only if you still have that wallet\'s seed.';
-      Alert.alert('Move to hot wallet?', fmt(i.outSompi) + ' KAS will go to your hot wallet …' + i.hotLast6 + '.' + warn, [
+      const _v3 = (i as any).homeIdx !== undefined;
+      const warn = i.paysHot ? '' : _v3
+        ? '\n\nWARNING: this slip pays hidden home #' + (i as any).homeIdx + ' of a DIFFERENT seed than this phone\'s. Continue only if you hold that seed.'
+        : '\n\nWARNING: this QR pays wallet …' + i.hotLast6 + ', not your current wallet. Continue only if you still have that wallet\'s seed.';
+      Alert.alert(_v3 ? 'Move to hidden savings home?' : 'Move to hot wallet?', fmt(i.outSompi) + ' KAS will go to ' + (_v3 ? 'your hidden savings home (…' + i.hotLast6 + ') - it joins your balance and spends like any coin.' : 'your hot wallet …' + i.hotLast6 + '.') + warn, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Send', onPress: async () => { setBusy(true); const r = await SQ.sqSpend(i); setBusy(false); if (r.error) Alert.alert(r.maybe ? 'Check before retrying' : 'Failed', r.error); else Alert.alert('Sent', 'Coins are on their way to your hot wallet.'); setMode('home'); await reload(); } },
       ]);
@@ -181,7 +184,7 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
   const camera = (
     _cam?.CameraView && camOk ? (
       <View style={st.cam}><_cam.CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVSQ1|') || d.startsWith('KVSQ2|')) onScanned(d); }} /></View>
+        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVSQ1|') || d.startsWith('KVSQ2|') || d.startsWith('KVSQ3|')) onScanned(d); }} /></View>
     ) : (<TouchableOpacity style={st.sec} onPress={askCamera}><Text style={st.secT}>Turn on camera</Text></TouchableOpacity>)
   );
 

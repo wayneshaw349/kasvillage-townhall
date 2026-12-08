@@ -29,8 +29,9 @@ import { sha256 } from '@noble/hashes/sha256';
 import { schnorr } from '@noble/curves/secp256k1';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 
-export type KvLane = 'home' | 'recv';
-const TAG: Record<KvLane, string> = { home: 'KV-HOME-V1', recv: 'KV-RECV-V1' };
+export type KvLane = 'home' | 'recv' | 'sexit';
+const TAG: Record<KvLane, string> = { home: 'KV-HOME-V1', recv: 'KV-RECV-V1', sexit: 'KV-SQEXIT-V1' };
+const K_SEXIT = 'kv_sexit_counter'; // KVSQ3: next unused slip-exit index (seed-rooted, always gen 2)
 const K_HOME = 'kv_home_counter';   // next unused home (change) index (gen 2 adds '2')
 const K_RECV = 'kv_recv_counter';   // CURRENT receive index (gen 2 adds '2')
 const K_SET = 'kv_home_set';        // JSON [{l,i,t,f?,g?}] possibly-funded lane entries (g absent = gen 1)
@@ -409,7 +410,12 @@ export async function kvLaneSeedScan(data: string, network: string): Promise<{ e
   if (stored === hex && wasActive) return { already: true };
   await SecureStore.setItemAsync(K_SEED, hex);
   await SecureStore.setItemAsync(K_SEED_OK, '1');
-  if (!stored) { try { await kvHomeRescan(network, 40); } catch {} return { imported: true }; }
+  if (!stored) {
+    try { await kvHomeRescan(network, 40); } catch {}
+    try { await require('./kv_savings_qr').sqRestoreSexitSet(); } catch {} // redeemed KVSQ3 slips rejoin the balance
+    return { imported: true };
+  }
+  try { await require('./kv_savings_qr').sqRestoreSexitSet(); } catch {}
   return { activated: true };
 }
 
@@ -435,4 +441,40 @@ export async function kvLaneSeedCardHtml(): Promise<string | null> {
     'h2{margin:0 0 0.2in;font-size:14pt}.card svg{width:2.4in;height:2.4in;display:block;margin:0 auto}' +
     '.hex{font-family:monospace;font-size:8.5pt;text-align:center;word-break:break-all;letter-spacing:0.5px}' +
     'p,li{font-size:9pt;color:#222;line-height:1.5}ul{padding-left:0.2in}</style></head><body>' + card + card + '</body></html>';
+}
+
+
+// ----------------------------------------------------------------------------
+// KVSQ3 slip exits: each printed savings slip pre-pays the HASHED address of its
+// own seed-derived 'sexit' home key, and the QR carries the index. Redeemed
+// money lands hidden; a restore checks exactly the indices the tracker lists
+// (per the post-quantum plan: slip count, not a gap limit). Indices are
+// reserved and persisted BEFORE the deposit broadcasts; watched (added to the
+// possibly-funded set) only once a slip is actually redeemed.
+// ----------------------------------------------------------------------------
+/** Reserve n slip-exit homes (persisted BEFORE return). null until the seed card is proven. */
+export async function kvReserveSlipExits(n: number, network: string): Promise<{ keys: KvLaneKey[] } | null> {
+  const R = await _roots();
+  if (!R || !R.seed || !Number.isInteger(n) || n < 1) return null;
+  const i0 = await _int(K_SEXIT, 0);
+  await SecureStore.setItemAsync(K_SEXIT, String(i0 + n));
+  const keys: KvLaneKey[] = [];
+  for (let i = 0; i < n; i++) keys.push(deriveLaneKey(R.seed, 'sexit', i0 + i, network, 2));
+  return { keys };
+}
+
+/** The x-only key a slip-exit index pays. null until the seed is active (restored phones: scan the seed card first). */
+export async function kvSlipExitXonly(index: number, network: string): Promise<string | null> {
+  const R = await _roots();
+  if (!R || !R.seed || !Number.isInteger(index) || index < 0) return null;
+  return deriveLaneKey(R.seed, 'sexit', index, network, 2).xonlyPubkeyHex;
+}
+
+/** A slip was redeemed: watch its exit home (joins balance, history and wallet spends). */
+export async function kvMarkSlipExitFunded(index: number): Promise<void> {
+  if (!Number.isInteger(index) || index < 0) return;
+  const set = await _getSet();
+  if (!set.some((e) => e.l === 'sexit' && e.i === index)) { set.push({ l: 'sexit', i: index, t: Date.now(), f: 1, g: 2 }); await _putSet(set); }
+  const cur = await _int(K_SEXIT, 0);
+  if (index + 1 > cur) await SecureStore.setItemAsync(K_SEXIT, String(index + 1)); // restore path: counter follows the tracker
 }

@@ -214,6 +214,24 @@ try {
   ok('import rescan found the seed coins', ((await HL.kvLaneExtraSompi('mainnet'))) >= 700000000n);
 } finally { (globalThis as any).fetch = realFetch; }
 
+console.log('9. KVSQ3 sexit lane - reserve, watch, restore');
+// (seed from section 8 is active again after the import test)
+ok('sexit reserve needs the seed', (await (async () => { await SS.deleteItemAsync('kv_lane_seed_ok'); const r = await HL.kvReserveSlipExits(2, 'mainnet'); await SS.setItemAsync('kv_lane_seed_ok', '1'); return r; })()) === null);
+await SS.setItemAsync('kv_sexit_counter', '0');
+const sx = await HL.kvReserveSlipExits(3, 'mainnet');
+ok('reserves 3 sexit homes, counter persisted BEFORE return', !!sx && sx.keys.length === 3 && (await SS.getItemAsync('kv_sexit_counter')) === '3');
+ok('sexit keys: gen 2, own lane, distinct, hidden addresses', sx.keys.every((k: any, i: number) => k.gen === 2 && k.lane === 'sexit' && k.index === i && k.address.startsWith('kaspa:p')) && new Set(sx.keys.map((k: any) => k.privateKeyHex)).size === 3);
+const seedNow = await SS.getItemAsync('kv_lane_seed');
+ok('sexit lane is domain-separated from home/recv', sx.keys[0].privateKeyHex !== HL.deriveLaneKey(seedNow, 'home', 0, 'mainnet', 2).privateKeyHex && sx.keys[0].privateKeyHex !== HL.deriveLaneKey(seedNow, 'recv', 0, 'mainnet', 2).privateKeyHex);
+ok('exit key resolves by index', (await HL.kvSlipExitXonly(1, 'mainnet')) === sx.keys[1].xonlyPubkeyHex);
+await HL.kvMarkSlipExitFunded(1);
+const laneS = await HL.kvWalletFor(idAddr, idPriv, 'mainnet');
+ok('redeemed slip home joins wallet spends', !!laneS && laneS.addrSet.has(sx.keys[1].address));
+ok('…and history', (await HL.kvWalletHistoryAddrs('mainnet')).includes(sx.keys[1].address));
+ok('unredeemed homes stay unwatched (no wasted reads)', !laneS.addrSet.has(sx.keys[2].address));
+await HL.kvMarkSlipExitFunded(9);
+ok('restore-path mark pushes the counter past the tracker index', parseInt(await SS.getItemAsync('kv_sexit_counter'), 10) === 10);
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exit(1);
 })();

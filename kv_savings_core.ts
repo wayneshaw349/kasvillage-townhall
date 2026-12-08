@@ -37,9 +37,10 @@ const SIG_SCRIPT_LEN = 66;                // push(65) + 64-byte schnorr sig + si
 
 export interface SqCoin { txId: string; index: number; amount: bigint; }
 export interface SqQr {
-  v: 1 | 2;                                // 1 = KVSQ1 (P2PK), 2 = KVSQ2 (hashed/P2SH)
+  v: 1 | 2 | 3;                            // 1 = KVSQ1 (P2PK), 2 = KVSQ2 (hashed/P2SH), 3 = KVSQ3 (exit pays a hidden seed home)
   net: SqNet; coinXonly: string; coinTxId: string; coinIndex: number;
   coinSompi: bigint; outSompi: bigint; hotXonly: string; sig: string;
+  homeIdx?: number;                        // KVSQ3: which seed 'sexit' index the exit pays (hotXonly holds that key's x-only)
 }
 
 const isHex = (s: string, n: number) => typeof s === 'string' && s.length === n && /^[0-9a-f]+$/.test(s);
@@ -319,33 +320,71 @@ export function sqSignAllV2(p: { privHex: string; net: SqNet; funded: SqCoin[]; 
   return { splitTx: s.tx, splitTxId: s.txId, qrs, exits, coinPrivs, coinXonlys, coinAddrs };
 }
 
+/** KVSQ3: like V2, but each slip's pre-signed exit pays the HASHED address of its own
+ *  seed-derived 'sexit' home key (passed in - this module stays pure). Redeemed money never
+ *  touches the exposed identity address, and the QR carries its home index so a restore
+ *  knows exactly which addresses to check. */
+export function sqSignAllV3(p: { privHex: string; net: SqNet; funded: SqCoin[]; n: number; dests: { xonly: string; idx: number }[] }):
+  { error: string } | { splitTx: any; splitTxId: string; qrs: string[]; exits: { txId: string; outSompi: bigint; coin: SqCoin }[]; coinPrivs: string[]; coinXonlys: string[]; coinAddrs: string[] } {
+  if (!Array.isArray(p.dests) || p.dests.length !== p.n) return { error: 'Exit homes do not match the slip count.' };
+  for (const d of p.dests) if (!isHex(d.xonly, 64) || !Number.isInteger(d.idx) || d.idx < 0) return { error: 'Bad exit home.' };
+  const plan = sqPlan2(p.funded, p.n);
+  if (plan.error || !plan.coinValues) return { error: plan.error || 'Plan failed' };
+  const coinPrivs: string[] = [], coinXonlys: string[] = [], coinAddrs: string[] = [];
+  for (let i = 0; i < plan.coinValues.length; i++) {
+    const b = (secp256k1 as any).utils.randomPrivateKey() as Uint8Array;
+    const hx = bytesToHex(b); b.fill(0);
+    coinPrivs.push(hx);
+    coinXonlys.push(bytesToHex(secp256k1.getPublicKey(hexToBytes(hx), true).slice(1)));
+    coinAddrs.push(sqP2shAddress(coinXonlys[i], p.net));
+  }
+  const s = signP2shTx(p.privHex, p.funded, plan.coinValues.map((v, i) => ({ amount: v, scriptHex: sqP2shScript(coinXonlys[i]) })));
+  const coins: SqCoin[] = plan.coinValues.map((v, i) => ({ txId: s.txId, index: i, amount: v }));
+  const qrs: string[] = []; const exits: { txId: string; outSompi: bigint; coin: SqCoin }[] = [];
+  for (let i = 0; i < coins.length; i++) {
+    const c = coins[i];
+    const fee = sqExitFee2(c.amount);
+    const out = c.amount - fee;
+    if (out < SQ_MIN_COIN / 2n) return { error: 'Coin too small after fee.' };
+    const e = signP2shTx(coinPrivs[i], [c], [{ amount: out, scriptHex: sqP2shScript(p.dests[i].xonly) }]);
+    qrs.push(['KVSQ3', p.net, coinXonlys[i], c.txId, String(c.index), c.amount.toString(), out.toString(), p.dests[i].xonly, String(p.dests[i].idx), e.sigs[0]].join('|'));
+    exits.push({ txId: e.txId, outSompi: out, coin: c });
+  }
+  return { splitTx: s.tx, splitTxId: s.txId, qrs, exits, coinPrivs, coinXonlys, coinAddrs };
+}
+
 /** Parse + verify a Savings QR's signature (no network). */
 export function sqParse(raw: string): { error: string } | { qr: SqQr; tx: any; txId: string } {
   const parts = String(raw || '').trim().split('|');
-  if (parts.length !== 9 || (parts[0] !== SQ_PREFIX && parts[0] !== SQ_PREFIX2)) return { error: 'Not a KasVillage Savings QR.' };
-  const v: 1 | 2 = parts[0] === SQ_PREFIX2 ? 2 : 1;
-  const [, net, coinXonly, coinTxId, idxS, coinS, outS, hotXonly, sig] = parts;
+  // KVSQ3 ('KVSQ3|...|homeIdx|sig', 10 fields): the exit pays the HASHED address of a seed-derived
+  // 'sexit' home key - redeemed money lands hidden, never on the exposed identity address.
+  const v: 1 | 2 | 3 = parts[0] === 'KVSQ3' ? 3 : parts[0] === SQ_PREFIX2 ? 2 : 1;
+  if (v === 3 ? parts.length !== 10 : (parts.length !== 9 || (parts[0] !== SQ_PREFIX && parts[0] !== SQ_PREFIX2))) return { error: 'Not a KasVillage Savings QR.' };
+  const [, net, coinXonly, coinTxId, idxS, coinS, outS, hotXonly] = parts;
+  const sig = parts[v === 3 ? 9 : 8];
+  const homeIdxS = v === 3 ? parts[8] : '';
   if (!['mainnet', 'testnet-10', 'testnet-11'].includes(net)) return { error: 'Unknown network in QR.' };
   if (!isHex(coinXonly, 64) || !isHex(coinTxId, 64) || !isHex(hotXonly, 64) || !isHex(sig, 128)) return { error: 'Damaged QR (bad field).' };
-  if (!/^\d{1,4}$/.test(idxS) || !/^\d{1,19}$/.test(coinS) || !/^\d{1,19}$/.test(outS)) return { error: 'Damaged QR (bad number).' };
+  if (!/^\d{1,4}$/.test(idxS) || !/^\d{1,19}$/.test(coinS) || !/^\d{1,19}$/.test(outS) || (v === 3 && !/^\d{1,6}$/.test(homeIdxS))) return { error: 'Damaged QR (bad number).' };
   const coinSompi = BigInt(coinS), outSompi = BigInt(outS), coinIndex = Number(idxS);
   if (outSompi <= 0n || outSompi >= coinSompi) return { error: 'Damaged QR (amounts).' };
-  // v1 coins sit at the key itself; v2 coins sit at the HASH of the hidden script
-  const coinScript = v === 2 ? sqP2shScript(coinXonly) : p2pk(coinXonly);
+  // v1 coins sit at the key itself; v2/v3 coins sit at the HASH of the hidden script
+  const coinScript = v >= 2 ? sqP2shScript(coinXonly) : p2pk(coinXonly);
   const ins = [{ txId: hexToBytes(coinTxId), index: coinIndex, sequence: 0n, sigOpCount: 1, scriptVersion: 0, scriptPubKey: hexToBytes(coinScript), value: coinSompi }];
-  const outs = [{ value: outSompi, scriptVersion: 0, script: hexToBytes(p2pk(hotXonly)) }];
+  const destScript = v === 3 ? sqP2shScript(hotXonly) : p2pk(hotXonly); // v3: pays the hidden home, not the exposed key
+  const outs = [{ value: outSompi, scriptVersion: 0, script: hexToBytes(destScript) }];
   const h = computeSighash(0, ins, outs, 0, hexToBytes(SUBNET), 0n, 0n, true, new Uint8Array(0));
   let ok = false; try { ok = schnorr.verify(hexToBytes(sig), h, hexToBytes(coinXonly)); } catch { ok = false; }
   if (!ok) return { error: 'This QR\'s signature does not check out - it may be damaged or not genuine.' };
-  const sigScript = v === 2 ? '41' + sig + '01' + '22' + sqRedeem(coinXonly) : '41' + sig + '01';
+  const sigScript = v >= 2 ? '41' + sig + '01' + '22' + sqRedeem(coinXonly) : '41' + sig + '01';
   const tx = {
     version: 0,
     inputs: [{ previousOutpoint: { transactionId: coinTxId, index: coinIndex }, signatureScript: sigScript, sequence: '0', sigOpCount: 1 }],
-    outputs: [{ amount: outSompi.toString(), scriptPublicKey: { version: 0, scriptPublicKey: p2pk(hotXonly) } }],
+    outputs: [{ amount: outSompi.toString(), scriptPublicKey: { version: 0, scriptPublicKey: destScript } }],
     lockTime: '0', subnetworkId: SUBNET, gas: '0', payload: '',
   };
-  const txId = computeTxId({ version: 0, inputs: [{ prevTxId: coinTxId, prevIndex: coinIndex, sequence: 0n }], outputs: [{ amount: outSompi, scriptVersion: 0, scriptHex: p2pk(hotXonly) }], lockTime: 0n, subnetworkId: SUBNET, gas: 0n, payloadHex: '' });
-  return { qr: { v, net: net as SqNet, coinXonly, coinTxId, coinIndex, coinSompi, outSompi, hotXonly, sig }, tx, txId };
+  const txId = computeTxId({ version: 0, inputs: [{ prevTxId: coinTxId, prevIndex: coinIndex, sequence: 0n }], outputs: [{ amount: outSompi, scriptVersion: 0, scriptHex: destScript }], lockTime: 0n, subnetworkId: SUBNET, gas: 0n, payloadHex: '' });
+  return { qr: { v, net: net as SqNet, coinXonly, coinTxId, coinIndex, coinSompi, outSompi, hotXonly, sig, ...(v === 3 ? { homeIdx: Number(homeIdxS) } : {}) }, tx, txId };
 }
 
 /** Sweep everything at the throwaway address back to the hot wallet (used to cancel before the key is forgotten). */
