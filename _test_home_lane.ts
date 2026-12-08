@@ -143,6 +143,23 @@ try {
   ok('someone else\'s address never pulls in this phone\'s lanes', w2.mine.size === 1);
 } finally { (globalThis as any).fetch = realFetch; }
 
+console.log('7. AUDIT 2026-12-07 - no burned indices');
+await SS.setItemAsync('kv_home_counter', '5');
+const pk1 = await HL.kvPeekChange('mainnet'); const pk2 = await HL.kvPeekChange('mainnet');
+ok('peek does not consume (cancelled previews leave no gap)', pk1.index === 5 && pk2.index === 5 && (await SS.getItemAsync('kv_home_counter')) === '5');
+await HL.kvCommitChange(5);
+ok('commit consumes exactly that index', (await SS.getItemAsync('kv_home_counter')) === '6');
+await HL.kvCommitChange(2);
+ok('commit never moves the counter backwards', (await SS.getItemAsync('kv_home_counter')) === '6');
+ok('recovery scan gap widened to 20', HL.KV_SCAN_GAP === 20);
+await SS.setItemAsync('kv_recv_counter', '3');
+const r3 = HL.deriveLaneKey(idPriv, 'recv', 3, 'mainnet').address;
+(globalThis as any).fetch = async (url: string) => ({ ok: true, json: async () => ({ total: /transactions-count/.test(String(url)) ? 0 : 0 }) });
+ok('Fresh on an UNUSED address keeps it (no burned index)', (await HL.kvRecvAddress('mainnet', true)) === r3 && (await SS.getItemAsync('kv_recv_counter')) === '3');
+(globalThis as any).fetch = async () => ({ ok: true, json: async () => ({ total: 2 }) });
+ok('Fresh on a USED address rotates', (await HL.kvRecvAddress('mainnet', true)) === HL.deriveLaneKey(idPriv, 'recv', 4, 'mainnet').address);
+(globalThis as any).fetch = realFetch;
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exit(1);
 })();

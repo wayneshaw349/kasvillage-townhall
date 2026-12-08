@@ -478,6 +478,31 @@ async function _kvLanded(network: string, txid: string): Promise<boolean> {
   return false;
 }
 
+// AUDIT 2026-12-07: everything the hot wallet holds right now (public + hidden), net of coins
+// already spent this session and including chained (not yet indexed) outputs. null = a read
+// failed (caller keeps its own, smaller figure - the safe direction for a reserve check).
+async function _kvWholeWalletSompi(network: KaspaNetwork, senderAddress: string, lane: any): Promise<bigint | null> {
+  try {
+    const addrs = [senderAddress, ...lane.laneKeys.map((k: any) => k.address)];
+    const seen = new Set<string>();
+    let sum = 0n;
+    for (const a of addrs) {
+      const r = await fetch(`${API_BASES[network]}/addresses/${a}/utxos`);
+      if (!r.ok) return null;
+      const list: any[] = await r.json();
+      for (const u of list) {
+        const k = (u.outpoint?.transactionId || '') + ':' + (u.outpoint?.index ?? 0);
+        seen.add(k);
+        if (_spentOutpoints.has(k)) continue;
+        sum += BigInt(u.utxoEntry?.amount || '0');
+      }
+    }
+    const mine = new Set(addrs);
+    for (const [k, c] of _pendingChange) if (mine.has(c.address) && !seen.has(k) && !_spentOutpoints.has(k)) sum += BigInt(c.amount);
+    return sum;
+  } catch { return null; }
+}
+
 // KV_PUBLIC_PROOF: make sure the public identity address can fund `amount` (+1 KAS fee/payload
 // buffer) on its own; if not, move the gap (+ the working float) from hidden lane coins.
 async function _kvRefillIdentity(params: any): Promise<{ ok: boolean; error?: string; moved?: bigint } | null> {
@@ -649,11 +674,12 @@ export async function sendKaspaViaRest(params: {
     if (_lane) for (const lk of _lane.laneKeys) _spkKey.set(lk.spkHex, { priv: hexToBytes(lk.privateKeyHex), redeem: hexToBytes('20' + lk.xonlyPubkeyHex + 'ac') });
     let recipientScript = recipientAddress === senderAddress ? senderScript : addressToScript(recipientAddress);
     let _selfHome: any = null;
+    let _laneCommitIdx: number | null = null; // AUDIT 2026-12-07: home index consumed only after confirm
     if (_toSelf && _lane && !params._laneRefill) {
       // KV_HOME_LANE: a self-send is consolidation - land it behind a fresh hash.
       // (Send your whole balance to yourself = everything hides in one tx.)
-      try { _selfHome = await require('./kv_home_lane').kvReserveChange(network); } catch {}
-      if (_selfHome) { recipientScript = hexToBytes(_selfHome.spkHex); console.log('[REST-TX] self-send hides at fresh home #' + _selfHome.index, _selfHome.address.slice(0, 24)); }
+      try { _selfHome = await require('./kv_home_lane').kvPeekChange(network); } catch {} // committed after the user confirms
+      if (_selfHome) { _laneCommitIdx = _selfHome.index; recipientScript = hexToBytes(_selfHome.spkHex); console.log('[REST-TX] self-send hides at fresh home #' + _selfHome.index, _selfHome.address.slice(0, 24)); }
     }
 
     // Signature script length: 1(push) + 64(sig) + 1(hashtype) = 66; +1+34 redeem reveal when hashed
@@ -759,6 +785,9 @@ export async function sendKaspaViaRest(params: {
       if (floor > 0n) {
         let walletTotal = 0n;
         for (const u of utxos) walletTotal += BigInt(u.utxoEntry?.amount || (u as any).amount || '0');
+        // AUDIT 2026-12-07: collateral + IOU reserve value across the WHOLE wallet. Public-proof
+        // txs (and refills) gather only one side, so measure everything the wallet holds.
+        if (_lane && (_pub || params._laneRefill)) { const _w = await _kvWholeWalletSompi(network, senderAddress, _lane); if (_w !== null) walletTotal = _w; }
         const after = (recipientAddress === senderAddress) ? walletTotal - fee : walletTotal - sendAmount - fee; // self-send only costs the fee
         if (after < floor) {
           return { success: false, error: `Would spend reserved value: ${Number(floor) / 1e8} KAS locked (collateral + IOU), wallet would drop to ${Number(after) / 1e8} KAS. Settle or reduce the amount.` };
@@ -780,8 +809,8 @@ export async function sendKaspaViaRest(params: {
       if (_selfHome) { _chgScript = hexToBytes(_selfHome.spkHex); _chgAddr = _selfHome.address; }
       else if (_lane && change > require('./kv_home_lane').KV_FLOAT_SOMPI) {
         try {
-          const _ck = await require('./kv_home_lane').kvReserveChange(network); // persisted BEFORE broadcast
-          if (_ck) { _chgScript = hexToBytes(_ck.spkHex); _chgAddr = _ck.address; console.log('[REST-TX] change -> fresh hashed home #' + _ck.index, _ck.address.slice(0, 24)); }
+          const _ck = await require('./kv_home_lane').kvPeekChange(network); // committed after confirm, BEFORE broadcast
+          if (_ck) { _chgScript = hexToBytes(_ck.spkHex); _chgAddr = _ck.address; _laneCommitIdx = _ck.index; console.log('[REST-TX] change -> fresh hashed home #' + _ck.index, _ck.address.slice(0, 24)); }
         } catch (e) { console.warn('[REST-TX] change stays at identity (reserve failed):', e); }
       }
       outputsData.push({ value: change, scriptVersion: 0, script: _chgScript });
@@ -792,6 +821,7 @@ export async function sendKaspaViaRest(params: {
     // [KV_TX_SIM] simulate before signing (opt-in user-facing sends only)
     if (params.preview) {
       let _wt = 0n; for (const u of utxos) _wt += BigInt(u.utxoEntry?.amount || (u as any).amount || '0');
+      if (_lane && _pub) { try { const _w = await _kvWholeWalletSompi(network, senderAddress, _lane); if (_w !== null) _wt = _w; } catch {} } // AUDIT 2026-12-07: whole wallet, not just the public side
       // KV_HOME_LANE: tell the simulation what the hybrid wallet is really doing
       let _selfOwned = recipientAddress === senderAddress;
       if (!_selfOwned && _lane) { try { _selfOwned = _lane.addrSet.has(recipientAddress) || await require('./kv_home_lane').kvIsMyWalletAddr(recipientAddress); } catch {} }
@@ -799,6 +829,12 @@ export async function sendKaspaViaRest(params: {
       const _ok = await require('./tx_preview').confirmSimulatedTx({ requester: String(params.preview), from: senderAddress, to: recipientAddress, amountSompi: sendAmount, changeSompi: (change > 0n && _finalPlan.keepChange) ? change : 0n, feeSompi: fee, walletSompi: _wt, payloadHex: payload || '', inputs: selectedUtxos.length, prepareOnly: !!params.prepareOnly,
         selfOwned: _selfOwned, hiddenInputs: _hiddenIn, changeHidden: _chgAddr !== senderAddress, refilledSompi: _refilled });
       if (!_ok) return { success: false, error: 'Cancelled after simulation - nothing was sent' };
+    }
+    // AUDIT 2026-12-07: the user confirmed (or no preview) - consume the hidden home index now,
+    // BEFORE broadcast, so a crash after broadcast can never lose track of the change address.
+    if (_laneCommitIdx !== null) {
+      try { await require('./kv_home_lane').kvCommitChange(_laneCommitIdx); }
+      catch (e) { return { success: false, error: 'Could not record the hidden change address - nothing was sent. Try again.' }; }
     }
 
     // 5. Sign inputs

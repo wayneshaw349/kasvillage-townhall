@@ -63,22 +63,48 @@ export async function kvRecvAddress(network: string, advance: boolean = false): 
   const id = await _identity();
   if (!id) return null;
   let i = await _int(K_RECV, 0);
-  if (advance) { i += 1; await SecureStore.setItemAsync(K_RECV, String(i)); }
+  if (advance) {
+    // AUDIT 2026-12-07: only move past an address that has actually been used. Tapping "Fresh"
+    // on an unused address used to burn indices - 8+ taps opened a gap the restore scan
+    // could skip, hiding later payments after a reinstall. An unused address IS fresh.
+    let used = true;
+    try {
+      const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
+      const a = deriveLaneKey(id.privHex, 'recv', i, network).address;
+      const r = await fetch(base + '/addresses/' + encodeURIComponent(a) + '/transactions-count');
+      if (r.ok) { const j: any = await r.json(); used = Number(j && j.total) > 0; }
+    } catch {}
+    if (used) { i += 1; await SecureStore.setItemAsync(K_RECV, String(i)); }
+  }
   const set = await _getSet();
   if (!set.some((e) => e.l === 'recv' && e.i === i)) { set.push({ l: 'recv', i, t: Date.now() }); await _putSet(set); }
   return deriveLaneKey(id.privHex, 'recv', i, network).address;
 }
 
-/** Reserve the next home (change) index — persisted BEFORE the caller broadcasts. */
-export async function kvReserveChange(network: string): Promise<KvLaneKey | null> {
+/**
+ * AUDIT 2026-12-07: the next home (change) key WITHOUT consuming it. The sender peeks while
+ * building, shows the simulation, and commits only once the user confirms - a cancelled
+ * preview no longer burns an index (8+ cancels used to open a gap the restore scan skipped).
+ */
+export async function kvPeekChange(network: string): Promise<KvLaneKey | null> {
   const id = await _identity();
   if (!id) return null;
-  const i = await _int(K_HOME, 0);
-  await SecureStore.setItemAsync(K_HOME, String(i + 1));
+  return deriveLaneKey(id.privHex, 'home', await _int(K_HOME, 0), network);
+}
+
+/** Consume home index `index` (persist BEFORE broadcast). Never moves the counter backwards. */
+export async function kvCommitChange(index: number): Promise<void> {
+  const cur = await _int(K_HOME, 0);
+  if (index + 1 > cur) await SecureStore.setItemAsync(K_HOME, String(index + 1));
   const set = await _getSet();
-  set.push({ l: 'home', i, t: Date.now() });
-  await _putSet(set);
-  return deriveLaneKey(id.privHex, 'home', i, network);
+  if (!set.some((e) => e.l === 'home' && e.i === index)) { set.push({ l: 'home', i: index, t: Date.now() }); await _putSet(set); }
+}
+
+/** Reserve the next home (change) index immediately (peek + commit). */
+export async function kvReserveChange(network: string): Promise<KvLaneKey | null> {
+  const k = await kvPeekChange(network);
+  if (k) await kvCommitChange(k.index);
+  return k;
 }
 
 /**
@@ -101,7 +127,7 @@ export async function kvWalletFor(senderAddress: string, privateKeyHex: string, 
     if (kaspaAddressFromXOnly(hexToBytes(id.xonly), hrp) !== senderAddress) return null;
   } catch { return null; }
   // restored wallet with no lane state yet? quick rescan so its lane coins are seen
-  try { if ((await SecureStore.getItemAsync(K_HOME)) === null && (await SecureStore.getItemAsync(K_SET)) === null) await kvHomeRescan(network, 12); } catch {}
+  try { if ((await SecureStore.getItemAsync(K_HOME)) === null && (await SecureStore.getItemAsync(K_SET)) === null) await kvHomeRescan(network, 40); } catch {}
   const set = await _getSet();
   const recvI = await _int(K_RECV, 0);
   const idx = new Map<string, KvLaneKey>();
@@ -158,7 +184,8 @@ export async function kvLaneExtraSompi(network: string): Promise<bigint> {
  * pushes the counters past everything found. Failed reads stop the scan early
  * (never mark an unread index "unused" — balanceAtStrict lesson).
  */
-export async function kvHomeRescan(network: string, depth: number = 25): Promise<{ found: number } | null> {
+export const KV_SCAN_GAP = 20;
+export async function kvHomeRescan(network: string, depth: number = 60): Promise<{ found: number } | null> {
   const id = await _identity();
   if (!id) return null;
   const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
@@ -166,7 +193,7 @@ export async function kvHomeRescan(network: string, depth: number = 25): Promise
   let found = 0;
   for (const lane of ['home', 'recv'] as KvLane[]) {
     let gap = 0;
-    for (let i = 0; i < depth && gap < 8; i++) {
+    for (let i = 0; i < depth && gap < KV_SCAN_GAP; i++) { // AUDIT 2026-12-07: gap 8 -> 20
       const a = deriveLaneKey(id.privHex, lane, i, network).address;
       let bal = -1n;
       for (let t = 0; t < 3 && bal < 0n; t++) {

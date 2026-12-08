@@ -102,7 +102,12 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
   // KV_HOME_LANE: rotate to a brand-new hashed receive address
   const handleFreshAddress = async () => {
     if (!address) return;
-    try { setHashedAddr(await require('./kv_home_lane').kvRecvAddress(address.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet', true)); } catch {}
+    try {
+      const nx = await require('./kv_home_lane').kvRecvAddress(address.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet', true);
+      // AUDIT 2026-12-07: an address that was never used is already fresh - it stays
+      if (nx && nx === hashedAddr) require('react-native').Alert.alert('Already fresh', 'This address has never been used, so it is still fresh. A new one appears once it receives a payment.');
+      setHashedAddr(nx);
+    } catch {}
   };
 
   const handleCopy = async () => {
