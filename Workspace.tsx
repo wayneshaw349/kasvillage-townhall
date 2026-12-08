@@ -2878,6 +2878,7 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
           const f = _skf(_priv, n, require('./kv_net').KV_NET);
           let _hit = mine.has(f.classic.address) || mine.has(f.hashed.address);
           for (let g = 1; g <= 4 && !_hit; g++) _hit = mine.has(require('./payload_publish').deriveStoreKeys(_priv, n, require('./kv_net').KV_NET, true, g).address); // KV_SLOT_GEN: republished pledges move to later keys
+          if (!_hit) { try { const _sd = await require('./kv_home_lane').kvSeedHexIfActive(); if (_sd) for (let g = 0; g <= 4 && !_hit; g++) _hit = mine.has(require('./payload_publish').deriveStoreKeysSeed(_sd, n, require('./kv_net').KV_NET, g).address); } catch {} } // KV_SLOT_SEED: pledges made after the seed went active live at seed-rooted keys
           if (_hit) found = n;
         }
         for (let d = 0; d <= 20 && found < 0; d++) {

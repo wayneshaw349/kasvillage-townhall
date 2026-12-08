@@ -432,6 +432,8 @@ export function kvAddressValid(address: string): boolean { // KV_ADDR_CHECKSUM: 
     if (c0 & 1n) c ^= 0x98f2bc8e61n; if (c0 & 2n) c ^= 0x79b76d99e2n; if (c0 & 4n) c ^= 0xf33e5fb3c4n; if (c0 & 8n) c ^= 0xae2eabe2a8n; if (c0 & 16n) c ^= 0x1e4f43e470n; }
   return (c ^ 1n) === 0n;
 }
+/** KV_PAYOUT_HOME: the output script an address pays to, as hex (P2PK or P2SH). */
+export function kvAddressScriptHex(address: string): string { return bytesToHex(addressToScript(address)); }
 function addressToScript(address: string): Uint8Array {
   if (!kvAddressValid(address)) throw new Error('Invalid Kaspa address (checksum failed) - check every character'); // KV_ADDR_CHECKSUM
   const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';

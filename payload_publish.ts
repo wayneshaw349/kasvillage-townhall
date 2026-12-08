@@ -63,6 +63,24 @@ export function storeKeyForms(ownerPrivHex: string, nonce: number, network: stri
 }
 
 // ---------------------------------------------------------------------------
+// KV_SLOT_SEED - once the money seed's card is verified, every NEW slot
+// generation derives from the SEED, not the identity key. Why: identity-rooted
+// slot keys (gen formula above) all fall together to one slow quantum crack of
+// the public identity key; the seed is 32 random bytes that never touch the
+// chain, so seed-rooted pledges are front-run-only - same tier as the lanes.
+// The identity key still SIGNS the listing records (that is the public proof);
+// it just no longer holds the pledge money. Restore = scan the seed card.
+// ---------------------------------------------------------------------------
+export function deriveStoreKeysSeed(seedHex: string, nonce: number, network: string, gen: number) {
+  const priv = sha256(utf8ToBytes(seedHex.toLowerCase() + 'KV-SLOT-V2' + String(nonce) + '#' + String(gen)));
+  const privHex = bytesToHex(priv);
+  const xonly = bytesToHex(schnorr.getPublicKey(priv));
+  // seed-rooted keys only ever exist hashed - there is no classic form to leak
+  const address = require('./kv_savings_core').sqP2shAddress(xonly, network);
+  return { privateKeyHex: privHex, xonlyPubkeyHex: xonly, address, p2sh: true, gen, seedRooted: true };
+}
+
+// ---------------------------------------------------------------------------
 // KV_SLOT_GEN - one key per pledge life. A slot's hashed generations are walked in order:
 //   transactions-count 0          -> FRESH (key never seen on chain)       -> new money goes here
 //   history + balance > 0         -> LIVE  (listing standing)              -> updates/delists here
@@ -70,7 +88,7 @@ export function storeKeyForms(ownerPrivHex: string, nonce: number, network: stri
 // The classic gen-0 address (pre-hash listings) is checked first and kept while it holds coins.
 // Every read is strict: a failed lookup throws, never guesses (balanceAtStrict lesson).
 // ---------------------------------------------------------------------------
-export type SlotProbe = { bal: (address: string) => Promise<bigint>; txc: (address: string) => Promise<number> };
+export type SlotProbe = { bal: (address: string) => Promise<bigint>; txc: (address: string) => Promise<number>; seedHex?: string | null };
 const SLOT_GEN_MAX = 32;
 
 async function _strict<T>(what: string, fn: () => Promise<T>): Promise<T> {
@@ -107,10 +125,18 @@ function _defaultProbe(network: string): SlotProbe {
   };
 }
 
-type SlotKeys = ReturnType<typeof deriveStoreKeys>;
-/** Walk a slot: classic gen 0, then hashed gens until the first fresh one. */
+type SlotKeys = ReturnType<typeof deriveStoreKeys> & { seedRooted?: boolean };
+/** KV_SLOT_SEED: the active money seed, if any. Tests may inject via probe.seedHex. */
+async function _slotSeed(probe?: SlotProbe): Promise<string | null> {
+  if (probe && (probe as any).seedHex !== undefined) return (probe as any).seedHex;
+  try { return await require('./kv_home_lane').kvSeedHexIfActive(); } catch { return null; }
+}
+/** Walk a slot: classic gen 0, then per generation the identity-rooted hashed key AND
+ *  (KV_SLOT_SEED) the seed-rooted key, until the first generation neither root has touched.
+ *  Fresh = the seed-rooted key of that generation when the seed is active, else identity-rooted. */
 async function _scanSlot(ownerPrivHex: string, nonce: number, network: string, probe?: SlotProbe, stopAtLive = false, needFresh = true) {
   const P = probe || _defaultProbe(network);
+  const seedHex = await _slotSeed(probe);
   const classic = deriveStoreKeys(ownerPrivHex, nonce, network);
   const classicBal = await _strict('this slot', () => P.bal(classic.address));
   const used: Array<{ k: SlotKeys; bal: bigint }> = [];
@@ -120,15 +146,37 @@ async function _scanSlot(ownerPrivHex: string, nonce: number, network: string, p
   const classicUsed = classicBal > 0n || (needFresh ? (await _strict('this slot', () => P.txc(classic.address))) > 0 : false);
   let live: SlotKeys | null = classicBal > 0n ? classic : null;
   for (let g = 0; g < SLOT_GEN_MAX; g++) {
+    let anyUsed = false;
+    // identity-rooted candidate (every pledge before the seed existed lives here)
     const k = deriveStoreKeys(ownerPrivHex, nonce, network, true, g);
     const c = await _strict('this slot', () => P.txc(k.address));
-    if (c === 0) {
-      if (g === 0 && classicUsed) continue; // revealed via classic - skip to gen 1
-      return { classic, classicBal, classicUsed, used, live, fresh: k };
+    if (c > 0) {
+      anyUsed = true;
+      const b = await _strict('this slot', () => P.bal(k.address));
+      used.push({ k, bal: b });
+      if (b > 0n && !live) { live = k; if (stopAtLive) return { classic, classicBal, classicUsed, used, live, fresh: null }; }
     }
-    const b = await _strict('this slot', () => P.bal(k.address));
-    used.push({ k, bal: b });
-    if (b > 0n && !live) { live = k; if (stopAtLive) return { classic, classicBal, classicUsed, used, live, fresh: null }; }
+    // seed-rooted candidate of the SAME generation (pledges made after the seed went active)
+    if (seedHex) {
+      const sk = deriveStoreKeysSeed(seedHex, nonce, network, g) as SlotKeys;
+      const sc = await _strict('this slot', () => P.txc(sk.address));
+      if (sc > 0) {
+        anyUsed = true;
+        const sb = await _strict('this slot', () => P.bal(sk.address));
+        used.push({ k: sk, bal: sb });
+        if (sb > 0n && !live) { live = sk; if (stopAtLive) return { classic, classicBal, classicUsed, used, live, fresh: null }; }
+      }
+    }
+    if (!anyUsed) {
+      // KV_SLOT_SEED: new money goes to the seed root whenever the seed is active -
+      // the seed candidate is independent of the classic key, so the gen-0 skip only
+      // applies to the identity root.
+      const fresh: SlotKeys | null = seedHex
+        ? (deriveStoreKeysSeed(seedHex, nonce, network, g) as SlotKeys)
+        : (g === 0 && classicUsed ? null : k);
+      if (fresh) return { classic, classicBal, classicUsed, used, live, fresh };
+      // gen-0 identity key already revealed via the classic address and no seed yet -> gen 1
+    }
   }
   throw new Error('this slot has used ' + SLOT_GEN_MAX + ' keys - pick a new listing slot');
 }

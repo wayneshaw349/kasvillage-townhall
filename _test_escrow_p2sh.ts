@@ -97,5 +97,60 @@ console.log('5. kill template returns to the hashed escrow');
   ok('kill paying a wallet instead of escrow refused', C.verifyKillTemplate(evil, { predictedTxId: 'ef'.repeat(32), escrowScript: esc }).valid === false);
 }
 
+console.log('6. KV_PAYOUT_HOME - payouts land on declared hidden seed homes');
+{
+  const { schnorr } = require('@noble/curves/secp256k1');
+  const { sha256 } = require('@noble/hashes/sha256');
+  const KAS = 100_000_000n;
+  const counter = fd2.frostCounter;
+  const esc = sqP2shScript(aggX);
+  const utxos = [{ txId: '12'.repeat(32), index: 0, amount: (20n * KAS).toString(), scriptPubKey: esc }];
+  const mkDecl = (destXonly: string, idPriv: string, idXonly: string, net = 'mainnet') => {
+    const addr = sqP2shAddress(destXonly, net);
+    const sig = bytesToHex(schnorr.sign(sha256(new TextEncoder().encode('KVHA1|' + addr + '|' + idXonly)), hexToBytes(idPriv)));
+    return { addr, decl: 'KVHA1|' + addr + '|' + idXonly + '|' + sig };
+  };
+  const sHome = bytesToHex(schnorr.getPublicKey((secp256k1 as any).utils.randomPrivateKey())); // seller's hidden home key
+  const bHome = bytesToHex(schnorr.getPublicKey((secp256k1 as any).utils.randomPrivateKey()));
+  const sx = sPub.slice(2), bx = bPub.slice(2);
+  const sD = mkDecl(sHome, sPriv, sx);
+  const bD = mkDecl(bHome, bPriv, bx);
+  const okD = C.kvPayoutScript(sD.decl, sPub);
+  ok('declaration verifies -> declared P2SH script', !!okD && okD.scriptHex === sqP2shScript(sHome) && okD.address === sD.addr);
+  ok('wrong party key refused', C.kvPayoutScript(sD.decl, bPub) === null);
+  ok('tampered signature refused', C.kvPayoutScript(sD.decl.slice(0, -2) + '00', sPub) === null);
+  const classicDecl = 'KVHA1|' + C.deriveAddress(sx, 'mainnet') + '|' + sx + '|' + bytesToHex(schnorr.sign(sha256(new TextEncoder().encode('KVHA1|' + C.deriveAddress(sx, 'mainnet') + '|' + sx)), hexToBytes(sPriv)));
+  ok('classic (kaspa:q) declaration refused - hashed only', C.kvPayoutScript(classicDecl, sPub) === null);
+
+  // full release round: seller's whole payout lands at their hidden home
+  const b = C.buyerBuildTemplate({ privateKeyHex: bPriv, buyerPubkey: bPub, sellerPubkey: sPub, counter, utxos, buyerAmountSompi: 0n, releaseMode: 'release', agrId: AGR, payoutB: sD.decl });
+  ok('release template pays the declared hidden home + carries the proof', b.template.o.length === 1 && b.template.o[0].s === sqP2shScript(sHome) && b.template.pdb === sD.decl && b.template.pda === undefined);
+  const sr = C.sellerSignTemplate({ privateKeyHex: sPriv, sellerPubkey: sPub, buyerPubkey: bPub, counter, template: b.template });
+  ok('seller verifies + signs a hidden-home release', !('error' in sr) && sr.verification.valid === true && sr.verification.myPayoutAddress === sD.addr);
+  if (!('error' in sr)) {
+    const agg = C.buyerAggregate({ nonces: b.nonces, buyerPubkey: bPub, sellerPubkey: sPub, counter, template: b.template, sellerResponse: sr.response });
+    ok('aggregate still verifies (outputs are not in the key path)', !('error' in agg) && agg.signatures.length === 1);
+  }
+
+  // cancel: both sides hidden, amounts still checked
+  const c = C.buyerBuildTemplate({ privateKeyHex: bPriv, buyerPubkey: bPub, sellerPubkey: sPub, counter, utxos, buyerAmountSompi: 15n * KAS, sellerAmountSompi: 5n * KAS, releaseMode: 'cancel', agrId: AGR, payoutA: bD.decl, payoutB: sD.decl });
+  ok('cancel pays both hidden homes', c.template.o.length === 2 && c.template.o[0].s === sqP2shScript(bHome) && c.template.o[1].s === sqP2shScript(sHome));
+  ok('classify sees it as a cancel (declared scripts attributed)', C.classifyTemplateOutputs(c.template, sx, bx) === 'cancel');
+  const src = C.sellerSignTemplate({ privateKeyHex: sPriv, sellerPubkey: sPub, buyerPubkey: bPub, counter, template: c.template, expectedBuyerAmountSompi: 15n * KAS, expectedSellerAmountSompi: 5n * KAS });
+  ok('seller co-signs hidden-home cancel with amount checks', !('error' in src) && src.verification.valid === true);
+
+  // attacks
+  const evil1 = JSON.parse(JSON.stringify(b.template)); evil1.o[0].s = sqP2shScript(bHome); // swapped to an address the seller never declared
+  const r1 = C.sellerSignTemplate({ privateKeyHex: sPriv, sellerPubkey: sPub, buyerPubkey: bPub, counter, template: evil1 });
+  ok('output swapped to an undeclared hash -> refused', 'error' in r1);
+  const evil2 = JSON.parse(JSON.stringify(b.template)); evil2.pdb = bD.decl; // attacker swaps in a proof signed by the WRONG key
+  const r2 = C.sellerSignTemplate({ privateKeyHex: sPriv, sellerPubkey: sPub, buyerPubkey: bPub, counter, template: evil2 });
+  ok('declaration signed by the wrong identity -> refused', 'error' in r2);
+  const forged = C.buyerBuildTemplate({ privateKeyHex: bPriv, buyerPubkey: bPub, sellerPubkey: sPub, counter, utxos, buyerAmountSompi: 0n, releaseMode: 'release', agrId: AGR, payoutB: bD.decl }); // buyer "declares" for the seller with their own key
+  ok('builder ignores a declaration that fails the party check (falls back classic)', forged.template.o[0].s === C.p2pkScript(sx) && forged.template.pdb === undefined);
+  const refundT = C.buyerBuildTemplate({ privateKeyHex: sPriv, buyerPubkey: sPub, sellerPubkey: bPub, counter, utxos, buyerAmountSompi: 20n * KAS, releaseMode: 'refund', lockTime: 1000n, agrId: AGR, payoutA: mkDecl(sHome, sPriv, sx).decl });
+  ok('refund templates stay classic (built pre-fund)', refundT.template.o[0].s === C.p2pkScript(sx) && refundT.template.pda === undefined);
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

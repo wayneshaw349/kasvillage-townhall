@@ -1,6 +1,7 @@
 // KV_RECLAIM: list and reclaim the pledges YOU staked when publishing (stores, services, DApps,
-// academics, games). Every pledge address is derived from your own private key, so this can only
-// ever see and move your own coins - nobody else's listing can be touched.
+// academics, games). Every pledge address is derived from your own private key or (KV_SLOT_SEED)
+// your own money seed, so this can only ever see and move your own coins - nobody else's
+// listing can be touched. Seed-rooted pledges need the seed card scanned on a restored phone.
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { secp256k1 } from '@noble/curves/secp256k1';

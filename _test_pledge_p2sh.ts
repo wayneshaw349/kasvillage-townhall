@@ -110,7 +110,49 @@ for (let i = 0; i < 12; i++) {
 ok('pub.slice(2) === schnorr x-only for every key (odd-Y included: ' + oddSeen + ')', allMatch);
 ok('signatures verify against pub.slice(2) for every key', allVerify);
 
-console.log('5. cards vault formula');
+console.log('5. KV_SLOT_SEED - new slot generations re-root on the money seed');
+{
+  const seed = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
+  const sg = (n: number) => P.deriveStoreKeysSeed(seed, 7, 'mainnet', n);
+  ok('seed keys are hashed-only and valid', sg(0).address.startsWith('kaspa:p') && kvAddressValid(sg(0).address) && sg(0).p2sh === true && sg(0).seedRooted === true);
+  ok('seed keys independent of the identity root', sg(0).privateKeyHex !== g(0).privateKeyHex && sg(0).address !== g(0).address);
+  ok('generations distinct, derivation deterministic', sg(1).privateKeyHex !== sg(0).privateKeyHex && P.deriveStoreKeysSeed(seed, 7, 'mainnet', 1).address === sg(1).address);
+  ok('nonce-separated', P.deriveStoreKeysSeed(seed, 8, 'mainnet', 0).address !== sg(0).address);
+  const mks = (m: Record<string, [bigint, number]>) => ({ ...mk(m), seedHex: seed });
+  let k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mks({}));
+  ok('fresh slot + seed active -> new money goes to SEED gen 0', k5.address === sg(0).address);
+  k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mks({ [g(0).address]: [5n, 1] }));
+  ok('live identity-rooted listing keeps its address (updates land where readers look)', k5.address === g(0).address);
+  k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mks({ [g(0).address]: [0n, 2] }));
+  ok('identity gen reclaimed -> republish goes to the SEED key of the next untouched gen', k5.address === sg(1).address);
+  k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mks({ [sg(0).address]: [9n, 1] }));
+  ok('live seed-rooted listing keeps its seed address', k5.address === sg(0).address);
+  k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mks({ [sg(0).address]: [0n, 2] }));
+  ok('seed gen reclaimed (key revealed) -> fresh SEED gen 1, never reused', k5.address === sg(1).address);
+  k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mks({ [classic.address]: [123n, 1] }));
+  ok('live classic listing still keeps classic (nothing strands)', k5.address === classic.address);
+  let lk5 = await P.storeListedKeys(ownerPriv, 7, 'mainnet', mks({ [g(0).address]: [0n, 2], [sg(1).address]: [9n, 1] }));
+  ok('listed = the live seed generation', lk5.address === sg(1).address);
+  const hold5 = await P.storeSlotHoldings(ownerPriv, 7, 'mainnet', mks({ [classic.address]: [4n, 1], [g(0).address]: [2n, 1], [sg(0).address]: [9n, 1] }));
+  ok('holdings sum across classic + identity gens + seed gens', hold5.length === 3 && hold5.reduce((s: bigint, h: any) => s + h.bal, 0n) === 15n);
+  ok('reclaim can sign a seed holding (priv matches its own address)', (() => {
+    const h = hold5.find((x: any) => x.keys.seedRooted);
+    return !!h && sqP2shAddress(bytesToHex(schnorr.getPublicKey(hexToBytes(h.keys.privateKeyHex))), 'mainnet') === h.keys.address;
+  })());
+  // no probe injection -> the scan asks kv_home_lane; stub SecureStore holds the seed
+  const SS = require('expo-secure-store');
+  const HL = require('./kv_home_lane');
+  ok('no seed in SecureStore -> kvSeedHexIfActive null (old behavior untouched)', (await HL.kvSeedHexIfActive()) === null);
+  await SS.setItemAsync('kv_lane_seed', seed);
+  ok('unverified seed never roots pledges', (await HL.kvSeedHexIfActive()) === null);
+  await SS.setItemAsync('kv_lane_seed_ok', '1');
+  ok('verified seed resolves', (await HL.kvSeedHexIfActive()) === seed.toLowerCase());
+  k5 = await P.storeActiveKeys(ownerPriv, 7, 'mainnet', mk({}));
+  ok('scan without injection reads the ACTIVE seed from the phone', k5.address === sg(0).address);
+  await SS.deleteItemAsync('kv_lane_seed'); await SS.deleteItemAsync('kv_lane_seed_ok');
+}
+
+console.log('6. cards vault formula');
 const vPriv = (secp256k1 as any).utils.randomPrivateKey();
 const vComp = bytesToHex(secp256k1.getPublicKey(vPriv, true));
 const vAddr = sqP2shAddress(vComp.slice(2), 'mainnet');

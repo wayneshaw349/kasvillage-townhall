@@ -370,6 +370,16 @@ export async function kvIsMyWalletAddr(addr: string): Promise<boolean> {
 // ----------------------------------------------------------------------------
 const _seedCheck = (hex: string) => bytesToHex(sha256(utf8ToBytes('KVLS1|' + hex.toLowerCase()))).slice(0, 8);
 
+/** The money seed itself, only once its card is verified (gen-2 active). Other modules
+ *  (pledge slots - KV_SLOT_SEED) derive their own key families from it with their own tags. */
+export async function kvSeedHexIfActive(): Promise<string | null> {
+  try {
+    const sv = (await SecureStore.getItemAsync(K_SEED)) || '';
+    if (/^[0-9a-f]{64}$/i.test(sv) && (await SecureStore.getItemAsync(K_SEED_OK)) === '1') return sv.toLowerCase();
+  } catch {}
+  return null;
+}
+
 export async function kvLaneSeedStatus(): Promise<'none' | 'unverified' | 'active'> {
   try {
     const sv = (await SecureStore.getItemAsync(K_SEED)) || '';

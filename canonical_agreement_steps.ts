@@ -168,6 +168,11 @@ R: string[];            // Buyer R nonces - ONE PER INPUT, aligned with u[]
   lt?: string;            // lockTime (DAA) — '0' for release/cancel, set for refund
   ux?: string;            // KV_USD_DEAL: '1' = USD-priced release split (not signed; changes how the co-signer checks it)
   px?: string;            // KV_USD_DEAL: KAS/USD price the builder used (display only)
+  pda?: string;           // KV_PAYOUT_HOME: party A's (buyer's) payout declaration - a KVHA1 owner
+  pdb?: string;           //   proof (addr|identity xonly|schnorr sig) for a hidden seed home. Not in
+                          //   the signed bytes: it only EXPLAINS a P2SH output; the co-signer verifies
+                          //   the proof (and, for their own output, that THEIR wallet owns the address)
+                          //   before signing - a tampered declaration just fails verification.
 }
 
 // ============================================================================
@@ -188,6 +193,39 @@ R: string[];     // Seller R nonces - ONE PER INPUT, aligned with the template u
 /** How funds leave the FROST address */
 export type ReleaseMode = 'release' | 'cancel' | 'refund' | 'usd';
 
+// ============================================================================
+// KV_PAYOUT_HOME - agreement payouts land on hidden seed homes, not the exposed
+// identity address. A party DECLARES where their money should go with a KVHA1
+// owner proof: their identity key signs the hidden address, so the counterparty
+// can check "this P2SH output really belongs to the person I'm paying" without
+// ever learning which key controls it. Declarations ride the ceremony messages
+// and the template (pda/pdb); they are advisory - the money only moves when the
+// receiving party CO-SIGNS, and that party checks the address is their own.
+// No declaration -> classic identity p2pk, exactly as before (old apps unchanged).
+// ============================================================================
+
+/** Verify a KVHA1 payout declaration against the party's identity x-only key.
+ *  Returns the declared address + its output script hex, or null when anything fails:
+ *  wrong signer, bad signature, invalid address. Classic (kaspa:q) declarations are
+ *  refused - a payout declaration exists to move money AWAY from exposed keys. */
+export function kvPayoutScript(decl: string | undefined, partyXOnly: string): { address: string; scriptHex: string } | null {
+  try {
+    const m = String(decl || '').match(/KVHA1\|(kaspa(?:test)?:[a-z0-9]+)\|([0-9a-f]{64})\|([0-9a-f]{128})/i);
+    if (!m) return null;
+    const [, address, xonlyRaw, sig] = m;
+    const xonly = xonlyRaw.toLowerCase();
+    const want = (partyXOnly.length === 66 ? partyXOnly.slice(2) : partyXOnly).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(want) || xonly !== want) return null;
+    const msg = sha256(new TextEncoder().encode('KVHA1|' + address + '|' + xonly)); // same message kv_home_lane signs
+    if (!schnorr.verify(hexToBytes(sig), msg, hexToBytes(xonly))) return null;
+    const { kvAddressValid, kvAddressScriptHex } = require('./kaspa_rest_tx');
+    if (!kvAddressValid(address)) return null;
+    const scriptHex = String(kvAddressScriptHex(address) || '').toLowerCase();
+    if (!/^aa20[0-9a-f]{64}87$/.test(scriptHex)) return null; // hashed (P2SH) only
+    return { address, scriptHex };
+  } catch { return null; }
+}
+
 /**
  * Compute outputs for each release mode.
  * 
@@ -204,10 +242,13 @@ export function computeReleaseOutputs(
   partyA_xOnly: string,
   partyB_xOnly: string,
   usdSellerOwedSompi?: bigint,
+  // KV_PAYOUT_HOME: already-VERIFIED declared output scripts (kvPayoutScript); fall back to classic p2pk
+  payoutScriptA?: string,
+  payoutScriptB?: string,
 ): { outputs: TxTemplateOutput[]; description: string } {
   const net = totalIn - fee;
-  const scriptA = p2pkScript(partyA_xOnly);
-  const scriptB = p2pkScript(partyB_xOnly);
+  const scriptA = payoutScriptA || p2pkScript(partyA_xOnly);
+  const scriptB = payoutScriptB || p2pkScript(partyB_xOnly);
 
   switch (mode) {
     case 'refund': {
@@ -283,8 +324,13 @@ export function buildReleaseTemplate(params: {
   agrId: string;
   usdSellerOwedSompi?: bigint;   // KV_USD_DEAL: required when mode === 'usd'
   usdPrice?: number;             // KV_USD_DEAL: price used (display only)
+  payoutA?: string;              // KV_PAYOUT_HOME: party A's KVHA1 declaration (hidden seed home)
+  payoutB?: string;              // KV_PAYOUT_HOME: party B's KVHA1 declaration
 }): { template: TxTemplate; description: string; nonces: FrostNonce[] } {
   if (params.mode === 'usd' && !(params.usdSellerOwedSompi && params.usdSellerOwedSompi > 0n)) throw new Error('USD release needs the amount owed to the seller');
+  // KV_PAYOUT_HOME: a declaration is honored only when its proof verifies against THAT party's key
+  const pdA = kvPayoutScript(params.payoutA, params.partyA_xOnly);
+  const pdB = kvPayoutScript(params.payoutB, params.partyB_xOnly);
   const sorted = [...params.utxos].sort((a, b) => a.txId.localeCompare(b.txId));
   const totalIn = sorted.reduce((s, u) => s + BigInt(u.amount), 0n);
   const numOutputs = params.mode === 'release' ? 1 : 2;
@@ -300,6 +346,8 @@ export function buildReleaseTemplate(params: {
     params.partyA_depositSompi, params.partyB_depositSompi,
     params.partyA_xOnly, params.partyB_xOnly,
     params.usdSellerOwedSompi,
+    pdA ? pdA.scriptHex : undefined,
+    pdB ? pdB.scriptHex : undefined,
   );
 
   return {
@@ -311,6 +359,8 @@ export function buildReleaseTemplate(params: {
       R2: nonces.map((n) => n.R2_hex as string), // KV_MUSIG2
       agr: params.agrId,
       ...(params.mode === 'usd' && outputs.length === 2 ? { ux: '1', px: String(params.usdPrice || '') } : {}),
+      ...(pdA ? { pda: params.payoutA } : {}), // KV_PAYOUT_HOME: carry the proofs so the co-signer can verify
+      ...(pdB ? { pdb: params.payoutB } : {}),
     },
     description,
     nonces,
@@ -863,19 +913,31 @@ export function verifyTemplate(
   template: TxTemplate,
   myXOnly: string,
   expected?: { buyerXOnly?: string; buyerAmountSompi?: bigint; sellerAmountSompi?: bigint; usdMinSellerSompi?: bigint }
-): { valid: boolean; myOutputIdx: number; myAmount: bigint; error?: string } {
+): { valid: boolean; myOutputIdx: number; myAmount: bigint; error?: string; myPayoutAddress?: string } {
+  // KV_PAYOUT_HOME: a template may carry payout declarations. Each is honored ONLY
+  // when its KVHA1 proof verifies against the right party's identity key - mine for
+  // my output, the buyer's for theirs. An unverifiable declaration is ignored, and
+  // any output script it was meant to explain then fails the covenant check below.
+  const myDecl = kvPayoutScript(template.pdb, myXOnly) || kvPayoutScript(template.pda, myXOnly);
+  const buyerDecl = expected && expected.buyerXOnly
+    ? (kvPayoutScript(template.pda, expected.buyerXOnly) || kvPayoutScript(template.pdb, expected.buyerXOnly))
+    : null;
+
   // Find my output
   const myScript = p2pkScript(myXOnly);
-  const myIdx = template.o.findIndex((o) => o.s === myScript);
+  const myIdx = template.o.findIndex((o) => o.s === myScript || (myDecl !== null && o.s === myDecl.scriptHex));
   if (myIdx < 0) {
     return { valid: false, myOutputIdx: -1, myAmount: 0n, error: 'Your output not found in template' };
   }
 
   const myAmount = BigInt(template.o[myIdx].v);
+  const myPayoutAddress = myDecl && template.o[myIdx].s === myDecl.scriptHex ? myDecl.address : undefined;
 
-  // Check all outputs are pure P2PK
+  // Check all outputs are pure P2PK, or the exact script of a VERIFIED payout declaration
   for (let i = 0; i < template.o.length; i++) {
-    if (!isPureP2PK(template.o[i].s)) {
+    const s = template.o[i].s;
+    const declared = (myDecl !== null && s === myDecl.scriptHex) || (buyerDecl !== null && s === buyerDecl.scriptHex);
+    if (!isPureP2PK(s) && !declared) {
       return {
         valid: false,
         myOutputIdx: myIdx,
@@ -946,7 +1008,7 @@ export function verifyTemplate(
     }
   }
 
-  return { valid: true, myOutputIdx: myIdx, myAmount };
+  return { valid: true, myOutputIdx: myIdx, myAmount, myPayoutAddress };
 }
 
 /** KV_TMPL_AMOUNTS: max fee a co-signer will accept on a release/cancel template (0.1 KAS). */
@@ -965,13 +1027,19 @@ export function classifyTemplateOutputs(
   myXOnly: string,
   buyerXOnly?: string,
 ): 'release' | 'cancel' | 'other' {
+  // KV_PAYOUT_HOME: an output is "mine"/"the buyer's" when it pays the classic p2pk
+  // OR the address of a payout declaration that VERIFIES against that party's key.
+  const myDecl = kvPayoutScript(template.pdb, myXOnly) || kvPayoutScript(template.pda, myXOnly);
+  const buyerDecl = buyerXOnly ? (kvPayoutScript(template.pda, buyerXOnly) || kvPayoutScript(template.pdb, buyerXOnly)) : null;
   const myScript = p2pkScript(myXOnly);
+  const isMine = (s: string) => s === myScript || (myDecl !== null && s === myDecl.scriptHex);
+  const isBuyers = (s: string) => !buyerXOnly || s === p2pkScript(buyerXOnly) || (buyerDecl !== null && s === buyerDecl.scriptHex);
   const o = template.o || [];
-  if (o.length === 1 && o[0].s === myScript) return 'release';
+  if (o.length === 1 && isMine(o[0].s)) return 'release';
   if (o.length === 2) {
-    const mine = o.filter((x) => x.s === myScript).length;
-    const other = o.find((x) => x.s !== myScript);
-    if (mine === 1 && other && (!buyerXOnly || other.s === p2pkScript(buyerXOnly))) return 'cancel';
+    const mine = o.filter((x) => isMine(x.s)).length;
+    const other = o.find((x) => !isMine(x.s));
+    if (mine === 1 && other && isBuyers(other.s)) return 'cancel';
   }
   return 'other';
 }
@@ -1183,6 +1251,8 @@ export function buyerBuildTemplate(params: {
   fee?: bigint;
   agrId: string;
   lockTime?: bigint;
+  payoutA?: string;   // KV_PAYOUT_HOME: buyer-slot KVHA1 declaration
+  payoutB?: string;   // KV_PAYOUT_HOME: seller-slot KVHA1 declaration
 }): {
   template: TxTemplate;
   templateB64: string;
@@ -1209,10 +1279,17 @@ export function buyerBuildTemplate(params: {
     generateNonce(params.privateKeyHex, params.buyerPubkey, params.sellerPubkey, params.counter)
   );
 
+  // KV_PAYOUT_HOME: honor verified declarations only; refund templates stay classic
+  // (they are built before funding and pay the refunder's own collateral back).
+  const pdA = mode === 'refund' ? null : kvPayoutScript(params.payoutA, buyerXOnly);
+  const pdB = mode === 'refund' ? null : kvPayoutScript(params.payoutB, sellerXOnly);
   const { outputs } = computeReleaseOutputs(
     mode, totalIn, fee,
     params.buyerAmountSompi, sellerDeposit,
     buyerXOnly, sellerXOnly,
+    undefined,
+    pdA ? pdA.scriptHex : undefined,
+    pdB ? pdB.scriptHex : undefined,
   );
 
   const template: TxTemplate = {
@@ -1223,6 +1300,8 @@ export function buyerBuildTemplate(params: {
     R2: nonces.map((n) => n.R2_hex as string), // KV_MUSIG2
     agr: params.agrId,
     lt: (params.lockTime ?? 0n).toString(),
+    ...(pdA ? { pda: params.payoutA } : {}),
+    ...(pdB ? { pdb: params.payoutB } : {}),
   };
 
   const inputs: CanonicalInput[] = template.u.map((u) => ({

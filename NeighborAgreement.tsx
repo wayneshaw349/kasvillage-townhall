@@ -2591,6 +2591,19 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
         Alert.alert('Error', 'Missing wallet or FROST data'); setIsLoading(false); return;
       }
       const network = wallet.network || 'testnet-10';
+      // KV_PAYOUT_HOME: route payouts to hidden seed homes where declared.
+      // Seller's declaration arrived with their step-2 templates (verified then);
+      // my own is minted fresh here when my money seed is active (cancel/USD change).
+      let _pbDecl: string | undefined; let _paDecl: string | undefined;
+      try { _pbDecl = (await SecureStore.getItemAsync('kv_payout_cp_' + (contract.agreementId || ''))) || undefined; } catch {}
+      try {
+        const _HL = require('./kv_home_lane');
+        if ((await _HL.kvLaneSeedStatus()) === 'active') {
+          const _ra = await _HL.kvRecvAddress(network);
+          const _d = _ra ? await _HL.kvSignAddrProof(_ra) : null;
+          if (_d) _paDecl = _d;
+        }
+      } catch {}
       const apiBase = network.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
       const utxoResp = await fetch(apiBase + '/addresses/' + contract.frostData.address + '/utxos');
       const utxos = await utxoResp.json();
@@ -2625,6 +2638,7 @@ const { template: _cTmpl, description: _cDesc, nonces: _cNonces } = buildRelease
           partyB_depositSompi: BigInt(Math.round(contract.sellerCommitmentKas * 1e8)),
           mode: (_usdT ? 'usd' : releaseMode) as any,
           ...(_usdT ? { usdSellerOwedSompi: _usdOwed, usdPrice: _usdPx } : {}),
+          payoutA: _paDecl, payoutB: _pbDecl, // KV_PAYOUT_HOME
 privateKeyHex: wallet.privKeyHex,
 buyerPubkey: contract.buyerPubkey || '',
 sellerPubkey: contract.sellerPubkey || '',
@@ -2653,6 +2667,7 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
         sellerAmountSompi: BigInt(Math.round(contract.sellerCommitmentKas * 1e8)),
         releaseMode: releaseMode,
         agrId: contract.agreementId,
+        payoutA: _paDecl, payoutB: _pbDecl, // KV_PAYOUT_HOME
       });
 
       // v2: one k per input, array order == template u[] order.
@@ -3456,9 +3471,21 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 network: wallet.network || 'testnet-10',
                 createdAt: Date.now(),
               }));
-              try { await Clipboard.setStringAsync('KV-STEP-2-TEMPLATES|' + agrId + '\nKasVillage refund+kill templates. In Neighbor Agreement, paste ALL of this into the box titled "Paste seller refund template" (amber), co-sign, and send your signature back.\n\n' + _refund.templateB64 + '|' + _kill.templateB64); } catch {}
-              recordPayload(agrId, 'templates', _refund.templateB64 + '|' + _kill.templateB64, 'out').catch(()=>{});
-      await SecureStore.setItemAsync('kv_refund_b64_' + agrId, _refund.templateB64 + '|' + _kill.templateB64).catch(() => {}); // REUSE-GUARD store
+              // KV_PAYOUT_HOME: with an active money seed, declare a hidden home for my payout.
+              // The buyer builds the release to this address; my identity signature proves it is
+              // mine without revealing which key controls it. Base64 keeps the '|' format intact.
+              let _pdSeg = '';
+              try {
+                const _HL = require('./kv_home_lane');
+                if ((await _HL.kvLaneSeedStatus()) === 'active') {
+                  const _ra = await _HL.kvRecvAddress(wallet.network || 'testnet-10');
+                  const _d = _ra ? await _HL.kvSignAddrProof(_ra) : null;
+                  if (_d) { _pdSeg = '|' + btoa(_d); await SecureStore.setItemAsync('kv_payout_decl_' + agrId, _d); console.log('[PayoutHome] declared', String(_ra).slice(0, 24)); }
+                }
+              } catch (_pde) { console.warn('[PayoutHome] declaration skipped:', _pde); }
+              try { await Clipboard.setStringAsync('KV-STEP-2-TEMPLATES|' + agrId + '\nKasVillage refund+kill templates. In Neighbor Agreement, paste ALL of this into the box titled "Paste seller refund template" (amber), co-sign, and send your signature back.\n\n' + _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg); } catch {}
+              recordPayload(agrId, 'templates', _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg, 'out').catch(()=>{});
+      await SecureStore.setItemAsync('kv_refund_b64_' + agrId, _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg).catch(() => {}); // REUSE-GUARD store
               console.log('[Refund] Template built + persisted. lockTime =', String(_rNow + BigInt(canon.timeoutN || 0)), '— awaiting buyer co-signature.');
       laUpsert({ agrId, predictedFundingTxId: txResult.predictedTxId }).then(() => laStep(agrId, 'templates_built')).catch(() => {});
               Alert.alert('Templates Copied', 'Send both to the buyer to co-sign.\n\nYour ' + (immediateSendAmount / 1e8) + ' KAS has NOT been sent. It goes out only after they return their signatures.');
@@ -4762,7 +4789,18 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _w = await loadMainWallet();
                               if (!_w?.privKeyHex) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
                               const _ppLines = v.trim().split(/\r?\n/).filter(x => x.trim()); const _ppPayload = _ppLines.length ? _ppLines[_ppLines.length - 1] : v; /* PASTE-SANITIZE: instruction headers ride above the payload */ const _pp = _ppPayload.split('|');
-                              if (_pp.length !== 2) { Alert.alert('Error', 'Expected two templates (refund|kill). Ask the seller to re-copy.'); setIsLoading(false); return; }
+                              if (_pp.length !== 2 && _pp.length !== 3) { Alert.alert('Error', 'Expected two templates (refund|kill). Ask the seller to re-copy.'); setIsLoading(false); return; }
+                              // KV_PAYOUT_HOME: optional third segment = the seller's payout declaration
+                              // (base64 KVHA1). Honored only if it verifies against the SELLER's identity key.
+                              if (_pp.length === 3) {
+                                try {
+                                  const _decl = atob(_pp[2]);
+                                  const _sxp = (contract.sellerPubkey || '').replace(/^0[23]/, '');
+                                  const _okD = require('./canonical_agreement_steps').kvPayoutScript(_decl, _sxp);
+                                  if (_okD) { await SecureStore.setItemAsync('kv_payout_cp_' + (contract.agreementId || ''), _decl); console.log('[PayoutHome] seller payout accepted:', _okD.address.slice(0, 24)); }
+                                  else console.warn('[PayoutHome] seller payout declaration did not verify - ignored (release will pay their classic address)');
+                                } catch (_pe) { console.warn('[PayoutHome] payout segment unreadable - ignored:', _pe); }
+                              }
                               const _tmpl = parseTemplate(_pp[0]);
                               const _killT = parseTemplate(_pp[1]);
                               if (!_tmpl || !_killT) { Alert.alert('Error', 'Invalid template format'); setIsLoading(false); return; }
@@ -5491,15 +5529,34 @@ nonces: _killNonces,
                             if (!tmpl) { Alert.alert('Error', 'Invalid template format'); setIsLoading(false); return; }
                             try { await SecureStore.setItemAsync('kv_paste_tmpl_' + (contract.agreementId || ''), v); } catch {} // CAPTURE buyer template
                             // [SIGN-PREVIEW] Show exactly what this signature releases before signing.
+                            // KV_PAYOUT_HOME: resolve declared hidden payout addresses BEFORE the preview.
+                            // My declaration must verify against MY identity key AND be an address THIS
+                            // wallet actually derives - otherwise it is treated as unknown (refuse-friendly).
+                            const _sxP = (contract.sellerPubkey || '').replace(/^0[23]/, '');
+                            const _bxP = (contract.buyerPubkey || '').replace(/^0[23]/, '');
+                            const { kvPayoutScript: _kvps } = require('./canonical_agreement_steps');
+                            let _pdMine: any = _kvps((tmpl as any).pdb, _sxP) || _kvps((tmpl as any).pda, _sxP);
+                            if (_pdMine) {
+                              let _knownHere = false; try { _knownHere = await require('./kv_home_lane').kvIsMyWalletAddr(_pdMine.address); } catch {}
+                              if (!_knownHere) {
+                                Alert.alert('Payout Address Not On This Phone', 'The template pays you at a hidden address your identity key declared, but THIS phone cannot derive it. If you restored recently, scan your money seed card first (Receive → Money seed), then paste the template again. Nothing was signed.');
+                                setIsLoading(false); return;
+                              }
+                            }
+                            const _pdBuyer: any = _bxP ? (_kvps((tmpl as any).pda, _bxP) || _kvps((tmpl as any).pdb, _bxP)) : null;
                             const _previewOk = await new Promise((res) => {
                               try {
-                                const _sx = (contract.sellerPubkey || '').replace(/^0[23]/, '');
-                                const _bx = (contract.buyerPubkey || '').replace(/^0[23]/, '');
+                                const _sx = _sxP;
+                                const _bx = _bxP;
                                 const _outs = (tmpl as any).o || [];
                                 let _unknown = false;
                                 const _lines = _outs.map((out: any) => {
                                   const scr = String(out.s || out.script || '');
-                                  const who = (_sx && scr.includes(_sx)) ? 'YOU (seller)' : (_bx && scr.includes(_bx)) ? 'Buyer' : (_unknown = true, 'UNKNOWN ADDRESS');
+                                  const who = (_sx && scr.includes(_sx)) ? 'YOU (seller)'
+                                    : (_bx && scr.includes(_bx)) ? 'Buyer'
+                                    : (_pdMine && scr === _pdMine.scriptHex) ? 'YOU (seller) \u2014 your hidden home'
+                                    : (_pdBuyer && scr === _pdBuyer.scriptHex) ? 'Buyer \u2014 their hidden home'
+                                    : (_unknown = true, 'UNKNOWN ADDRESS');
                                   return (Number(out.v || out.amount || 0) / 1e8).toFixed(4) + ' KAS \u2192 ' + who;
                                 });
                                 // KV_TMPL_AMOUNTS: label by the ACTUAL outputs, and show escrow total + real fee.
