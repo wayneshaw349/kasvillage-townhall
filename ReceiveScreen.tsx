@@ -272,7 +272,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
               {seedStatus === 'active' ? (
                 <>
                 <Text style={styles.infoText}>Your hidden addresses derive from a seed that never touches the chain. Reprint the card anytime; store it apart from your identity backup.</Text>
-                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain. If your identity key is ever cracked, only the seed can claim your name.'
+                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain, and the proof bundle on this phone outlives pruning. Export it now and keep a copy off-phone.'
                   : idAnchor === 'foreign' ? '⚠ A DIFFERENT identity commitment exists on chain. Investigate before trusting this identity.'
                   : idAnchor === 'none' ? 'Identity anchor: not yet published. One small tx commits the hash of your NEXT identity key (derived from the seed) - a thief who someday cracks your public key still cannot claim your name.'
                   : 'Identity anchor: tap Check to read the chain.'}</Text>
@@ -280,9 +280,18 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                   {idAnchor !== 'committed' ? (
                     <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} disabled={idAnchor === 'busy'} onPress={async () => {
                       setIdAnchor('busy');
-                      try { const st = await require('./kv_id_commit').kvIdCommitStatus(); setIdAnchor(st.state); }
+                      try { const st = await require('./kv_id_commit').kvIdCommitStatus(); setIdAnchor(st.state);
+                        if ((st as any).merkleMismatch) require('react-native').Alert.alert('Report this', 'Proof bundle captured but the recomputed merkle root does not match the live block header. Raw materials kept - do not trust the bundle until resolved.'); }
                       catch (e: any) { setIdAnchor('unknown'); require('react-native').Alert.alert('Identity anchor', String(e?.message || e)); }
                     }}><Text style={styles.actionBtnText}>{idAnchor === 'busy' ? '…' : 'Check'}</Text></TouchableOpacity>
+                  ) : null}
+                  {idAnchor === 'committed' ? (
+                    <TouchableOpacity style={[styles.actionBtn, { flex: 2 }]} onPress={async () => {
+                      const j = await require('./kv_id_spv').kvIdProofExport();
+                      if (!j) { require('react-native').Alert.alert('Proof', 'No proof bundle stored yet - tap Check first (while the anchor tx is fresh).'); return; }
+                      const v = require('./kv_id_spv').kvIdProofVerify(JSON.parse(j));
+                      await Share.share({ message: 'KasVillage identity anchor proof (verifies offline forever' + (v.ok ? '' : ' - WARNING: a check failed, see checks') + '):\n' + j });
+                    }}><Text style={styles.actionBtnText}>Export proof</Text></TouchableOpacity>
                   ) : null}
                   {idAnchor === 'none' ? (
                     <TouchableOpacity style={[styles.actionBtn, { flex: 2 }]} onPress={() => {
@@ -291,7 +300,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                           setIdAnchor('busy');
                           const r = await require('./kv_id_commit').kvIdPublishCommit().catch((e: any) => ({ error: String(e?.message || e) }));
                           if (r.error) { setIdAnchor('none'); require('react-native').Alert.alert('Not anchored', r.error); }
-                          else { setIdAnchor('committed'); require('react-native').Alert.alert(r.already ? 'Already anchored' : 'Anchored', 'Your name now belongs to whoever holds the money seed - not to whoever cracks the old key.'); }
+                          else { setIdAnchor('committed'); require('react-native').Alert.alert(r.already ? 'Already anchored' : 'Anchored', (r.merkleMismatch ? 'WARNING: the proof bundle\'s merkle check failed - report this. Otherwise: ' : '') + 'Your name now belongs to whoever holds the money seed - not to whoever cracks the old key. Tap Export proof and keep a copy off-phone.'); }
                         } }]);
                     }}><Text style={styles.actionBtnText}>Anchor identity</Text></TouchableOpacity>
                   ) : null}

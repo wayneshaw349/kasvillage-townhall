@@ -58,7 +58,7 @@ export async function kvIdCommitRecord(): Promise<{ record: any; payloadHex: str
  *              seed made it) - do not publish over it; investigate
  * Throws on network failure - never guesses about identity.
  */
-export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' | 'foreign'; count: number; earliestT?: number }> {
+export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' | 'foreign'; count: number; earliestT?: number; earliestTxId?: string; earliestRecord?: any }> {
   const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
   const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
   if (!/^[0-9a-f]{64}$/i.test(priv) || pub.length < 66) throw new Error('No identity key on this phone.');
@@ -71,19 +71,31 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
   const txs: any[] = await r.json();
   if (!Array.isArray(txs)) throw new Error('could not read the chain - try again');
   const P = require('./kaspa_payload');
-  const commits: Array<{ h: string; t: number }> = [];
+  const commits: Array<{ h: string; t: number; txId: string; rec: any }> = [];
   for (const tx of txs) {
     const rec = P.decodePayloadHex(tx && tx.payload);
     if (!rec || rec.k !== 'identity' || !rec.d || !rec.d.idnext) continue;
     if (String(rec.o).toLowerCase() !== pub.toLowerCase()) continue; // only records claiming to be this identity
     if (!P.verifyRecord(rec)) continue;                               // and actually signed by it
-    commits.push({ h: String(rec.d.idnext).toLowerCase(), t: Number(tx.block_time || rec.t || 0) });
+    commits.push({ h: String(rec.d.idnext).toLowerCase(), t: Number(tx.block_time || rec.t || 0), txId: String(tx.transaction_id || ''), rec });
   }
   if (!commits.length) return { state: 'none', count: 0 };
   commits.sort((a, b) => a.t - b.t); // earliest wins - Kaspa's ordering is the clock
   const nk = await kvIdNextKey();
   const mine = nk ? kvIdCommitHash(nk.xonlyPubkeyHex) : '';
-  return { state: commits[0].h === mine ? 'committed' : 'foreign', count: commits.length, earliestT: commits[0].t };
+  const st = { state: (commits[0].h === mine ? 'committed' : 'foreign') as 'committed' | 'foreign', count: commits.length, earliestT: commits[0].t, earliestTxId: commits[0].txId, earliestRecord: commits[0].rec };
+  // KV_ID_SPV: a committed identity should hold its pruning-proof bundle - capture it
+  // while the tx is still fresh (best effort; the UI surfaces a merkle mismatch loudly).
+  if (st.state === 'committed' && st.earliestTxId) {
+    try {
+      const SPV = require('./kv_id_spv');
+      if (!(await SPV.kvStoredIdProof())) {
+        const cap = await SPV.kvCaptureIdProof(st.earliestTxId, commits[0].rec, require('./kaspa_payload').buildPayloadHex(commits[0].rec), require('./kv_net').KV_NET);
+        if (cap.merkleMismatch) (st as any).merkleMismatch = true;
+      }
+    } catch {}
+  }
+  return st;
 }
 
 /**
@@ -92,7 +104,7 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
  * address's own history where anyone can find and verify it. Refuses if the chain already
  * holds a commitment (earliest wins - a second one would only add noise).
  */
-export async function kvIdPublishCommit(): Promise<{ error?: string; txId?: string; already?: boolean }> {
+export async function kvIdPublishCommit(): Promise<{ error?: string; txId?: string; already?: boolean; merkleMismatch?: boolean }> {
   const st = await kvIdCommitStatus();
   if (st.state === 'committed') return { already: true };
   if (st.state === 'foreign') return { error: 'The chain already holds a DIFFERENT commitment for this identity (earliest wins). Nothing was sent - investigate before anything else.' };
@@ -108,5 +120,15 @@ export async function kvIdPublishCommit(): Promise<{ error?: string; txId?: stri
     privateKeyHex: priv, network: net, payload: rec.payloadHex,
   });
   if (!res.success) return { error: res.error || 'send failed' };
-  return { txId: res.txId };
+  // KV_ID_SPV: capture the existence bundle while the tx is seconds old (retry briefly)
+  let merkleMismatch = false;
+  try {
+    const SPV = require('./kv_id_spv');
+    for (let t = 0; t < 5; t++) {
+      await new Promise((r2) => setTimeout(r2, 2500));
+      const cap = await SPV.kvCaptureIdProof(String(res.txId), rec.record, rec.payloadHex, net);
+      if (cap.proof) { merkleMismatch = !!cap.merkleMismatch; break; }
+    }
+  } catch {}
+  return { txId: res.txId, ...(merkleMismatch ? { merkleMismatch: true } : {}) };
 }

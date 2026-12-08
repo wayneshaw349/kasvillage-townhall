@@ -5,7 +5,14 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 
 (globalThis as any).__DEV__ = false;
+const mem = new Map<string, string>();
+const AS = { getItem: async (k: string) => (mem.has(k) ? mem.get(k)! : null), setItem: async (k: string, v: string) => { mem.set(k, v); }, removeItem: async (k: string) => { mem.delete(k); } };
 const Module = require('module');
+const _load = Module._load;
+Module._load = function (request: string, ...args: any[]) {
+  if (request === '@react-native-async-storage/async-storage') return { __esModule: true, default: AS, ...AS };
+  return _load.call(this, request, ...args);
+};
 const _orig = Module._resolveFilename;
 Module._resolveFilename = function (request: string, ...args: any[]) {
   if (request === 'expo-secure-store' || request === 'expo-crypto' || request === 'react-native') return _orig.call(this, './_test_stubs/' + request + '.js', ...args);
