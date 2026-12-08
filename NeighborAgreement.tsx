@@ -4900,26 +4900,6 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                 setContract(prev => ({ ...prev, frostData: _fdDeal, multisigAddress: _fdDeal.address, buyerDealPub: _dkCer!.myPub, sellerDealPub: _dkCer!.cpPub } as any));
                                 console.log('[DealKeys] escrow rebuilt from one-time keys:', _fdDeal.address.slice(0, 30));
                               }
-                              // KV_PARITY_RECOVER: a seller entered by ADDRESS gets a guessed '02' key prefix (an
-                              // address carries only the x-only key). If the seller's real key is '03', both phones
-                              // derive DIFFERENT escrows - Wayne's live deal AGR_db650e178ec6 hit exactly this.
-                              // Safe recovery: try the OTHER prefix of the SAME x-only seller key; adopt it only if
-                              // it reproduces EXACTLY the escrow script the seller's template spends. Same identity,
-                              // so nothing about who gets paid changes - and the buyer then funds the RIGHT escrow.
-                              let _sellerPk = contract.sellerPubkey || '';
-                              if (!_dkCer && _tmpl.u[0]?.s && _tmpl.u[0].s !== _escrow && /^0[23][0-9a-f]{64}$/i.test(_sellerPk)) {
-                                try {
-                                  const _alt = (_sellerPk.slice(0, 2) === '02' ? '03' : '02') + _sellerPk.slice(2);
-                                  const _fdAlt = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey || '', pubkeyB: _alt, network: _net as any, agreementId: contract.agreementId || '', frostCounter: contract.frostData?.frostCounter || 0, p2sh: String(_tmpl.u[0].s).startsWith('aa20') }); // form follows the script the template spends
-                                  const _escAlt = escrowScriptForAddress((_fdAlt.aggregatedPubkey || '').slice(2), _fdAlt.address);
-                                  if (_escAlt === _tmpl.u[0].s) {
-                                    console.log('[ParityRecover] seller key prefix corrected', _sellerPk.slice(0, 4), '->', _alt.slice(0, 4), '- escrow', _fdAlt.address.slice(0, 30));
-                                    _sellerPk = _alt; _escrow = _escAlt;
-                                    setContract(prev => ({ ...prev, sellerPubkey: _alt, counterpartyPubkey: _alt, frostData: _fdAlt, multisigAddress: _fdAlt.address }));
-                                    try { laUpsert({ agrId: contract.agreementId || '', sellerPubkey: _alt, frostAddress: _fdAlt.address, frostCounter: _fdAlt.frostCounter } as any).catch(() => {}); } catch {}
-                                  }
-                                } catch (_pre) { console.warn('[ParityRecover] failed:', _pre); }
-                              }
                               const _N = BigInt(Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN));
                               // predictedTxId is the seller's own prediction — the buyer cannot recompute it
                               // (they don't know the seller's UTXO selection). Lying there only breaks the
@@ -4928,7 +4908,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _res = cosignRefundTemplate({
                                 privateKeyHex: _dkCer ? _dkCer.myPriv : _w.privKeyHex,
                                 myPubkey: _dkCer ? _dkCer.myPub : (contract.buyerPubkey || ''),
-                                funderPubkey: _dkCer ? _dkCer.cpPub : _sellerPk,
+                                funderPubkey: _dkCer ? _dkCer.cpPub : (contract.sellerPubkey || ''),
                                 counter: contract.frostData?.frostCounter || 0,
                                 template: _tmpl,
                                 expected: { predictedTxId: _tmpl.u[0]?.t || '', escrowScript: _escrow, N: _N, currentDAA: _now },
@@ -4945,7 +4925,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _killRes = cosignKillTemplate({
                                 privateKeyHex: _dkCer ? _dkCer.myPriv : _w.privKeyHex,
                                 myPubkey: _dkCer ? _dkCer.myPub : (contract.buyerPubkey || ''),
-                                funderPubkey: _dkCer ? _dkCer.cpPub : _sellerPk,
+                                funderPubkey: _dkCer ? _dkCer.cpPub : (contract.sellerPubkey || ''),
                                 counter: contract.frostData?.frostCounter || 0,
                                 template: _killT,
                                 expected: { predictedTxId: _killT.u[0]?.t || '', escrowScript: _escrow },
