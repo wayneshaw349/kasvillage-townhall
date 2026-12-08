@@ -49,6 +49,9 @@ export interface KvRecord {
   t: number;          // unix ms timestamp
   d: any;             // kind-specific data (catalog, identity fields, board, ...)
   del?: boolean;      // delist flag
+  ci?: number;        // KV_ID_CHAIN: index of the one-time hash link (inside the signed bytes)
+  cl?: string;        // KV_ID_CHAIN: the link itself - proves SEED possession, hash-hard vs quantum
+  cn?: number;        // KV_ID_CHAIN: chain length (1000), lets first contact compute the top
   sig?: string;       // schnorr sig over canonical body (added by signRecord)
 }
 
@@ -94,7 +97,12 @@ export function verifyRecord(r: KvRecord): boolean {
   try {
     const msg = sha256(utf8ToBytes(canonicalBody(r)));
     const xonly = r.o.length === 66 ? r.o.slice(2) : r.o; // strip 02/03 parity
-    return schnorr.verify(hexToBytes(r.sig), msg, hexToBytes(xonly));
+    if (!schnorr.verify(hexToBytes(r.sig), msg, hexToBytes(xonly))) return false;
+    // KV_ID_CHAIN: identity = signature + seed possession. For publishers whose
+    // chain is pinned (TOFU / anchor), a record must carry a valid one-time link;
+    // a cracked key alone no longer passes. Fail-open only before warm-up.
+    try { const g = require('./kv_id_chain').kvChainGateSync(r); if (!g.ok) { if ((r as any).ci !== undefined || g.why !== undefined) console.warn('[IdChain] record rejected:', g.why, String(r.o).slice(0, 14), r.k); return false; } } catch {}
+    return true;
   } catch { return false; }
 }
 
@@ -322,6 +330,7 @@ export async function getPledgeSompi(address: string, network = require('./kv_ne
 
 /** All decoded KV records in an address's tx history, newest first. */
 export async function fetchRecords(address: string, network = require('./kv_net').KV_NET, limit = 50, maxPages = 1): Promise<Array<{ record: KvRecord; txid: string; blockTime: number }>> {
+  try { await require('./kv_id_chain').kvChainWarm(); } catch {} // KV_ID_CHAIN: pins must be in memory before any record is judged
   let txs: any[] = [];
   try {
     txs = await getJson(

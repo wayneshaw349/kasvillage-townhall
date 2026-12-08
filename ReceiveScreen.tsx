@@ -272,7 +272,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
               {seedStatus === 'active' ? (
                 <>
                 <Text style={styles.infoText}>Your hidden addresses derive from a seed that never touches the chain. Reprint the card anytime; store it apart from your identity backup.</Text>
-                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain, and the proof bundle on this phone outlives pruning. Export it now and keep a copy off-phone.'
+                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain, and the proof bundle on this phone outlives pruning. Export it now and keep a copy off-phone. Your records also carry one-time hash links from the seed (identity = signature + seed), so a cracked key alone cannot forge them.'
                   : idAnchor === 'foreign' ? '⚠ A DIFFERENT identity commitment exists on chain. Investigate before trusting this identity.'
                   : idAnchor === 'none' ? 'Identity anchor: not yet published. One small tx commits the hash of your NEXT identity key (derived from the seed) - a thief who someday cracks your public key still cannot claim your name.'
                   : 'Identity anchor: tap Check to read the chain.'}</Text>
@@ -281,7 +281,8 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                     <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} disabled={idAnchor === 'busy'} onPress={async () => {
                       setIdAnchor('busy');
                       try { const st = await require('./kv_id_commit').kvIdCommitStatus(); setIdAnchor(st.state);
-                        if ((st as any).merkleMismatch) require('react-native').Alert.alert('Report this', 'Proof bundle captured but the recomputed merkle root does not match the live block header. Raw materials kept - do not trust the bundle until resolved.'); }
+                        if ((st as any).merkleMismatch) require('react-native').Alert.alert('Report this', 'Proof bundle captured but the recomputed merkle root does not match the live block header. Raw materials kept - do not trust the bundle until resolved.');
+                        if ((st as any).chainConflict) require('react-native').Alert.alert('Report this', 'The hash chain in your on-chain anchor does NOT match the chain pinned on this phone. If you did not re-anchor yourself, treat this identity as under attack.'); }
                       catch (e: any) { setIdAnchor('unknown'); require('react-native').Alert.alert('Identity anchor', String(e?.message || e)); }
                     }}><Text style={styles.actionBtnText}>{idAnchor === 'busy' ? '…' : 'Check'}</Text></TouchableOpacity>
                   ) : null}

@@ -45,7 +45,12 @@ export async function kvIdCommitRecord(): Promise<{ record: any; payloadHex: str
     const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
     const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
     if (!/^[0-9a-f]{64}$/i.test(priv) || pub.length < 66) return { error: 'No identity key on this phone.' };
-    const record = P.signRecord({ k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex) } }, priv);
+    // KV_ID_CHAIN: the anchor DECLARES the hash chain (d.chain) and is itself stamped
+    // with the chain's first link - one record proves key, seed, and chain together.
+    const IC = require('./kv_id_chain');
+    const chain = await IC.kvChainTop();
+    const body: any = { k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex), ...(chain ? { chain } : {}) } };
+    const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
     return { record, payloadHex: P.buildPayloadHex(record) };
   } catch (e: any) { return { error: String(e?.message || e) }; }
 }
@@ -84,6 +89,11 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
   const nk = await kvIdNextKey();
   const mine = nk ? kvIdCommitHash(nk.xonlyPubkeyHex) : '';
   const st = { state: (commits[0].h === mine ? 'committed' : 'foreign') as 'committed' | 'foreign', count: commits.length, earliestT: commits[0].t, earliestTxId: commits[0].txId, earliestRecord: commits[0].rec };
+  // KV_ID_CHAIN: the earliest anchor is the authoritative chain declaration - pin it.
+  try { const ch = commits[0].rec && commits[0].rec.d && commits[0].rec.d.chain;
+    if (ch && ch.top) { const IC = require('./kv_id_chain'); await IC.kvChainWarm();
+      const pr = IC.kvChainPinFromAnchor(pub.slice(2), String(ch.top), Number(ch.n || 0), commits[0].t);
+      if (pr === 'CONFLICT') (st as any).chainConflict = true; (st as any).chainTop = String(ch.top); } } catch {}
   // KV_ID_SPV: a committed identity should hold its pruning-proof bundle - capture it
   // while the tx is still fresh (best effort; the UI surfaces a merkle mismatch loudly).
   if (st.state === 'committed' && st.earliestTxId) {

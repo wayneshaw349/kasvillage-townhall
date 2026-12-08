@@ -32,6 +32,13 @@ export const ANNOUNCE_SOMPI = 100_000_000n;
 // Keeper replays: probed on TN10 (accepted down to 0.05 KAS); 0.1 = 2x margin.
 export const REPOST_SOMPI = 20_000_000n; // KV_REPOST_02: 0.2 KAS - a 0.1 KAS output alone hits the KIP-9 storage-mass limit
 
+// KV_ID_CHAIN: stamp MY OWN records with the next one-time hash link before signing.
+// The link sits inside the signed bytes - identity = signature + seed possession.
+// Records signed by another key (moderator cold key) are never stamped.
+async function _stamped<T extends { o: string }>(rec: T, myPubkey: string): Promise<T> {
+  try { return await require('./kv_id_chain').kvChainStamp(rec, myPubkey); } catch { return rec; }
+}
+
 export interface OwnerKeys {
   privateKeyHex: string;  // owner wallet key (signs txs AND records)
   pubkeyHex: string;      // 33-byte compressed hex
@@ -225,7 +232,7 @@ export async function publishContent(
   pledgeSompi: bigint,
 ) {
   const store = await storeActiveKeys(owner.privateKeyHex, storeNonce, owner.network); // KV_STORE_HASHED: new money parks behind a hash; live classic listings keep their address
-  const rec = signRecord(makeContentRecord(kind, owner.pubkeyHex, data), owner.privateKeyHex);
+  const rec = signRecord(await _stamped(makeContentRecord(kind, owner.pubkeyHex, data), owner.pubkeyHex), owner.privateKeyHex);
   const res = await sendKaspaViaRest({
     senderAddress: owner.address,
     recipientAddress: store.address,
@@ -240,7 +247,7 @@ export async function publishContent(
 
 /** Identity rides the owner's own address: self-send, no pledge needed. */
 export async function publishIdentity(owner: OwnerKeys, data: any) {
-  const rec = signRecord(makeContentRecord('identity', owner.pubkeyHex, data), owner.privateKeyHex);
+  const rec = signRecord(await _stamped(makeContentRecord('identity', owner.pubkeyHex, data), owner.pubkeyHex), owner.privateKeyHex);
   return sendKaspaViaRest({
     senderAddress: owner.address,
     recipientAddress: owner.address,
@@ -302,7 +309,7 @@ export async function announceBatch(owner: OwnerKeys, kind: string, items: any[]
   const out: any[] = [];
   const regAddr = registryAddress(String(kind), owner.network);
   for (let i = 0; i < items.length; i += 4) {
-    const rec = signRecord({ k: 'registry', v: 1, o: owner.pubkeyHex, t: Date.now(), d: { batch: items.slice(i, i + 4) } } as any, owner.privateKeyHex);
+    const rec = signRecord(await _stamped({ k: 'registry', v: 1, o: owner.pubkeyHex, t: Date.now(), d: { batch: items.slice(i, i + 4) } } as any, owner.pubkeyHex), owner.privateKeyHex);
     const res: any = await sendKaspaViaRest({
       senderAddress: owner.address,
       recipientAddress: regAddr,
@@ -329,7 +336,7 @@ export async function announceToRegistry(
   kind: string = 'store', // registry is per-KIND; category is payload metadata only
   extra?: { primaryLink?: string; configHash?: string; coords?: any; dkim?: boolean; dkimDomain?: string; age?: string }, // KV_DKIM_ANNOUNCE + KV_AGE_RATING
 ) {
-  const rec = signRecord(makeRegistryAnnounce(owner.pubkeyHex, storeAddress, name, category, extra), owner.privateKeyHex);
+  const rec = signRecord(await _stamped(makeRegistryAnnounce(owner.pubkeyHex, storeAddress, name, category, extra), owner.pubkeyHex), owner.privateKeyHex);
   const regAddr = registryAddress(kind, owner.network);
   const res = await sendKaspaViaRest({
     senderAddress: owner.address,
@@ -354,7 +361,7 @@ export async function announceToRegistry(
 // KV_MOD_EXTRA: optional { reason, evidenceHash, mod } on moderator delists
 // KV_COLD_SIGNER: optional signer - record signed by the cold mod key, dust paid by the wallet
 export async function delistFromRegistry(owner: OwnerKeys, head: string, kind: string = 'game', extra?: Record<string, any>, signer?: { privateKeyHex: string; pubkeyHex: string }) {
-  const rec = signRecord({ v: 1, k: 'delist', t: Date.now(), o: (signer && signer.pubkeyHex) || owner.pubkeyHex, d: { head, ...(extra || {}) } } as any, (signer && signer.privateKeyHex) || owner.privateKeyHex);
+  const rec = signRecord(await _stamped({ v: 1, k: 'delist', t: Date.now(), o: (signer && signer.pubkeyHex) || owner.pubkeyHex, d: { head, ...(extra || {}) } } as any, owner.pubkeyHex), (signer && signer.privateKeyHex) || owner.privateKeyHex);
   const regAddr = registryAddress(kind, owner.network);
   const res = await sendKaspaViaRest({
     senderAddress: owner.address,
@@ -370,7 +377,7 @@ export async function delistFromRegistry(owner: OwnerKeys, head: string, kind: s
 
 // KV_FLAGS_SEND: community flag (counted by readers if the signer is a listed publisher)
 export async function flagListing(owner: OwnerKeys, head: string, reason: string, kind: string = 'store') {
-  const rec = signRecord({ v: 1, k: 'flag', t: Date.now(), o: owner.pubkeyHex, d: { head, reason } } as any, owner.privateKeyHex);
+  const rec = signRecord(await _stamped({ v: 1, k: 'flag', t: Date.now(), o: owner.pubkeyHex, d: { head, reason } } as any, owner.pubkeyHex), owner.privateKeyHex);
   const regAddr = registryAddress(kind, owner.network);
   const res = await sendKaspaViaRest({
     senderAddress: owner.address,
@@ -386,7 +393,7 @@ export async function flagListing(owner: OwnerKeys, head: string, reason: string
 
 // Mod clear: flags older than this record stop counting (readers honor the mod key only)
 export async function clearFlags(owner: OwnerKeys, head: string, kind: string = 'store') {
-  const rec = signRecord({ v: 1, k: 'flagclear', t: Date.now(), o: owner.pubkeyHex, d: { head } } as any, owner.privateKeyHex);
+  const rec = signRecord(await _stamped({ v: 1, k: 'flagclear', t: Date.now(), o: owner.pubkeyHex, d: { head } } as any, owner.pubkeyHex), owner.privateKeyHex);
   const regAddr = registryAddress(kind, owner.network);
   const res = await sendKaspaViaRest({
     senderAddress: owner.address,
@@ -404,7 +411,7 @@ export async function clearFlags(owner: OwnerKeys, head: string, kind: string = 
 
 export async function publishDelist(owner: OwnerKeys, kind: KvKind, storeNonce: number) {
   const store = await storeListedKeys(owner.privateKeyHex, storeNonce, owner.network); // KV_STORE_HASHED + KV_SLOT_GEN: the delist must land where the listing lives
-  const rec = signRecord(makeDelist(kind, owner.pubkeyHex), owner.privateKeyHex);
+  const rec = signRecord(await _stamped(makeDelist(kind, owner.pubkeyHex), owner.pubkeyHex), owner.privateKeyHex);
   return sendKaspaViaRest({
     senderAddress: owner.address,
     recipientAddress: store.address,
@@ -479,7 +486,7 @@ export async function probePayloadLimit(owner: OwnerKeys, sizes: number[] = [500
 
 // KV_GRANT_SEND: board/item grant, signed by the game's publisher key (0.2 KAS)
 export async function grantAccess(dev: OwnerKeys, toPub: string, game: string, item: string, txid: string) {
-  const rec = signRecord({ v: 1, k: 'grant', t: Date.now(), o: dev.pubkeyHex, d: { game, item, to: toPub, txid } } as any, dev.privateKeyHex);
+  const rec = signRecord(await _stamped({ v: 1, k: 'grant', t: Date.now(), o: dev.pubkeyHex, d: { game, item, to: toPub, txid } } as any, dev.pubkeyHex), dev.privateKeyHex);
   const regAddr = registryAddress('game', dev.network);
   const res = await sendKaspaViaRest({
     senderAddress: dev.address,
@@ -499,7 +506,7 @@ export async function sendBoard(dev: OwnerKeys, toPub: string, game: string, ite
   const xo = String(toPub || '').replace(/^0[23]/, '').toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(xo)) throw new Error('bad buyer pubkey');
   const toAddr = deriveAddress(xo, dev.network as any);
-  const rec = signRecord({ v: 1, k: 'grant', t: Date.now(), o: dev.pubkeyHex, d: { game, item, to: toPub, quad, txid: proof } } as any, dev.privateKeyHex);
+  const rec = signRecord(await _stamped({ v: 1, k: 'grant', t: Date.now(), o: dev.pubkeyHex, d: { game, item, to: toPub, quad, txid: proof } } as any, dev.pubkeyHex), dev.privateKeyHex);
   const res: any = await sendKaspaViaRest({
     senderAddress: dev.address,
     recipientAddress: toAddr,

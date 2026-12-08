@@ -423,6 +423,7 @@ export async function kvLaneSeedScan(data: string, network: string): Promise<{ e
   if (!stored) {
     try { await kvHomeRescan(network, 40); } catch {}
     try { await require('./kv_savings_qr').sqRestoreSexitSet(); } catch {} // redeemed KVSQ3 slips rejoin the balance
+    try { await require('./kv_id_chain').kvChainRestoreSkip(); } catch {} // KV_ID_CHAIN: used-count unknowable on a new phone - burn a margin, never reuse a link
     return { imported: true };
   }
   try { await require('./kv_savings_qr').sqRestoreSexitSet(); } catch {}
