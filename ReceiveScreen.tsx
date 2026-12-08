@@ -214,11 +214,11 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
           </View>
 
           <View style={styles.infoBox}>
-            {recvSource === 'hot' && hashedAddr ? (
+            {((shownAddress || '').split(':')[1] || '')[0] === 'p' ? ( /* KV_VAULT_P2SH: any hidden address (hot or new vault) */
               <>
                 <Text style={styles.infoTitle}>Hidden Address</Text>
                 <Text style={styles.infoText}>
-                  This address shows only a hash on chain - no public key until the moment you spend. Your older kaspa:q address still works and its coins spend together with these.
+                  {'This address shows only a hash on chain - no public key until the moment you spend.' + (recvSource === 'hot' ? ' Your older kaspa:q address still works and its coins spend together with these.' : '')}
                 </Text>
               </>
             ) : (
