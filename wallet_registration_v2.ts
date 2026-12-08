@@ -756,6 +756,75 @@ export async function restoreWalletFromMnemonic(
 }
 
 // ============================================================================
+// KV_KEY_CARDS: restore a wallet from its RAW PRIVATE KEY (key-bound QR cards).
+// Mirrors restoreWalletFromMnemonic's writes exactly, minus the mnemonic: some
+// wallets' keys don't come from any re-derivable mnemonic (recipe drift across
+// app generations), so their cards carry the key itself. The stale kv_mnemonic
+// is cleared - words that don't restore this wallet must never look like its
+// backup again - and kv_key_cards_addr marks that key cards exist for it.
+// ============================================================================
+export async function restoreWalletFromPrivKey(
+  privateKeyHex: string,
+  network: 'mainnet' | 'testnet-10' | 'testnet-11' = 'testnet-10',
+): Promise<{ success: boolean; publicKey?: string; kaspaAddress?: string; error?: string }> {
+  try {
+    const priv = String(privateKeyHex || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(priv)) return { success: false, error: 'Not a valid key' };
+    const pubBytes = getPublicKey(hexToBytes(priv), true);
+    const publicKeyHex = bytesToHex(pubBytes);
+    const hrp = network.startsWith('testnet') ? 'kaspatest' : 'kaspa';
+    const kaspaAddress = kaspaAddressFromXOnly(pubBytes.slice(1), hrp);
+    // deterministic stand-in seed for stealth keys (the original creation seed is unknowable)
+    const seed = sha256(hexToBytes(priv));
+    await generateStealthKeys(seed);
+    // STASH GUARD: never silently overwrite a different wallet
+    const prevAddr = (await SecureStore.getItemAsync(STORE_KEYS.KASPA_ADDRESS)) || '';
+    if (prevAddr !== kaspaAddress) {
+      const prevPriv = await SecureStore.getItemAsync(STORE_KEYS.PRIVATE_KEY);
+      if (prevAddr || (prevPriv && prevPriv !== priv && (await walletKeysExist()))) {
+        await stashCurrentWallet('restoreWalletFromPrivKey', kaspaAddress);
+        console.log('[Restore] STASH-GUARD (key cards): stashed', prevAddr.slice(0, 22));
+      }
+    }
+    await SecureStore.setItemAsync(STORE_KEYS.PRIVATE_KEY, priv, { keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY });
+    await SecureStore.setItemAsync(STORE_KEYS.PUBLIC_KEY, publicKeyHex);
+    await SecureStore.setItemAsync(STORE_KEYS.KASPA_ADDRESS, kaspaAddress);
+    await SecureStore.setItemAsync(STORE_KEYS.MASTER_SEED, bytesToHex(seed), { keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY });
+    await SecureStore.setItemAsync(STORE_KEYS.REGISTRATION_STATUS, 'wallet_created');
+    await SecureStore.setItemAsync('kv_kdf_version', 'v2');
+    const existingStats = await AsyncStorage.getItem(STORE_KEYS.USER_STATS);
+    if (!existingStats) await AsyncStorage.setItem(STORE_KEYS.USER_STATS, JSON.stringify(createDefaultUserStats()));
+    // encrypted privkey block (identity_inscription_v6 compatibility)
+    let deviceEncKey = await SecureStore.getItemAsync('device_encryption_key');
+    if (!deviceEncKey) {
+      const randomBytes = await Crypto.getRandomBytesAsync(32);
+      deviceEncKey = Array.from(new Uint8Array(randomBytes), b => b.toString(16).padStart(2, '0')).join('');
+      await SecureStore.setItemAsync('device_encryption_key', deviceEncKey, { keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY });
+    }
+    const keyStream = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, deviceEncKey + priv);
+    const encryptedChars: string[] = [];
+    for (let i = 0; i < 64; i += 2) {
+      const privByte = parseInt(priv.slice(i, i + 2), 16);
+      const ksByte = parseInt(keyStream.slice(i % keyStream.length, (i % keyStream.length) + 2), 16);
+      encryptedChars.push((privByte ^ ksByte).toString(16).padStart(2, '0'));
+    }
+    await SecureStore.setItemAsync('kv_l1_privkey_enc', JSON.stringify({ privateKeyEnc: encryptedChars.join('') }), { keychainAccessible: SecureStore.WHEN_PASSCODE_SET_THIS_DEVICE_ONLY });
+    await SecureStore.setItemAsync('kaspa_address', kaspaAddress);
+    try { await SecureStore.deleteItemAsync('kaspa_address_tutorial'); } catch {}
+    try { await SecureStore.deleteItemAsync('kaspa_address_real'); } catch {}
+    await SecureStore.setItemAsync('kaspa_network', network);
+    try { await SecureStore.deleteItemAsync('kv_mnemonic'); } catch {}       // stale words = decoy backup; gone
+    await SecureStore.setItemAsync('kv_key_cards_addr', kaspaAddress);       // key cards exist for THIS wallet
+    await SecureStore.setItemAsync('kv_verified', 'true');
+    console.log('[restoreWalletFromPrivKey] Restored address:', kaspaAddress);
+    return { success: true, publicKey: publicKeyHex, kaspaAddress };
+  } catch (error) {
+    console.error('[restoreWalletFromPrivKey] failed:', error);
+    return { success: false, error: 'Wallet restore failed.' };
+  }
+}
+
+// ============================================================================
 // STEP 2: GENERATE DEVICE ATTESTATION
 // ============================================================================
 

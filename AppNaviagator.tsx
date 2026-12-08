@@ -973,14 +973,40 @@ export const AppNavigator: React.FC = () => {
         return;
       }
       const mnemonic = await SecureStore.getItemAsync('kv_mnemonic');
-      if (!mnemonic) {
-        setScreen('generate_vault'); // no seed on this wallet -> offer to mint a backable one
+      const pubHex = (await SecureStore.getItemAsync('kv_public_key')) || '';
+      const privHex = (await SecureStore.getItemAsync('kv_private_key')) || '';
+      const walletAddr = (await SecureStore.getItemAsync('kv_kaspa_address')) || (await SecureStore.getItemAsync('kaspa_address')) || '';
+      // KV_KEY_CARDS: cards must restore THIS wallet. If the stored words derive this
+      // wallet's key, split the words (portable, as always). If they don't - recipe
+      // drift, or no words at all - split the PRIVATE KEY itself in the same card
+      // format. Never again print word cards that are decoys for the live wallet.
+      let _useWords = false;
+      if (mnemonic && walletAddr) {
+        try {
+          const { previewAddressFromMnemonic } = require('./wallet_registration_v2');
+          const net = walletAddr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
+          const pv = await previewAddressFromMnemonic(mnemonic, net);
+          _useWords = !!pv?.address && pv.address.split(':')[1] === walletAddr.split(':')[1];
+        } catch {}
+      }
+      if (_useWords) {
+        const backup = createIdentityBoundBackup(mnemonic as string, pubHex, 4); // 2-of-4, identity-bound
+        setVaultWires(backup.wires);
+        setScreen('vault_backup');
         return;
       }
-      const pubHex = (await SecureStore.getItemAsync('kv_public_key')) || '';
-      const backup = createIdentityBoundBackup(mnemonic, pubHex, 4); // 2-of-4, identity-bound
-      setVaultWires(backup.wires);
-      setScreen('vault_backup');
+      if (/^[0-9a-f]{64}$/i.test(privHex)) {
+        const { createKeyBoundBackup } = require('./vault_generator');
+        const backup = createKeyBoundBackup(privHex, pubHex, 4); // 2-of-4, key-bound
+        try { await SecureStore.setItemAsync('kv_key_cards_addr', walletAddr); } catch {}
+        setVaultWires(backup.wires);
+        setScreen('vault_backup');
+        Alert.alert('Key cards', mnemonic
+          ? 'The 12 words on this phone do NOT restore this wallet (recipe drift), so these cards carry the wallet key itself. Any 2 of the 4 restore this exact wallet. Treat old word-based cards as void for this wallet.'
+          : 'This wallet has no seed words, so these cards carry the wallet key itself. Any 2 of the 4 restore this exact wallet.');
+        return;
+      }
+      setScreen('generate_vault'); // no key either -> offer to mint a backable wallet
     } catch (e: any) {
       Alert.alert('Backup error', e?.message || 'Could not create backup cards.');
     }
@@ -1489,6 +1515,25 @@ export const AppNavigator: React.FC = () => {
               const net: 'mainnet' | 'testnet-10' =
                 (knownAddr.startsWith('kaspa:') || knownNet === 'mainnet') ? 'mainnet' : 'testnet-10';
               console.log('[Restore] network:', net, 'from addr:', knownAddr.slice(0, 12) || 'none');
+              // ---- KV_KEY_CARDS: cards that carry the wallet key itself ----
+              if (mnemonic.startsWith('KVPK1|')) {
+                const _priv = mnemonic.slice(6).toLowerCase();
+                const { restoreWalletFromPrivKey } = await import('./wallet_registration_v2');
+                const _cur = (await SecureStore.getItemAsync('kv_private_key')) || '';
+                if (_cur && _cur.toLowerCase() === _priv) {
+                  try { await SecureStore.setItemAsync('kv_key_cards_addr', knownAddr); } catch {}
+                  Alert.alert('Already on this phone', 'These key cards restore the wallet already active here. Nothing was changed - the backup is confirmed working.');
+                  relockRef.current = false;
+                  setScreen('dashboard');
+                  return;
+                }
+                const r = await restoreWalletFromPrivKey(_priv, net);
+                if (!r.success) { Alert.alert('Restore failed', r.error || 'Could not restore from key cards.'); return; }
+                Alert.alert('Wallet restored ✓', 'Key cards restored:\n' + (r.kaspaAddress || '').slice(0, 28) + '…\n\nIf this wallet has a money seed, scan its seed card next (Receive -> Money seed) to bring back the hidden coins.');
+                relockRef.current = false;
+                setScreen((await kvWalletKeysExist()) ? 'kv_locked' : 'welcome');
+                return;
+              }
               // ---- VAULT-ROUTE: cards for the vault must never overwrite the main wallet ----
               const { previewAddressFromMnemonic } = await import('./wallet_registration_v2');
               const preview = await previewAddressFromMnemonic(mnemonic, net);

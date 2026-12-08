@@ -146,12 +146,18 @@ export async function broadcast(net: SqNet, tx: any, txId: string): Promise<{ ok
 /** Every Savings QR pays the hot wallet, so the hot wallet's backup cards must restore THAT wallet.
  *  '' = ok: a seed exists on this phone and it derives exactly the hot wallet address. */
 export async function sqHotBackupCheck(): Promise<string> {
-  const m = await SecureStore.getItemAsync('kv_mnemonic');
-  if (!m) return 'Your hot wallet has no backup seed on this phone, so backup cards cannot be made for it. Savings QR pays only the hot wallet, so it is off for this wallet.';
   const hot = await sqHotAddress();
+  // KV_KEY_CARDS: key-bound QR cards restore this exact wallet - that IS a backup,
+  // whatever the stored words derive to (recipe drift made word cards decoys).
+  try {
+    const kc = (await SecureStore.getItemAsync('kv_key_cards_addr')) || '';
+    if (kc && hot && kc.split(':')[1] === hot.split(':')[1]) return '';
+  } catch {}
+  const m = await SecureStore.getItemAsync('kv_mnemonic');
+  if (!m) return 'Your hot wallet has no backup on this phone yet. Make QR Backup Cards first (Profile -> Security & Backup) - Savings QR pays only the hot wallet, so it stays off until this wallet can be restored.';
   const { previewAddressFromMnemonic } = require('./wallet_registration_v2');
   const pv = await previewAddressFromMnemonic(m, sqActiveNet());
-  if (!pv?.address || !hot || pv.address.split(':')[1] !== hot.split(':')[1]) return 'Your backup seed does not restore this hot wallet (' + hot.slice(-6) + '). Do not use Savings QR until this is fixed.';
+  if (!pv?.address || !hot || pv.address.split(':')[1] !== hot.split(':')[1]) return 'Your backup seed does not restore this hot wallet (' + hot.slice(-6) + '). Make fresh QR Backup Cards (Profile -> Security & Backup) - they will carry the wallet key itself - then try again.';
   return '';
 }
 
@@ -170,6 +176,7 @@ export async function sqHotBackupDiag(): Promise<string> {
   lines.push('From this phone\'s key: ' + tail(pk ? fromPriv(pk) : ''));
   const m = (await SecureStore.getItemAsync('kv_mnemonic')) || '';
   lines.push('Seed words on phone: ' + (m ? m.trim().split(/\s+/).length + ' words' : 'none'));
+  lines.push('Key cards made for: ' + tail((await SecureStore.getItemAsync('kv_key_cards_addr')) || '')); // KV_KEY_CARDS
   if (m) {
     try { const { previewAddressFromMnemonic } = require('./wallet_registration_v2'); const pv = await previewAddressFromMnemonic(m, net); lines.push('Cards/seed restore to: ' + tail(pv?.address || '')); } catch { lines.push('Cards/seed restore to: (error)'); }
     for (const pass of ['', 'kasvillage']) {

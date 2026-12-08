@@ -149,6 +149,36 @@ export function createIdentityBoundBackup(
   return { wires, generation, threshold, total, bindingHex: bytesToHex(tag) };
 }
 
+// ---- KV_KEY_CARDS ----------------------------------------------------------
+// Some wallets' keys do not come from any mnemonic this app can re-derive
+// (recipe changes across app generations - Wayne's W2 hot wallet caught this:
+// its stored words derive OTHER addresses, so word-based cards were decoys).
+// For those wallets the cards carry the PRIVATE KEY ITSELF, wrapped as the
+// payload string 'KVPK1|<64-hex>' inside the SAME identity-bound Shamir wire
+// format. Old mnemonic cards keep working; recovery tells them apart by the
+// prefix - a mnemonic can never start with 'KVPK1|'.
+// ----------------------------------------------------------------------------
+export const KV_KEY_CARD_PREFIX = 'KVPK1|';
+
+/** Split [pubkeyTag || 'KVPK1|'+privHex] into identity-bound QR cards. */
+export function createKeyBoundBackup(
+  privateKeyHex: string,
+  publicKeyHex: string,
+  total: number,
+  generation = 1,
+  threshold = 2,
+): BackupResult {
+  const priv = String(privateKeyHex || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(priv)) throw new Error('refusing to back up: not a 64-hex private key');
+  const derivedPub = bytesToHex(getPublicKey(hexToBytes(priv), true));
+  const claimed = String(publicKeyHex || '').toLowerCase();
+  if (derivedPub.toLowerCase() !== claimed) throw new Error('refusing to back up: key does not match this wallet\'s public key');
+  const tag = pubkeyTag(derivedPub);
+  const secret = new Uint8Array([...tag, ...new TextEncoder().encode(KV_KEY_CARD_PREFIX + priv)]);
+  const { wires } = splitWithVerify(secret, threshold, total, generation, secureRandom);
+  return { wires, generation, threshold, total, bindingHex: bytesToHex(tag) };
+}
+
 /**
  * Reconstruct from scanned cards, peel the identity tag, and (optionally) verify
  * it against the wallet the recovered mnemonic derives to.
@@ -161,6 +191,13 @@ export function recoverIdentityBoundMnemonic(
   if (secret.length <= TAG_LEN) throw new Error('recovered data too short to contain a mnemonic');
   const tag = secret.slice(0, TAG_LEN);
   const mnemonic = new TextDecoder().decode(secret.slice(TAG_LEN));
+  // KV_KEY_CARDS: a key payload travels in the same channel, told apart by prefix
+  if (mnemonic.startsWith(KV_KEY_CARD_PREFIX)) {
+    if (!/^[0-9a-f]{64}$/i.test(mnemonic.slice(KV_KEY_CARD_PREFIX.length).trim())) {
+      throw new Error('recovered key payload is damaged - re-scan the cards');
+    }
+    return { mnemonic: mnemonic.trim(), bindingHex: bytesToHex(tag) };
+  }
   if (mnemonic.trim().split(/\s+/).length < 12) {
     throw new Error('recovered data is not a valid mnemonic (< 12 words)');
   }
@@ -177,6 +214,16 @@ export async function recoverAndVerify(
   network: 'mainnet' | 'testnet-10' | 'testnet-11' = require('./kv_net').KV_NET,
 ): Promise<BackableWallet> {
   const { mnemonic, bindingHex } = recoverIdentityBoundMnemonic(scannedWires);
+  // KV_KEY_CARDS: key payload - derive straight from the private key and assert the binding
+  if (mnemonic.startsWith(KV_KEY_CARD_PREFIX)) {
+    const priv = mnemonic.slice(KV_KEY_CARD_PREFIX.length).toLowerCase();
+    const pub = bytesToHex(getPublicKey(hexToBytes(priv), true));
+    const derivedTag = bytesToHex(pubkeyTag(pub));
+    if (derivedTag !== bindingHex) {
+      throw new Error('[BINDING-MISMATCH] recovered key derives pubkey tag ' + derivedTag + ' but cards are bound to ' + bindingHex + '. These cards do not restore this wallet.');
+    }
+    return { mnemonic, privateKeyHex: priv, publicKeyHex: pub, kaspaAddress: xOnlyToKaspaAddress(pub.slice(2), network) } as BackableWallet;
+  }
   const w = await deriveWallet(mnemonic, network);
   const derivedTag = bytesToHex(pubkeyTag(w.publicKeyHex));
   if (derivedTag !== bindingHex) {
