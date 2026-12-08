@@ -190,6 +190,7 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
 
   if (mode === 'add') return (
     <ScrollView contentContainerStyle={st.c}>
+      <TouchableOpacity onPress={() => setMode('home')} style={{ alignSelf: 'flex-start', paddingVertical: 4, paddingRight: 16, marginBottom: 4 }}><Text style={{ color: '#D4AF37', fontSize: 16, fontWeight: '700' }}>{'<'} Back</Text></TouchableOpacity>
       <Text style={st.t}>Add to vault</Text>
       <Text style={st.b}>Moves KAS from your hot wallet into printed Savings QRs. After you print and scan one back, the key is deleted: the paper is the only way to move these coins, and only into your hot wallet.</Text>
       <Text style={st.l}>Amount (KAS)</Text>
@@ -273,6 +274,8 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
 
   return (
     <ScrollView contentContainerStyle={st.c}>
+      {/* KV_SAVINGS_BACK: the only way out used to be a Close button BELOW every tracker row */}
+      <TouchableOpacity onPress={onClose} style={{ alignSelf: 'flex-start', paddingVertical: 4, paddingRight: 16, marginBottom: 4 }}><Text style={{ color: '#D4AF37', fontSize: 16, fontWeight: '700' }}>{'<'} Dashboard</Text></TouchableOpacity>
       <Text style={st.t}>Savings QR vault</Text>
       <Text style={st.big}>{fmt(total)} KAS</Text>
       <Text style={st.s}>{unspent.length} unspent QR{unspent.length === 1 ? '' : 's'} · spent so far: {fmt(rows.filter((r) => r.status === 'spent').reduce((a, r) => a + BigInt(r.outSompi), 0n))} KAS ({rows.filter((r) => r.status === 'spent').length})</Text>
