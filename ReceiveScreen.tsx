@@ -115,7 +115,13 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
   const handleShare = async () => {
     if (!shownAddress) return;
     if (isStreamer()) return;
-    await Share.share({ message: `My Kaspa address: ${shownAddress}` });
+    // KV_ADDR_PROOF: a hidden address carries a signed owner proof so the payer's phone can
+    // check your reputation by public key (Copy stays the plain address)
+    let proof = '';
+    if (recvSource === 'hot' && hashedAddr && shownAddress === hashedAddr) {
+      try { proof = (await require('./kv_home_lane').kvSignAddrProof(hashedAddr)) || ''; } catch {}
+    }
+    await Share.share({ message: `My Kaspa address: ${shownAddress}` + (proof ? `\n\nKasVillage owner proof (paste this whole message into Send):\n${proof}` : '') });
   };
 
   const shownAddress = recvSource === 'vault' ? (vaultAddr || address) : (hashedAddr || address); // KV_HOME_LANE: hot receives behind a hash

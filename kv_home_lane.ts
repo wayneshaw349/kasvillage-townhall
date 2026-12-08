@@ -253,3 +253,41 @@ export async function kvFetchWalletTxs(identityAddr: string, network: string, li
   const txs = Array.from(byId.values()).sort((a, b) => Number(b.block_time || 0) - Number(a.block_time || 0));
   return { txs, mine, partial };
 }
+
+// ----------------------------------------------------------------------------
+// KV_ADDR_PROOF: a hidden address can't be traced back to its owner (that's the point), so
+// the owner PROVES it: "KVHA1|<hidden address>|<identity x-only pubkey>|<schnorr sig>".
+// The sender's phone verifies the signature, then runs flag + escrow-history checks on the
+// owner's PUBLIC address (derived from the pubkey) instead of the blank hidden address.
+// ----------------------------------------------------------------------------
+const _proofMsg = (addr: string, xonly: string) => sha256(utf8ToBytes('KVHA1|' + addr + '|' + xonly.toLowerCase()));
+
+/** Sign "this hidden address is mine" with the identity key. */
+export async function kvSignAddrProof(addr: string): Promise<string | null> {
+  const id = await _identity();
+  if (!id) return null;
+  const sig = bytesToHex(schnorr.sign(_proofMsg(addr, id.xonly), hexToBytes(id.privHex)));
+  return 'KVHA1|' + addr + '|' + id.xonly + '|' + sig;
+}
+
+/** Find + verify a proof anywhere in pasted text. Returns the proven address and owner. */
+export function kvParseAddrProof(text: string): { address: string; xonly: string; publicAddress: string } | null {
+  const m = String(text || '').match(/KVHA1\|(kaspa(?:test)?:[a-z0-9]+)\|([0-9a-f]{64})\|([0-9a-f]{128})/i);
+  if (!m) return null;
+  const [, address, xonlyRaw, sig] = m;
+  const xonly = xonlyRaw.toLowerCase();
+  try {
+    if (!schnorr.verify(hexToBytes(sig), _proofMsg(address, xonly), hexToBytes(xonly))) return null;
+    const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+    const publicAddress = kaspaAddressFromXOnly(hexToBytes(xonly), address.split(':')[0]);
+    return { address, xonly, publicAddress };
+  } catch { return null; }
+}
+
+/** Is `addr` one of THIS wallet's addresses (public identity or any hidden lane)? */
+export async function kvIsMyWalletAddr(addr: string): Promise<boolean> {
+  if (!addr) return false;
+  if (await _isIdentityAddr(addr)) return true;
+  const net = String(addr).startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
+  try { return (await kvWalletHistoryAddrs(net, 64, 64)).includes(addr); } catch { return false; }
+}

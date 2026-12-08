@@ -9,7 +9,22 @@ const KNOWN_KEY = 'kv_sim_known';
 export interface SimTx {
   requester: string; from: string; to: string; amountSompi: bigint; changeSompi: bigint; feeSompi: bigint;
   walletSompi: bigint; payloadHex: string; inputs: number; prepareOnly: boolean;
+  // KV_HOME_LANE (hybrid wallet): set by the sender when it knows them
+  selfOwned?: boolean;      // `to` is one of YOUR addresses (public or hidden) - a move, not a payment
+  hiddenInputs?: number;    // how many of the spent coins came from hidden addresses
+  changeHidden?: boolean;   // change goes to a fresh hidden address
+  refilledSompi?: bigint;   // hidden coins moved to your public address first (public-proof txs)
 }
+
+// KV_ADDR_PROOF: owner proofs the user pasted (hidden address -> owner's public address)
+const PROOF_KEY = 'kv_sim_addr_proofs';
+export async function rememberAddrProof(address: string, publicAddress: string): Promise<void> {
+  try { const m = JSON.parse((await AsyncStorage.getItem(PROOF_KEY)) || '{}'); m[address] = publicAddress; await AsyncStorage.setItem(PROOF_KEY, JSON.stringify(m)); } catch {}
+}
+async function provenOwner(address: string): Promise<string | null> {
+  try { const m = JSON.parse((await AsyncStorage.getItem(PROOF_KEY)) || '{}'); return m[address] || null; } catch { return null; }
+}
+const isHidden = (a: string) => (String(a || '').split(':')[1] || '')[0] === 'p';
 
 const kas = (s: bigint) => (Number(s) / 1e8).toLocaleString(undefined, { maximumFractionDigits: 4 });
 const body = (a: string) => String(a || '').split(':').pop() || '';
@@ -73,7 +88,10 @@ export async function rememberRecipient(addr: string): Promise<void> {
 
 export async function simulate(tx: SimTx): Promise<{ lines: string[]; red: string[]; amber: string[] }> {
   const red: string[] = [], amber: string[] = [];
-  const toSelf = tx.to === tx.from;
+  const toSelf = tx.to === tx.from || !!tx.selfOwned; // KV_HOME_LANE: any of your own addresses is "yourself"
+  // KV_ADDR_PROOF: a hidden recipient's history lives at its owner's PUBLIC address
+  const owner = !toSelf && isHidden(tx.to) ? await provenOwner(tx.to) : null;
+  const checkAddr = owner || tx.to;
   const k = await known();
   if (!toSelf && !k.includes(tx.to)) {
     const b = body(tx.to);
@@ -84,12 +102,16 @@ export async function simulate(tx: SimTx): Promise<{ lines: string[]; red: strin
   if (!toSelf) {
     const fl = await flaggedAddrs();
     if (fl[tx.to]) red.push('FLAGGED ADDRESS: this address is linked to flagged activity - ' + fl[tx.to].why + '.');
-    const eh = await escrowHistory(tx.to);
+    else if (owner && fl[owner]) red.push('FLAGGED OWNER: this hidden address belongs to ' + owner.slice(0, 14) + '…, which is linked to flagged activity - ' + fl[owner].why + '.');
+    const eh = await escrowHistory(checkAddr);
     if (eh && eh.total > 0) {
       const tr = require('./snail_rule').trustFromStats({ successes: eh.settled, deadlocks: eh.bad });
       if (tr.snail) red.push('BAD DEAL HISTORY: only ' + Math.round(tr.pComplete * 100) + '% of this address\'s escrow deals finished (' + eh.settled + ' settled, ' + eh.bad + ' deadlocked).');
       else if (eh.bad >= 2) amber.push('This address has ' + eh.bad + ' deadlocked escrow deals on record.');
     }
+  }
+  if (!toSelf && isHidden(tx.to) && !owner && !tx.payloadHex && !tx.prepareOnly) {
+    amber.push('Hidden address: it shows only a hash, so its owner\'s deal history can\'t be checked. If it\'s a KasVillage user, ask them to Share their address (it includes an owner proof) and paste that whole message here.');
   }
   const spend = tx.amountSompi + tx.feeSompi;
   if (!toSelf && tx.walletSompi > 0n && spend * 2n > tx.walletSompi) amber.push('This sends more than half of your balance.');
@@ -102,8 +124,11 @@ export async function simulate(tx: SimTx): Promise<{ lines: string[]; red: strin
   const lines = [
     'Requested by: ' + tx.requester,
     (toSelf ? 'Move ' : 'Send ') + kas(tx.amountSompi) + ' KAS → ' + (toSelf ? 'yourself' : shortTo),
-    tx.changeSompi > 0n ? 'Change back to you: ' + kas(tx.changeSompi) + ' KAS' : 'No change output',
-    'Network fee: ' + kas(tx.feeSompi) + ' KAS (' + tx.inputs + ' coin' + (tx.inputs === 1 ? '' : 's') + ' spent)',
+    ...(owner ? ['Owner proven: ' + (streamer ? require('./streamer_mode').maskAddr(owner) : owner.slice(0, 18) + '…' + owner.slice(-6)) + ' (checked by public key)'] : []),
+    tx.changeSompi > 0n ? 'Change back to you: ' + kas(tx.changeSompi) + ' KAS' + (tx.changeHidden ? ' (to a fresh hidden address)' : '') : 'No change output',
+    'Network fee: ' + kas(tx.feeSompi) + ' KAS (' + tx.inputs + ' coin' + (tx.inputs === 1 ? '' : 's') + ' spent'
+      + (tx.hiddenInputs ? ': ' + (tx.inputs - tx.hiddenInputs) + ' public, ' + tx.hiddenInputs + ' hidden' : '') + ')',
+    ...(tx.refilledSompi && tx.refilledSompi > 0n ? ['Paid from your public address so others can verify it (' + kas(tx.refilledSompi) + ' KAS moved there from hidden coins first)'] : []),
     'Attached data: ' + pd,
     'Your balance after: ' + (streamer ? '••• KAS' : '≈ ' + kas(after > 0n ? after : 0n) + ' KAS'),
   ];
@@ -127,6 +152,6 @@ export async function confirmSimulatedTx(tx: SimTx): Promise<boolean> {
   });
   let ok = await ask('🔍 Transaction simulation', msg, red.length ? 'Send anyway' : 'Sign & send');
   if (ok && red.length) ok = await ask('Are you sure?', 'The simulation found a serious warning:\n\n' + red.join('\n') + '\n\nOnly continue if you are certain this address is correct.', 'Yes, send');
-  if (ok && tx.to !== tx.from) await rememberRecipient(tx.to);
+  if (ok && tx.to !== tx.from && !tx.selfOwned) await rememberRecipient(tx.to);
   return ok;
 }

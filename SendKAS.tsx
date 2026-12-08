@@ -289,6 +289,16 @@ export const SendKAS: React.FC<SendKASProps> = ({
         setIsResolving(false);
         return;
       }
+      // KV_ADDR_PROOF: a pasted KasVillage share message - verify the owner proof, send to its address
+      if (/KVHA1\|/.test(recipientInput)) {
+        const _pf = require('./kv_home_lane').kvParseAddrProof(recipientInput);
+        if (!_pf) { setError('That owner proof does not check out - do not trust this address.'); setResolved(null); setIsResolving(false); return; }
+        try { await require('./tx_preview').rememberAddrProof(_pf.address, _pf.publicAddress); } catch {}
+        setRecipientInput(_pf.address);
+        setResolved({ type: 'address', address: _pf.address });
+        setIsResolving(false);
+        return;
+      }
       if (isValidKaspaAddress(recipientInput)) {
         setResolved({ type: 'address', address: recipientInput });
         setIsResolving(false);

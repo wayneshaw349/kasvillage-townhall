@@ -480,7 +480,7 @@ async function _kvLanded(network: string, txid: string): Promise<boolean> {
 
 // KV_PUBLIC_PROOF: make sure the public identity address can fund `amount` (+1 KAS fee/payload
 // buffer) on its own; if not, move the gap (+ the working float) from hidden lane coins.
-async function _kvRefillIdentity(params: any): Promise<{ ok: boolean; error?: string } | null> {
+async function _kvRefillIdentity(params: any): Promise<{ ok: boolean; error?: string; moved?: bigint } | null> {
   const { senderAddress, network } = params;
   const r = await fetch(`${API_BASES[network as KaspaNetwork]}/addresses/${senderAddress}/utxos`);
   if (!r.ok) return { ok: false, error: 'Could not read your public address (' + r.status + ') - nothing was sent.' };
@@ -503,7 +503,7 @@ async function _kvRefillIdentity(params: any): Promise<{ ok: boolean; error?: st
   for (const top of [need - have + KV_FLOAT_SOMPI, need - have]) {
     console.log('[REST-TX] public-proof refill: moving', Number(top) / 1e8, 'KAS from hidden addresses to', String(senderAddress).slice(0, 22));
     const res = await sendKaspaViaRest({ senderAddress, recipientAddress: senderAddress, amountSompi: top, privateKeyHex: params.privateKeyHex, network, _laneRefill: true });
-    if (res.success) return { ok: true };
+    if (res.success) return { ok: true, moved: top };
     last = String(res.error || '');
   }
   return { ok: false, error: 'Could not move hidden coins to your public address for this ' + (params.fundingAgrId ? 'agreement funding' : 'listing') + ' - nothing was sent. ' + last };
@@ -553,9 +553,11 @@ export async function sendKaspaViaRest(params: {
     // when the float is short, hidden coins are first moved to the public address (one
     // internal transfer, chained so this tx can use it immediately).
     const _pub = !!_lane && !params._laneRefill && ((!!payload && payload.length > 0) || !!params.fundingAgrId);
+    let _refilled = 0n;
     if (_pub) {
       const _rf = await _kvRefillIdentity(params);
       if (_rf && !_rf.ok) return { success: false, error: _rf.error };
+      if (_rf && _rf.moved) _refilled = _rf.moved;
     }
     // 1. Fetch raw UTXOs from L1 + filter through UTXO ledger
     const resp = await fetch(`${API_BASES[network]}/addresses/${senderAddress}/utxos`);
@@ -790,7 +792,12 @@ export async function sendKaspaViaRest(params: {
     // [KV_TX_SIM] simulate before signing (opt-in user-facing sends only)
     if (params.preview) {
       let _wt = 0n; for (const u of utxos) _wt += BigInt(u.utxoEntry?.amount || (u as any).amount || '0');
-      const _ok = await require('./tx_preview').confirmSimulatedTx({ requester: String(params.preview), from: senderAddress, to: recipientAddress, amountSompi: sendAmount, changeSompi: (change > 0n && _finalPlan.keepChange) ? change : 0n, feeSompi: fee, walletSompi: _wt, payloadHex: payload || '', inputs: selectedUtxos.length, prepareOnly: !!params.prepareOnly });
+      // KV_HOME_LANE: tell the simulation what the hybrid wallet is really doing
+      let _selfOwned = recipientAddress === senderAddress;
+      if (!_selfOwned && _lane) { try { _selfOwned = _lane.addrSet.has(recipientAddress) || await require('./kv_home_lane').kvIsMyWalletAddr(recipientAddress); } catch {} }
+      const _hiddenIn = _lane ? selectedUtxos.filter((u: any) => u.address && u.address !== senderAddress).length : 0;
+      const _ok = await require('./tx_preview').confirmSimulatedTx({ requester: String(params.preview), from: senderAddress, to: recipientAddress, amountSompi: sendAmount, changeSompi: (change > 0n && _finalPlan.keepChange) ? change : 0n, feeSompi: fee, walletSompi: _wt, payloadHex: payload || '', inputs: selectedUtxos.length, prepareOnly: !!params.prepareOnly,
+        selfOwned: _selfOwned, hiddenInputs: _hiddenIn, changeHidden: _chgAddr !== senderAddress, refilledSompi: _refilled });
       if (!_ok) return { success: false, error: 'Cancelled after simulation - nothing was sent' };
     }
 
