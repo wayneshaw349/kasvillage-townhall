@@ -2349,6 +2349,16 @@ export default function VillageMailbox() {
                                       <Text style={{ fontSize: rs.font(10), fontWeight: '700', color: '#2563eb', marginTop: 3 }}>🔎 Compare prices</Text>
                                     </TouchableOpacity>
                                   ) : null}
+                                  {/* KV_ITEM_PHOTO: make the per-item post link VISIBLE (the card was tappable but said nothing) */}
+                                  {it.socialUrl && require('./kv_link_whitelist').isWhitelistedUrl(String(it.socialUrl)) ? (() => {
+                                    const u = String(it.socialUrl).toLowerCase();
+                                    const lab = u.includes('instagram') ? '📸 See photo on Instagram' : u.includes('tiktok') ? '🎵 See it on TikTok' : u.includes('pinterest') || u.includes('pinimg') ? '📌 See photo on Pinterest' : u.includes('etsy') ? '🛍️ See it on Etsy' : u.includes('youtu') ? '▶️ Watch on YouTube' : u.includes('facebook') ? '📘 See it on Facebook' : '🔗 See photo';
+                                    return (
+                                      <TouchableOpacity onPress={() => require('./kv_link_whitelist').openWhitelisted(it.socialUrl)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                                        <Text style={{ fontSize: rs.font(10), fontWeight: '700', color: '#db2777', marginTop: 3, textAlign: cols > 1 ? 'center' : 'left' }}>{lab}</Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })() : null}
                                 </View>
                               </TouchableOpacity>
                             ))}

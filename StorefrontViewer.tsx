@@ -801,7 +801,10 @@ interface StashItemCardProps {
   item: any;
 }
 
-const StashItemCard: React.FC<StashItemCardProps> = ({ item }) => {
+const StashItemCard: React.FC<StashItemCardProps> = ({ item: rawItem }) => {
+  // KV_ITEM_PHOTO: the Workspace editor saves the per-item post link as `socialUrl`;
+  // this viewer only read `visualsUrl`, so the link never showed. Accept both.
+  const item = { ...rawItem, visualsUrl: rawItem?.visualsUrl || rawItem?.socialUrl };
   const platform = item.visualsPlatform || getPlatformFromUrl(item.visualsUrl);
   const platformStyle = platform ? PLATFORM_STYLES[platform] : null;
   
