@@ -1225,6 +1225,8 @@ export function buildSellerRefund(params: {
   fundDAA: bigint;
   N: bigint;              // timeout window in DAA (from proposal)
   agrId: string;
+  refundTo?: string;      // KV_DEAL_KEYS: the seller's IDENTITY key - the refund must pay a
+                          // watched address even when the ceremony runs on one-time keys
 }): { template: TxTemplate; templateB64: string; nonces: FrostNonce[]; sighashes: string[] } {
   return buyerBuildTemplate({
     privateKeyHex: params.sellerPrivKeyHex,
@@ -1236,6 +1238,7 @@ export function buildSellerRefund(params: {
     releaseMode: 'refund',
     lockTime: params.fundDAA + params.N,
     agrId: params.agrId,
+    outA: params.refundTo,
   });
 }
 
@@ -1253,6 +1256,8 @@ export function buyerBuildTemplate(params: {
   lockTime?: bigint;
   payoutA?: string;   // KV_PAYOUT_HOME: buyer-slot KVHA1 declaration
   payoutB?: string;   // KV_PAYOUT_HOME: seller-slot KVHA1 declaration
+  outA?: string;      // KV_DEAL_KEYS: buyer-slot OUTPUT key (identity xonly) when the ceremony runs on one-time keys
+  outB?: string;      // KV_DEAL_KEYS: seller-slot OUTPUT key - payouts must never land on a throwaway ceremony key
 }): {
   template: TxTemplate;
   templateB64: string;
@@ -1279,14 +1284,18 @@ export function buyerBuildTemplate(params: {
     generateNonce(params.privateKeyHex, params.buyerPubkey, params.sellerPubkey, params.counter)
   );
 
+  // KV_DEAL_KEYS: when the ceremony runs on one-time keys, the OUTPUTS still pay the
+  // parties' identity keys (or declared homes) - never the throwaway ceremony keys.
+  const outAX = params.outA ? (params.outA.length === 66 ? params.outA.slice(2) : params.outA) : buyerXOnly;
+  const outBX = params.outB ? (params.outB.length === 66 ? params.outB.slice(2) : params.outB) : sellerXOnly;
   // KV_PAYOUT_HOME: honor verified declarations only; refund templates stay classic
   // (they are built before funding and pay the refunder's own collateral back).
-  const pdA = mode === 'refund' ? null : kvPayoutScript(params.payoutA, buyerXOnly);
-  const pdB = mode === 'refund' ? null : kvPayoutScript(params.payoutB, sellerXOnly);
+  const pdA = mode === 'refund' ? null : kvPayoutScript(params.payoutA, outAX);
+  const pdB = mode === 'refund' ? null : kvPayoutScript(params.payoutB, outBX);
   const { outputs } = computeReleaseOutputs(
     mode, totalIn, fee,
     params.buyerAmountSompi, sellerDeposit,
-    buyerXOnly, sellerXOnly,
+    outAX, outBX,
     undefined,
     pdA ? pdA.scriptHex : undefined,
     pdB ? pdB.scriptHex : undefined,
@@ -1344,6 +1353,8 @@ export function sellerSignTemplate(params: {
   expectedBuyerAmountSompi?: bigint;
   expectedSellerAmountSompi?: bigint;
   usdMinSellerSompi?: bigint;   // KV_USD_DEAL
+  myOutXOnly?: string;          // KV_DEAL_KEYS: my IDENTITY key for the "pays me" check when
+  buyerOutXOnly?: string;       //   the ceremony keys are one-time; same for the buyer's output
 }): {
   response: SellerResponse;
   responseB64: string;
@@ -1362,9 +1373,13 @@ export function sellerSignTemplate(params: {
     return { error: 'This template uses the old one-nonce signing. Both of you need the latest KasVillage - ask your counterparty to update and build a fresh template.' };
   }
 
+  // KV_DEAL_KEYS: outputs pay IDENTITY keys (or declared homes) even when the
+  // ceremony signs with one-time keys - verify "pays me" against the right key.
+  const _myOut = params.myOutXOnly || sellerPubkey;
   const sellerXOnly =
-    sellerPubkey.length === 66 ? sellerPubkey.slice(2) : sellerPubkey;
-  const buyerXOnlyForCheck = buyerPubkey.length === 66 ? buyerPubkey.slice(2) : buyerPubkey;
+    _myOut.length === 66 ? _myOut.slice(2) : _myOut;
+  const _buyOut = params.buyerOutXOnly || buyerPubkey;
+  const buyerXOnlyForCheck = _buyOut.length === 66 ? _buyOut.slice(2) : _buyOut;
   const verification = verifyTemplate(template, sellerXOnly,
     (params.expectedBuyerAmountSompi !== undefined || params.expectedSellerAmountSompi !== undefined)
       ? { buyerXOnly: buyerXOnlyForCheck || undefined, buyerAmountSompi: params.expectedBuyerAmountSompi, sellerAmountSompi: params.expectedSellerAmountSompi, usdMinSellerSompi: params.usdMinSellerSompi }
@@ -1568,6 +1583,8 @@ export function cosignRefundTemplate(params: {
   counter: number;
   template: TxTemplate;
   expected: { predictedTxId: string; escrowScript: string; N: bigint; currentDAA: bigint; slackDAA?: bigint; minRemainingDAA?: bigint };
+  funderOutXOnly?: string; // KV_DEAL_KEYS: the funder's IDENTITY key the refund output must pay
+                           // (the ceremony funderPubkey may be a one-time deal key)
 }): { response: SellerResponse; responseB64: string } | { error: string } {
   const { privateKeyHex, myPubkey, funderPubkey, counter, template } = params;
 
@@ -1580,7 +1597,8 @@ export function cosignRefundTemplate(params: {
     return { error: 'This refund template uses the old one-nonce signing. Both of you need the latest KasVillage - update and re-accept.' };
   }
 
-  const funderXOnly = funderPubkey.length === 66 ? funderPubkey.slice(2) : funderPubkey;
+  const _fOut = params.funderOutXOnly || funderPubkey;
+  const funderXOnly = _fOut.length === 66 ? _fOut.slice(2) : _fOut;
   const v = verifyRefundTemplate(template, funderXOnly, params.expected);
   if (!v.valid) return { error: v.error || 'Refund verification failed' };
 

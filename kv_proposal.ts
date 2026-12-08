@@ -49,6 +49,7 @@ export interface KVProposal {
   timeoutN?: number;          // refund timeout in DAA blocks (buyer sets)
   agreementType?: 'simple' | 'trade'; // simple = collateral (return-both on fulfill); trade = payout to seller
   escrowForm?: 'p2sh' | 'p2pk';       // KV_ESCROW_P2SH: which escrow form the buyer derived (hashed vs classic)
+  dealKey?: string;                   // KV_DEAL_KEYS: buyer's one-time-key token (KVDK1...), rides the signed body
   valid?: boolean;
   error?: string;
 }
@@ -70,12 +71,16 @@ export function generateProposal(params: {
   timeoutN?: number;
   agreementType?: 'simple' | 'trade';
   escrowForm?: 'p2sh' | 'p2pk';   // KV_ESCROW_P2SH: travels in the signed body so the seller derives the same form
+  dealKey?: string;               // KV_DEAL_KEYS: buyer's KVDK1 token (base64-wrapped in the body; it contains pipes)
 }): string {
   const desc = (params.description || 'Agreement').replace(/[|\n\r]/g, ' ').trim();
 
+  /* KV_DEAL_KEYS v4: parts[16] = base64(KVDK1 token) or '', sig moves to parts[17].
+     Emitted ONLY when a token exists, so phones without seeds keep producing v3 pastes. */
+  const _dkB64 = (() => { try { return params.dealKey && params.dealKey.startsWith('KVDK1|') ? btoa(params.dealKey) : ''; } catch { return ''; } })();
   const _body = ['KV', params.agrId, params.buyerAddress, params.sellerAddress,
     params.buyerAmountSompi.toString(), params.sellerAmountSompi.toString(),
-    params.network, params.buyerR, params.verificationCode, desc, (params as any).buyerPubkey || '', String((params as any).frostCounter ?? ''), (params as any).sellerPubkey || '', String((params as any).timeoutN ?? ''), ((params as any).agreementType === 'simple' ? 'simple' : 'trade'), ((params as any).escrowForm === 'p2sh' ? 'p2sh' : 'p2pk')].join('|');
+    params.network, params.buyerR, params.verificationCode, desc, (params as any).buyerPubkey || '', String((params as any).frostCounter ?? ''), (params as any).sellerPubkey || '', String((params as any).timeoutN ?? ''), ((params as any).agreementType === 'simple' ? 'simple' : 'trade'), ((params as any).escrowForm === 'p2sh' ? 'p2sh' : 'p2pk'), ...(_dkB64 ? [_dkB64] : [])].join('|');
   let _sig = '';
   try {
     if ((params as any).buyerPrivKeyHex) {
@@ -110,8 +115,11 @@ export function parseProposal(text: string): KVProposal | null {
   const _p15 = parts[15] || '';
   const _hasForm = _hasType && (_p15 === 'p2sh' || _p15 === 'p2pk');
   proposal.escrowForm = _hasForm ? (_p15 as 'p2sh' | 'p2pk') : undefined;
-  const _sig = _hasForm ? (parts[16] || '') : (_hasType ? (parts[15] || '') : _p14);
-  const _bodyOnly = parts.slice(1, _hasForm ? 16 : (_hasType ? 15 : 14)).join('|');
+  /* KV_DEAL_KEYS v4: 18 parts = parts[16] is base64(KVDK1 token), sig at parts[17]. */
+  const _hasDk = _hasForm && parts.length >= 18;
+  if (_hasDk) { try { const _t = atob(parts[16] || ''); if (_t.startsWith('KVDK1|')) proposal.dealKey = _t; } catch {} }
+  const _sig = _hasDk ? (parts[17] || '') : (_hasForm ? (parts[16] || '') : (_hasType ? (parts[15] || '') : _p14));
+  const _bodyOnly = parts.slice(1, _hasDk ? 17 : (_hasForm ? 16 : (_hasType ? 15 : 14))).join('|');
 
   proposal.buyerPubkey = proposal.buyerPubkeyRaw || addressToPubkey(proposal.buyerAddress);
   proposal.sellerPubkey = sellerPubkeyRaw || addressToPubkey(proposal.sellerAddress);

@@ -427,6 +427,8 @@ interface Contract {
   releaseTxId?: string;
   releaseExplorerUrl?: string;
   arweaveTxId?: string;
+  buyerDealPub?: string;   // KV_DEAL_KEYS: one-time ceremony keys (compressed hex) when the deal runs on them
+  sellerDealPub?: string;
   // New FROST fields
   verificationCode?: string;
   exchangeMethod?: ExchangeMethod;
@@ -438,6 +440,22 @@ interface Contract {
 // seller: parsed N); description is the proposal's description text (buyer appends the
 // ' - Ship to:' suffix exactly as the proposal did; the seller's itemDescription already holds
 // the full proposal text). A resumed seller whose description fell back to the agrId binds ''.
+// KV_DEAL_KEYS: the ceremony keys for an agreement. Null = static mode (today's flow).
+// In deal mode my own one-time priv re-derives from seed + agrId, so a restored phone
+// must scan its seed card before it can sign - we THROW with that message rather than
+// silently falling back to static keys (which would derive the wrong escrow).
+async function kvCeremony(agrId: string, c: Contract): Promise<null | { buyerPub: string; sellerPub: string; myPriv: string }> {
+  let b = String((c as any).buyerDealPub || ''), sp = String((c as any).sellerDealPub || '');
+  if (!b || !sp) { try { const j = JSON.parse((await SecureStore.getItemAsync('kv_dealpubs_' + agrId)) || 'null'); if (j && j.b && j.s) { b = String(j.b); sp = String(j.s); } } catch {} }
+  if (!b || !sp) return null;
+  const DK = require('./kv_deal_keys');
+  const mine = await DK.kvDealKey(agrId);
+  if (!mine) throw new Error('This agreement runs on one-time keys derived from your money seed, but the seed is not active on this phone. Scan your seed card (Receive -> Money seed), then try again. Nothing was signed.');
+  const mx = String(mine.pubkeyHex).toLowerCase();
+  if (mx !== b.toLowerCase() && mx !== sp.toLowerCase()) throw new Error('Your seed does not produce either of this agreement\'s one-time keys - wrong seed card for this deal. Nothing was signed.');
+  return { buyerPub: b, sellerPub: sp, myPriv: mine.privateKeyHex };
+}
+
 function kvStatTimeoutN(c: Contract): number {
   const n = Number(c.timeoutN || 0);
   return n > 0 ? Math.floor(n) : Math.floor((c.timeoutMinutes || 5) * DAA_PER_MIN);
@@ -2604,6 +2622,10 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
           if (_d) _paDecl = _d;
         }
       } catch {}
+      // KV_DEAL_KEYS: one-time ceremony keys when this deal was set up with them
+      let _ck: null | { buyerPub: string; sellerPub: string; myPriv: string } = null;
+      try { _ck = await kvCeremony(contract.agreementId || '', contract); }
+      catch (_ce: any) { Alert.alert('Seed Needed', String(_ce?.message || _ce)); setIsLoading(false); return; }
       const apiBase = network.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
       const utxoResp = await fetch(apiBase + '/addresses/' + contract.frostData.address + '/utxos');
       const utxos = await utxoResp.json();
@@ -2639,9 +2661,9 @@ const { template: _cTmpl, description: _cDesc, nonces: _cNonces } = buildRelease
           mode: (_usdT ? 'usd' : releaseMode) as any,
           ...(_usdT ? { usdSellerOwedSompi: _usdOwed, usdPrice: _usdPx } : {}),
           payoutA: _paDecl, payoutB: _pbDecl, // KV_PAYOUT_HOME
-privateKeyHex: wallet.privKeyHex,
-buyerPubkey: contract.buyerPubkey || '',
-sellerPubkey: contract.sellerPubkey || '',
+privateKeyHex: _ck ? _ck.myPriv : wallet.privKeyHex, // KV_DEAL_KEYS: sign with the one-time key
+buyerPubkey: _ck ? _ck.buyerPub : (contract.buyerPubkey || ''),
+sellerPubkey: _ck ? _ck.sellerPub : (contract.sellerPubkey || ''),
 counter: contract.frostData?.frostCounter || 0,
 agrId: contract.agreementId || '',
         });
@@ -2658,9 +2680,10 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
         return;
       }
       const result = buyerBuildTemplate({
-        privateKeyHex: wallet.privKeyHex,
-        buyerPubkey: contract.buyerPubkey || '',
-        sellerPubkey: contract.sellerPubkey || '',
+        privateKeyHex: _ck ? _ck.myPriv : wallet.privKeyHex, // KV_DEAL_KEYS
+        buyerPubkey: _ck ? _ck.buyerPub : (contract.buyerPubkey || ''),
+        sellerPubkey: _ck ? _ck.sellerPub : (contract.sellerPubkey || ''),
+        outA: contract.buyerPubkey || '', outB: contract.sellerPubkey || '', // outputs pay IDENTITY keys (or declared homes)
         counter: contract.frostData?.frostCounter || 0,
         utxos: utxos.map((u: any) => ({ txId: u.outpoint.transactionId, index: u.outpoint.index, amount: u.utxoEntry.amount, scriptPubKey: u.utxoEntry.scriptPublicKey.scriptPublicKey })),
         buyerAmountSompi: BigInt(Math.round(contract.itemPriceKas * 1e8)),
@@ -2741,10 +2764,14 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
 if (!Array.isArray(savedNonce?.nonces)) { Alert.alert('Rebuild the Template', 'The stored nonce is from the old single-k format and cannot be used safely. Tap Build TX Template again.'); return; }
 const nonces = savedNonce.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex, ...(n.k2 ? { k2: BigInt('0x' + n.k2), R2_hex: n.R2_hex } : {}) }));
 
+      // KV_DEAL_KEYS: aggregate under the same one-time keys the template was built with
+      let _ckA: null | { buyerPub: string; sellerPub: string; myPriv: string } = null;
+      try { _ckA = await kvCeremony(contract.agreementId || '', contract); }
+      catch (_ce: any) { Alert.alert('Seed Needed', String(_ce?.message || _ce)); return; }
       aggResult = buyerAggregate({
         nonces,
-        buyerPubkey: contract.buyerPubkey || '',
-        sellerPubkey: contract.sellerPubkey || '',
+        buyerPubkey: _ckA ? _ckA.buyerPub : (contract.buyerPubkey || ''),
+        sellerPubkey: _ckA ? _ckA.sellerPub : (contract.sellerPubkey || ''),
         counter: contract.frostData?.frostCounter || 0,
         template,
         sellerResponse: resp,
@@ -3225,6 +3252,30 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const sellerKas = sellerKasFromMath > 0 ? sellerKasFromMath : (sellerKasFromTag > 0 ? sellerKasFromTag : rawAmount);
           console.log('[Neighbor] Amount split: buyer=', buyerKas, 'seller=', sellerKas, 'raw=', rawAmount);
           const sellerAmount = rawAmount;
+        // KV_DEAL_KEYS: when the buyer's proposal carries a one-time-key token AND this
+        // phone's seed is active, the whole ceremony (escrow aggregate, refund, kill,
+        // release) runs on fresh per-deal keys - a future crack of either party's static
+        // identity key can no longer derive the escrow. No token or no seed = static keys.
+        let _cerMy = myPubkey, _cerCp = proposerPubkey, _cerPriv = wallet.privKeyHex, _dealMode = false, _sDealTok = '';
+        try {
+          const _bTok = String((agreement as any)?.dealKey || '');
+          if (_bTok.startsWith('KVDK1|')) {
+            const DKM = require('./kv_deal_keys');
+            try { await require('./kv_id_chain').kvChainWarm(); } catch {}
+            const _bv = DKM.kvDealTokenVerify(_bTok, proposerPubkey, agrId);
+            if (!_bv) console.warn('[DealKeys] buyer token failed verification - using static keys');
+            else {
+              const _myDk = await DKM.kvDealKey(agrId);
+              if (!_myDk) console.log('[DealKeys] buyer offered one-time keys but no active seed here - using static keys');
+              else {
+                _cerMy = _myDk.pubkeyHex; _cerCp = _bv.dealPub; _cerPriv = _myDk.privateKeyHex; _dealMode = true;
+                _sDealTok = (await DKM.kvDealToken(agrId)) || '';
+                try { await SecureStore.setItemAsync('kv_dealpubs_' + agrId, JSON.stringify({ b: _bv.dealPub, s: _myDk.pubkeyHex })); } catch {}
+                console.log('[DealKeys] ONE-TIME ceremony keys active for', agrId, '- escrow not derivable from identity keys');
+              }
+            }
+          }
+        } catch (_dke) { console.warn('[DealKeys] setup failed - using static keys:', _dke); }
         // Derive FROST address immediately with both pubkeys
         try {
           const frostNetwork = wallet.network || 'testnet-10';
@@ -3256,7 +3307,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
                 if (Array.isArray(_reuseUtxos) && _reuseUtxos.length >= 1) {
                   // Find which counter produces this address
                   for (let _rc = 0; _rc < 25; _rc++) {
-                    const _rcFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _rc, p2sh: kvIsHashedAddr(agrFrostAddr) }); // KV_ESCROW_P2SH: match the claimed form
+                    const _rcFrost = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: _rc, p2sh: kvIsHashedAddr(agrFrostAddr) }); // KV_ESCROW_P2SH: match the claimed form
                     if (_rcFrost.address === agrFrostAddr) {
                       frostData = _rcFrost;
                       console.log('[Seller-Reuse] FROST reused from Arweave, counter:', _rc, agrFrostAddr.slice(0,30), 'UTXOs:', _reuseUtxos.length);
@@ -3271,14 +3322,14 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const buyerCounter = (agreement as any)?.frostCounter ?? (agreement as any)?.KVFrostCounter ?? (agreement as any)?.['KV-FrostCounter'];
           console.log('[Seller-Counter-DEBUG] buyerCounter=', buyerCounter, 'agrKeys=', Object.keys(agreement || {}).join(','));
           if (buyerCounter !== undefined && buyerCounter !== null) {
-            const directFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
+            const directFrost = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
             frostData = directFrost;
             console.log('[Seller-Counter] Using buyer counter (priority):', buyerCounter, directFrost.address.slice(0,30));
           } else if (frostData) {
             console.log('[Seller-Reuse] Skipping L1 scan (already have FROST)');
           } else {
           for (let _sc = 0; _sc < 25; _sc++) {
-            const _sCand = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _sc, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
+            const _sCand = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: _sc, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
             try {
               const _sbr = await fetch(_sApi + '/addresses/' + _sCand.address + '/balance');
               if (_sbr.ok) {
@@ -3288,12 +3339,12 @@ const nextActionMsg = (ph: string, rl: string): string => {
               } else { frostData = _sCand; break; }
             } catch { frostData = _sCand; break; }
           }
-          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: 0, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
+          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: 0, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
           }
           console.log('[Neighbor] Inbox FROST address:', frostData.address);
           laUpsert({ agrId, frostAddress: frostData.address, frostCounter: frostData.frostCounter }).catch(() => {}); /* FILL-FROSTADDR */
           // === HARD GATE: seller-derived FROST must match buyer's declared address ===
-          const _claimedFrost = (agreement as any)?.frostAddress || '';
+          const _claimedFrost = _dealMode ? '' : ((agreement as any)?.frostAddress || ''); // KV_DEAL_KEYS: one-time keys derive a different escrow than the static preview by design
           if (_claimedFrost && frostData?.address && _claimedFrost !== frostData.address) {
             console.error('[FROST-GATE] MISMATCH! derived:', frostData.address, 'claimed:', _claimedFrost);
             Alert.alert('FROST Address Mismatch', 'The FROST address you derived does not match the buyer\'s proposal. Collateral will NOT be sent. Do not proceed with this trade.');
@@ -3430,9 +3481,10 @@ const nextActionMsg = (ph: string, rl: string): string => {
               if (_rNow === 0n) { Alert.alert('Error', 'Could not read the current DAA score. Nothing was sent.'); setIsLoading(false); setAcceptingId(null); return; }
               const _escrowScript = escrowScriptForAddress((frostData.aggregatedPubkey || '').slice(2), frostData.address); // KV_ESCROW_P2SH: form follows the address
               const _refund = buildSellerRefund({
-                sellerPrivKeyHex: wallet.privKeyHex,
-                sellerPubkey: myPubkey,
-                buyerPubkey: proposerPubkey,
+                sellerPrivKeyHex: _cerPriv,
+                sellerPubkey: _cerMy,
+                buyerPubkey: _cerCp,
+                refundTo: myPubkey, // KV_DEAL_KEYS: refund lands on the watched identity address
                 counter: frostData.frostCounter || 0,
                 predictedEscrowUtxo: { txId: txResult.predictedTxId, index: 0, amount: String(immediateSendAmount), scriptPubKey: _escrowScript },
                 fundDAA: _rNow,
@@ -3445,9 +3497,9 @@ const nextActionMsg = (ph: string, rl: string): string => {
               // it the refund would stay live even after the buyer paid, letting a seller
               // ship bricks, wait N, and walk with their collateral.
               const _kill = buildKillTx({
-                sellerPrivKeyHex: wallet.privKeyHex,
-                sellerPubkey: myPubkey,
-                buyerPubkey: proposerPubkey,
+                sellerPrivKeyHex: _cerPriv,
+                sellerPubkey: _cerMy,
+                buyerPubkey: _cerCp,
                 counter: frostData.frostCounter || 0,
                 predictedEscrowUtxo: { txId: txResult.predictedTxId, index: 0, amount: String(immediateSendAmount), scriptPubKey: _escrowScript },
                 agrId,
@@ -3465,8 +3517,8 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 amountSompi: String(immediateSendAmount),
                 escrowScript: _escrowScript,
                 counter: frostData.frostCounter || 0,
-                buyerPubkey: proposerPubkey,
-                sellerPubkey: myPubkey,
+                buyerPubkey: _cerCp,
+                sellerPubkey: _cerMy,
                 frostAddr: frostData.address,
                 network: wallet.network || 'testnet-10',
                 createdAt: Date.now(),
@@ -3480,12 +3532,13 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 if ((await _HL.kvLaneSeedStatus()) === 'active') {
                   const _ra = await _HL.kvRecvAddress(wallet.network || 'testnet-10');
                   const _d = _ra ? await _HL.kvSignAddrProof(_ra) : null;
-                  if (_d) { _pdSeg = '|' + btoa(_d); await SecureStore.setItemAsync('kv_payout_decl_' + agrId, _d); console.log('[PayoutHome] declared', String(_ra).slice(0, 24)); }
+                  if (_d) { _pdSeg = '|PD:' + btoa(_d); await SecureStore.setItemAsync('kv_payout_decl_' + agrId, _d); console.log('[PayoutHome] declared', String(_ra).slice(0, 24)); }
                 }
               } catch (_pde) { console.warn('[PayoutHome] declaration skipped:', _pde); }
-              try { await Clipboard.setStringAsync('KV-STEP-2-TEMPLATES|' + agrId + '\nKasVillage refund+kill templates. In Neighbor Agreement, paste ALL of this into the box titled "Paste seller refund template" (amber), co-sign, and send your signature back.\n\n' + _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg); } catch {}
-              recordPayload(agrId, 'templates', _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg, 'out').catch(()=>{});
-      await SecureStore.setItemAsync('kv_refund_b64_' + agrId, _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg).catch(() => {}); // REUSE-GUARD store
+              const _dkSeg = _sDealTok ? '|DK:' + btoa(_sDealTok) : ''; // KV_DEAL_KEYS: my one-time-key token rides to the buyer
+              try { await Clipboard.setStringAsync('KV-STEP-2-TEMPLATES|' + agrId + '\nKasVillage refund+kill templates. In Neighbor Agreement, paste ALL of this into the box titled "Paste seller refund template" (amber), co-sign, and send your signature back.\n\n' + _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg + _dkSeg); } catch {}
+              recordPayload(agrId, 'templates', _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg + _dkSeg, 'out').catch(()=>{});
+      await SecureStore.setItemAsync('kv_refund_b64_' + agrId, _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg + _dkSeg).catch(() => {}); // REUSE-GUARD store
               console.log('[Refund] Template built + persisted. lockTime =', String(_rNow + BigInt(canon.timeoutN || 0)), '— awaiting buyer co-signature.');
       laUpsert({ agrId, predictedFundingTxId: txResult.predictedTxId }).then(() => laStep(agrId, 'templates_built')).catch(() => {});
               Alert.alert('Templates Copied', 'Send both to the buyer to co-sign.\n\nYour ' + (immediateSendAmount / 1e8) + ' KAS has NOT been sent. It goes out only after they return their signatures.');
@@ -3504,6 +3557,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
             // canonical overrides all contract fields
             multisigAddress: frostData.address,
             frostData,
+            ...(_dealMode ? { buyerDealPub: iAmProposer ? _cerMy : _cerCp, sellerDealPub: iAmProposer ? _cerCp : _cerMy } : {}), // KV_DEAL_KEYS: proposer = buyer
           }));
           
           // [FROSTLIST-HOIST-ACCEPT] persist before Arweave, not after.
@@ -4285,7 +4339,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                 if (match) { handleAcceptFromInbox(match); }
                                 else {
                                   // Direct accept from clipboard data
-                                  const fakeAgr = { agreementId: parsed.agrId, agreement_id: parsed.agrId, pubkey: parsed.buyerPubkey || "", counterpartyPubkey: parsed.sellerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0), buyerAmountSompi: Number(parsed.buyerAmountSompi || 0), sellerAmountSompi: Number(parsed.sellerAmountSompi || 0), description: parsed.description || "", network: parsed.network || "testnet-10", status: "Proposed", partyA: { pubkey: parsed.buyerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0) } , frostCounter: parsed.frostCounter, timeoutN: Number(parsed.timeoutN || 0), escrowForm: parsed.escrowForm };
+                                  const fakeAgr = { agreementId: parsed.agrId, agreement_id: parsed.agrId, pubkey: parsed.buyerPubkey || "", counterpartyPubkey: parsed.sellerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0), buyerAmountSompi: Number(parsed.buyerAmountSompi || 0), sellerAmountSompi: Number(parsed.sellerAmountSompi || 0), description: parsed.description || "", network: parsed.network || "testnet-10", status: "Proposed", partyA: { pubkey: parsed.buyerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0) } , frostCounter: parsed.frostCounter, timeoutN: Number(parsed.timeoutN || 0), escrowForm: parsed.escrowForm, dealKey: (parsed as any).dealKey || '' };
                                   handleAcceptFromInbox(fakeAgr);
                                 }
                               }}
@@ -4714,7 +4768,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                             Alert.alert('Original Proposal Not on This Device', 'Only the buyer can generate the signed proposal. Ask the buyer to re-copy it (their Payloads dossier has it) and DM it to you, then paste it here. Rebuilding it on this device would break the signature.');
                             return;
                           }
+                          /* KV_DEAL_KEYS: offer one-time ceremony keys when the seed is active. Token is
+                             cached per agreement, so re-copying never burns another chain link. */
+                          let _dkTok = '';
+                          try { _dkTok = (await require('./kv_deal_keys').kvDealToken(contract.agreementId || '')) || ''; } catch {}
                           const shareText = generateProposal({
+                            dealKey: _dkTok || undefined,
                             agrId: contract.agreementId || '',
                             buyerAddress: myAddress || '',
                             sellerAddress: counterpartyKaspaAddr || '',
@@ -4789,17 +4848,37 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _w = await loadMainWallet();
                               if (!_w?.privKeyHex) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
                               const _ppLines = v.trim().split(/\r?\n/).filter(x => x.trim()); const _ppPayload = _ppLines.length ? _ppLines[_ppLines.length - 1] : v; /* PASTE-SANITIZE: instruction headers ride above the payload */ const _pp = _ppPayload.split('|');
-                              if (_pp.length !== 2 && _pp.length !== 3) { Alert.alert('Error', 'Expected two templates (refund|kill). Ask the seller to re-copy.'); setIsLoading(false); return; }
-                              // KV_PAYOUT_HOME: optional third segment = the seller's payout declaration
-                              // (base64 KVHA1). Honored only if it verifies against the SELLER's identity key.
-                              if (_pp.length === 3) {
-                                try {
-                                  const _decl = atob(_pp[2]);
-                                  const _sxp = (contract.sellerPubkey || '').replace(/^0[23]/, '');
-                                  const _okD = require('./canonical_agreement_steps').kvPayoutScript(_decl, _sxp);
-                                  if (_okD) { await SecureStore.setItemAsync('kv_payout_cp_' + (contract.agreementId || ''), _decl); console.log('[PayoutHome] seller payout accepted:', _okD.address.slice(0, 24)); }
-                                  else console.warn('[PayoutHome] seller payout declaration did not verify - ignored (release will pay their classic address)');
-                                } catch (_pe) { console.warn('[PayoutHome] payout segment unreadable - ignored:', _pe); }
+                              if (_pp.length < 2 || _pp.length > 4) { Alert.alert('Error', 'Expected two templates (refund|kill). Ask the seller to re-copy.'); setIsLoading(false); return; }
+                              // Tagged extras after the two templates:
+                              //   PD:<b64 KVHA1>  - KV_PAYOUT_HOME: seller's payout declaration
+                              //   DK:<b64 KVDK1>  - KV_DEAL_KEYS: seller's one-time-key token
+                              let _dkCer: null | { myPriv: string; myPub: string; cpPub: string } = null;
+                              for (const _segRaw of _pp.slice(2)) {
+                                const _seg = String(_segRaw || '');
+                                if (_seg.startsWith('PD:') || /^[A-Za-z0-9+/=]+$/.test(_seg) && !_seg.startsWith('DK:')) {
+                                  try {
+                                    const _decl = atob(_seg.startsWith('PD:') ? _seg.slice(3) : _seg);
+                                    const _sxp = (contract.sellerPubkey || '').replace(/^0[23]/, '');
+                                    const _okD = require('./canonical_agreement_steps').kvPayoutScript(_decl, _sxp);
+                                    if (_okD) { await SecureStore.setItemAsync('kv_payout_cp_' + (contract.agreementId || ''), _decl); console.log('[PayoutHome] seller payout accepted:', _okD.address.slice(0, 24)); }
+                                    else console.warn('[PayoutHome] seller payout declaration did not verify - ignored (release will pay their classic address)');
+                                  } catch (_pe) { console.warn('[PayoutHome] payout segment unreadable - ignored:', _pe); }
+                                } else if (_seg.startsWith('DK:')) {
+                                  // KV_DEAL_KEYS: the seller answered my one-time key with theirs. Verify it is
+                                  // signed by THEIR identity + a valid chain link, then rebuild the escrow from
+                                  // the two one-time keys. If anything fails, refuse - never guess about escrow.
+                                  try {
+                                    const DKM = require('./kv_deal_keys');
+                                    try { await require('./kv_id_chain').kvChainWarm(); } catch {}
+                                    const _tok = atob(_seg.slice(3));
+                                    const _sv = DKM.kvDealTokenVerify(_tok, contract.sellerPubkey || '', contract.agreementId || '');
+                                    if (!_sv) { Alert.alert('Deal Key Rejected', "The seller's one-time-key token did not verify against their identity. Do not proceed - ask them to re-copy the templates."); setIsLoading(false); return; }
+                                    const _myDk = await DKM.kvDealKey(contract.agreementId || '');
+                                    if (!_myDk) { Alert.alert('Seed Needed', 'This deal runs on one-time keys derived from your money seed, but the seed is not active on this phone. Scan your seed card (Receive -> Money seed), then paste again. Nothing was signed.'); setIsLoading(false); return; }
+                                    _dkCer = { myPriv: _myDk.privateKeyHex, myPub: _myDk.pubkeyHex, cpPub: _sv.dealPub };
+                                    await SecureStore.setItemAsync('kv_dealpubs_' + (contract.agreementId || ''), JSON.stringify({ b: _myDk.pubkeyHex, s: _sv.dealPub }));
+                                  } catch (_de) { Alert.alert('Deal Key Error', String((_de as any)?.message || _de) + '\n\nNothing was signed.'); setIsLoading(false); return; }
+                                }
                               }
                               const _tmpl = parseTemplate(_pp[0]);
                               const _killT = parseTemplate(_pp[1]);
@@ -4812,18 +4891,28 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _now = BigInt((_dag.ok ? await _dag.json() : {})?.virtualDaaScore || 0);
                               if (_now === 0n) { Alert.alert('Error', 'Could not read the current DAA score — cannot check the timeout.'); setIsLoading(false); return; }
                               const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return escrowScriptForAddress(_pkA.length === 66 ? _pkA.slice(2) : _pkA, contract.multisigAddress || ''); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
+                              let _escrow = _esc;
+                              if (_dkCer) {
+                                // KV_DEAL_KEYS: the real escrow is built from the two ONE-TIME keys. Recompute it
+                                // here and adopt it; cosignRefundTemplate still hard-gates the template against it.
+                                const _fdDeal = deriveFrostAddressLocal({ pubkeyA: _dkCer.myPub, pubkeyB: _dkCer.cpPub, network: _net as any, agreementId: contract.agreementId || '', frostCounter: contract.frostData?.frostCounter || 0, p2sh: true });
+                                _escrow = escrowScriptForAddress((_fdDeal.aggregatedPubkey || '').slice(2), _fdDeal.address);
+                                setContract(prev => ({ ...prev, frostData: _fdDeal, multisigAddress: _fdDeal.address, buyerDealPub: _dkCer!.myPub, sellerDealPub: _dkCer!.cpPub } as any));
+                                console.log('[DealKeys] escrow rebuilt from one-time keys:', _fdDeal.address.slice(0, 30));
+                              }
                               const _N = BigInt(Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN));
                               // predictedTxId is the seller's own prediction — the buyer cannot recompute it
                               // (they don't know the seller's UTXO selection). Lying there only breaks the
                               // seller's own reclaim. Everything that protects the BUYER is checked below:
                               // escrow script, sole output to the seller, and lockTime >= now + N.
                               const _res = cosignRefundTemplate({
-                                privateKeyHex: _w.privKeyHex,
-                                myPubkey: contract.buyerPubkey || '',
-                                funderPubkey: contract.sellerPubkey || '',
+                                privateKeyHex: _dkCer ? _dkCer.myPriv : _w.privKeyHex,
+                                myPubkey: _dkCer ? _dkCer.myPub : (contract.buyerPubkey || ''),
+                                funderPubkey: _dkCer ? _dkCer.cpPub : (contract.sellerPubkey || ''),
                                 counter: contract.frostData?.frostCounter || 0,
                                 template: _tmpl,
-                                expected: { predictedTxId: _tmpl.u[0]?.t || '', escrowScript: _esc, N: _N, currentDAA: _now },
+                                expected: { predictedTxId: _tmpl.u[0]?.t || '', escrowScript: _escrow, N: _N, currentDAA: _now },
+                                funderOutXOnly: contract.sellerPubkey || '', // the refund must pay the seller's IDENTITY, never a throwaway key
                               });
                               if ('error' in _res) {
                                 console.warn('[Refund-Cosign] REJECTED:', _res.error);
@@ -4834,12 +4923,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               // it costs the buyer nothing — and without it the refund would outlive
                               // their payment.
                               const _killRes = cosignKillTemplate({
-                                privateKeyHex: _w.privKeyHex,
-                                myPubkey: contract.buyerPubkey || '',
-                                funderPubkey: contract.sellerPubkey || '',
+                                privateKeyHex: _dkCer ? _dkCer.myPriv : _w.privKeyHex,
+                                myPubkey: _dkCer ? _dkCer.myPub : (contract.buyerPubkey || ''),
+                                funderPubkey: _dkCer ? _dkCer.cpPub : (contract.sellerPubkey || ''),
                                 counter: contract.frostData?.frostCounter || 0,
                                 template: _killT,
-                                expected: { predictedTxId: _killT.u[0]?.t || '', escrowScript: _esc },
+                                expected: { predictedTxId: _killT.u[0]?.t || '', escrowScript: _escrow },
                               });
                               if ('error' in _killRes) {
                                 console.warn('[Kill-Cosign] REJECTED:', _killRes.error);
@@ -5592,10 +5681,16 @@ nonces: _killNonces,
                                 }
                               } catch (_ue: any) { Alert.alert('Cannot Check USD Amount', String(_ue?.message || _ue) + '\n\nNothing was signed.'); setIsLoading(false); return; }
                             }
+                            // KV_DEAL_KEYS: sign with the one-time key when this deal runs on them
+                            let _ckS: null | { buyerPub: string; sellerPub: string; myPriv: string } = null;
+                            try { _ckS = await kvCeremony(contract.agreementId || '', contract); }
+                            catch (_ce: any) { Alert.alert('Seed Needed', String(_ce?.message || _ce)); setIsLoading(false); return; }
                             const result = sellerSignTemplate({
-                              privateKeyHex: wallet.privKeyHex,
-                              sellerPubkey: contract.sellerPubkey || '',
-                              buyerPubkey: contract.buyerPubkey || '',
+                              privateKeyHex: _ckS ? _ckS.myPriv : wallet.privKeyHex,
+                              sellerPubkey: _ckS ? _ckS.sellerPub : (contract.sellerPubkey || ''),
+                              buyerPubkey: _ckS ? _ckS.buyerPub : (contract.buyerPubkey || ''),
+                              myOutXOnly: contract.sellerPubkey || '',   // KV_DEAL_KEYS: outputs pay identities
+                              buyerOutXOnly: contract.buyerPubkey || '',
                               counter: contract.frostData?.frostCounter || 0,
                               template: tmpl,
                               expectedBuyerAmountSompi: BigInt(Math.round((contract.itemPriceKas || 0) * 1e8)), // KV_TMPL_AMOUNTS
