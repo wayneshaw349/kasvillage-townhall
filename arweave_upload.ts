@@ -127,6 +127,19 @@ export async function uploadToTurbo(
   data: string | Uint8Array,
   tags: ArweaveTag[],
 ): Promise<IrysUploadResult> {
+  // KV_ARWEAVE_RETIRED: Arweave/Turbo is gone (402) and every lane moved to signed records on
+  // Kaspa (claude/arweave-migration-map). Uploading here only queued items that could never
+  // land - the background queue kept retrying, signing data with the wallet key each time.
+  // Callers already handle a failed upload (it has failed with 402 for months), so fail fast.
+  void data; void tags;
+  return { success: false, error: 'Arweave retired - records live on Kaspa' };
+}
+
+/** Pre-retirement uploader, kept only for reference; nothing calls it. */
+async function _uploadToTurboRetired(
+  data: string | Uint8Array,
+  tags: ArweaveTag[],
+): Promise<IrysUploadResult> {
   // Load wallet to get decrypted private key
   const { loadMainWallet } = await import('./kasvillage_cold_wallet');
   const wallet = await loadMainWallet();
@@ -310,3 +323,4 @@ export function prepareKVTags(
   
   return tags;
 }
+void _uploadToTurboRetired;

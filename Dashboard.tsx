@@ -29,7 +29,8 @@ import { useKaspaPrice } from './useKaspaPrice';
 import * as SecureStore from 'expo-secure-store';
 import * as Clipboard from 'expo-clipboard';
 import ProceduralBackground from './expo_procedural_backgrounds';
-import { SlothPoisonBar } from './SlothPoisonMeter';
+// KV_ARWEAVE_RETIRED: SlothPoisonBar (Arweave upload meter) no longer shown
+// import { SlothPoisonBar } from './SlothPoisonMeter';
 import type { IOULedger } from './IOUBalanceSheetShare';
 import { calculateNetPosition } from './IOUBalanceSheetShare';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -1102,13 +1103,13 @@ const WalletOverview: React.FC<{
   const usdValue = kasBalance * usdPerKas;
   const __sm = useStreamer();
   const [showKvStats, setShowKvStats] = useState(false); // KV_STATS
+  useEffect(() => { try { require('./upload_queue').clearQueue().catch(() => {}); } catch {} }, []); // KV_ARWEAVE_RETIRED: drop uploads that can never land (stops the background retry loop)
   useEffect(() => { (globalThis as any).__kvStatsOpen = () => setShowKvStats(true); return () => { if ((globalThis as any).__kvStatsOpen) (globalThis as any).__kvStatsOpen = undefined; }; }, []);
 
   return (
     <View style={walletStyles.container}>
       {showKvStats ? (() => { const P = require('./kv_stats_panel').default; return <P visible={showKvStats} onClose={() => setShowKvStats(false)} />; })() : null}
-      {/* Sloth Poison Meter */}
-      <SlothPoisonBar />
+      {/* KV_ARWEAVE_RETIRED: the upload-queue meter tracked Arweave uploads only - retired with Arweave */}
       {__kvTut ? (
         <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, padding: 8, marginBottom: 8 }}>
           <Text style={{ color: '#D4AF37', fontSize: 11, fontWeight: 'bold', textAlign: 'center' }}>🎓 TUTORIAL — practice coins. Send, receive and agreements are simulated; nothing touches the chain. Tap the toggle to Go Real.</Text>
