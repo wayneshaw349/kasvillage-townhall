@@ -539,6 +539,20 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
 
   // Mnemonic export state
   const [mnemonicModalVisible, setMnemonicModalVisible] = useState(false);
+  // KV_KEY_CARDS: show the Seed Words option ONLY when the stored words provably
+  // restore the LIVE wallet. Words that derive some other address (recipe drift)
+  // are a decoy backup - offering them is worse than offering nothing.
+  const [seedWordsOk, setSeedWordsOk] = useState(false);
+  useEffect(() => { (async () => {
+    try {
+      const m = await SecureStore.getItemAsync('kv_mnemonic');
+      const addr = (await SecureStore.getItemAsync('kv_kaspa_address')) || (await SecureStore.getItemAsync('kaspa_address')) || '';
+      if (!m || !addr) { setSeedWordsOk(false); return; }
+      const { previewAddressFromMnemonic } = require('./wallet_registration_v2');
+      const pv = await previewAddressFromMnemonic(m, addr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet');
+      setSeedWordsOk(!!pv?.address && pv.address.split(':')[1] === addr.split(':')[1]);
+    } catch { setSeedWordsOk(false); }
+  })(); }, []);
   const [mnemonic, setMnemonic] = useState('');
   const [walletAddress, setWalletAddress] = useState('');
   const [kasBalance, setKasBalance] = useState(0);
@@ -724,6 +738,16 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
         Alert.alert('No Seed Found', 'No seed phrase stored on this device.');
         return;
       }
+      // KV_KEY_CARDS: never display words that do not restore the LIVE wallet
+      try {
+        const { previewAddressFromMnemonic } = require('./wallet_registration_v2');
+        const _net = (storedAddress || '').startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
+        const _pv = await previewAddressFromMnemonic(storedMnemonic, _net);
+        if (!_pv?.address || !storedAddress || _pv.address.split(':')[1] !== storedAddress.split(':')[1]) {
+          Alert.alert('These Words Are Retired', 'The words on this phone do NOT restore this wallet (they derive a different address). Your backup is the QR Backup Cards - key cards. Showing retired words would only invite a mistake.');
+          return;
+        }
+      } catch {}
 
       setMnemonic(storedMnemonic);
       setWalletAddress(storedAddress || '');
@@ -857,6 +881,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
               <Text style={styles.seedExportSub}>4 cards, any 2 restore THIS wallet. Store them in different places.</Text>
             </View>
           </TouchableOpacity>
+          {seedWordsOk && (
           <TouchableOpacity
             style={styles.seedExportButton}
             onPress={handleExportSeed}
@@ -868,6 +893,10 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
             </View>
             <Text style={styles.seedExportArrow}>›</Text>
           </TouchableOpacity>
+          )}
+          {!seedWordsOk && (
+            <Text style={[styles.seedExportSub, { marginBottom: rs(6) }]}>This wallet's key does not come from seed words - the QR Backup Cards above (key cards) are its backup. Your money seed card is separate.</Text>
+          )}
           <TouchableOpacity
             style={styles.seedExportButton}
             onPress={() => onNavigateVaultRestore?.()}
