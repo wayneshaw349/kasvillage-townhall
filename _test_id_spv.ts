@@ -1,6 +1,8 @@
-// KV_ID_SPV unit test - pruning-proof bundle for the identity commitment.
+// KV_ID_SPV unit test - pruning-proof bundle for the identity commitment (v2:
+// merkle leaves are transaction HASHES, recomputed locally, pinned against the
+// rusty-kaspa consensus merkle_root_test vector).
 // run: npx -y tsx _test_id_spv.ts
-import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import { blake2b } from '@noble/hashes/blake2b';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
@@ -55,13 +57,71 @@ function rustMerkle(ids: string[]): string {
     if (SPV.kvMerkleRoot(ids) !== rustMerkle(ids)) { all = false; console.log('   mismatch at n=' + n); }
   }
   ok('lengths 1..9 agree with the pot-array reference', all);
-  ok('single tx: root = the txid itself', SPV.kvMerkleRoot(['ab'.repeat(32)]) === 'ab'.repeat(32));
+  ok('single tx: root = the leaf itself', SPV.kvMerkleRoot(['ab'.repeat(32)]) === 'ab'.repeat(32));
   const a = rid(), b = rid();
-  ok('two txs: keyed-blake2b branch', SPV.kvMerkleRoot([a, b]) === bytesToHex(H2(hexToBytes(a), hexToBytes(b))));
+  ok('two leaves: keyed-blake2b branch', SPV.kvMerkleRoot([a, b]) === bytesToHex(H2(hexToBytes(a), hexToBytes(b))));
   ok('odd count pairs the last with the ZERO hash', SPV.kvMerkleRoot([a, b, a]) === bytesToHex(H2(H2(hexToBytes(a), hexToBytes(b)), H2(hexToBytes(a), Z))));
-  ok('order matters (earliest-wins depends on real inclusion)', SPV.kvMerkleRoot([a, b]) !== SPV.kvMerkleRoot([b, a]));
+  ok('order matters', SPV.kvMerkleRoot([a, b]) !== SPV.kvMerkleRoot([b, a]));
 
-  console.log('2. capture + verify round trip');
+  console.log('2. CONSENSUS VECTOR - rusty-kaspa merkle_root_test, tx HASHES as leaves');
+  // The exact five transactions from consensus/core/src/merkle.rs. The header root
+  // commits to tx HASHES (full encoding: sig scripts + sig-op counts + mass), which
+  // is precisely the bug the first live anchor caught (v1 hashed the IDs).
+  const MAXSEQ = '18446744073709551615';
+  const txs: any[] = [
+    { // coinbase
+      version: 0, inputs: [],
+      outputs: [{ amount: String(0x12a05f200), scriptVersion: 0, scriptHex: 'a914da1745e9b549bd0bfa1a569971c77eba30cd5a4b87' }],
+      lockTime: '0', subnetworkId: '01' + '00'.repeat(19), gas: '0', payloadHex: '09' + '00'.repeat(18), mass: '0',
+    },
+    {
+      version: 0,
+      inputs: [
+        { prevTxId: '165e38e8b3914595d9c641f3b8eec2f34611896b821a683b7a4edefe2c000000', prevIndex: 0xffffffff, sequence: MAXSEQ, sigScriptHex: '', sigOpCount: 0 },
+        { prevTxId: '4bb07535dfd58e0b3cd64fd7155280872a0471bcf83095526ace0e38c6000000', prevIndex: 0xffffffff, sequence: MAXSEQ, sigScriptHex: '', sigOpCount: 0 },
+      ],
+      outputs: [], lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: '', mass: '0',
+    },
+    {
+      version: 0,
+      inputs: [{ prevTxId: '032e38e9c0a84c6046d687d10556dcacc41d275ec55fc00779ac88fdf357a187', prevIndex: 0, sequence: MAXSEQ, sigOpCount: 0,
+        sigScriptHex: '493046022100c352d3dd993a981beba4a63ad15c209275ca9470abfcd57da93b58e4eb5dce82022100840792bc1f456062819f15d33ee7055cf7b5ee1af1ebcc6028d9cdb1c3af77480141' +
+          '04f46db5e9d61a9dc27b8d64ad23e7383a4e6ca164593c2527c038c0857eb67ee8e825dca65046b82c9331586c82e0fd1f633f25f87c161bc6f8a630121df2b3d3' }],
+      outputs: [
+        { amount: String(0x2123e300), scriptVersion: 0, scriptHex: '76a914c398efa9c392ba6013c5e04ee729755ef7f58b3288ac' },
+        { amount: String(0x108e20f00), scriptVersion: 0, scriptHex: '76a914948c765a6914d43f2a7ac177da2c2f6b52de3d7c88ac' },
+      ],
+      lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: '', mass: '0',
+    },
+    {
+      version: 0,
+      inputs: [{ prevTxId: 'c33ebff2a709f13d9f9a7569ab16a32786af7d7e2de09265e41c61d078294ecf', prevIndex: 1, sequence: MAXSEQ, sigOpCount: 0,
+        sigScriptHex: '4730440220032d30df5ee6f57fa46cddb5eb8d0d9fe8de6b342d27942ae90a3231e0ba333e02203deee8060fdc70230a7f5b4ad7d7bc3e628cbe219a886b84269eaeb81e26b4fe0141' +
+          '04ae31c31bf91278d99b8377a35bbce5b27d9fff15456839e919453fc7b3f721f0ba403ff96c9deeb680e5fd341c0fc3a7b90da4631ee39560639db462e9cb850f' }],
+      outputs: [
+        { amount: String(0xf4240), scriptVersion: 0, scriptHex: '76a914b0dcbf97eabf4404e31d952477ce822dadbe7e1088ac' },
+        { amount: String(0x11d260c0), scriptVersion: 0, scriptHex: '76a9146b1281eec25ab4e1e0793ff4e08ab1abb3409cd988ac' },
+      ],
+      lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: '', mass: '0',
+    },
+    {
+      version: 0,
+      inputs: [{ prevTxId: '0b6072b386d4a773235237f64c1126ac3b240c84b917a3909ba1c43ded5f51f4', prevIndex: 0, sequence: MAXSEQ, sigOpCount: 0,
+        sigScriptHex: '493046022100bb1ad26df930a51cce110cf44f7a48c3c561fd977500b1ae5d6b6fd13d0b3f4a022100c5b42951acedff14abba2736fd574bdb465f3e6f8da12e2c5303954aca7f78f30141' +
+          '04a7135bfe824c97ecc01ec7d7e336185c81e2aa2c41ab175407c09484ce9694b44953fcb751206564a9c24dd094d42fdbfdd5aad3e063ce6af4cfaaea4ea14fbb' }],
+      outputs: [{ amount: String(0xf4240), scriptVersion: 0, scriptHex: '76a91439aa3d569e06a1d7926dc4be1193c99bf2eb9ee088ac' }],
+      lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: '', mass: '0',
+    },
+  ];
+  const leaves0 = txs.map((t) => SPV.kvTxFullHash(t));
+  ok('root matches the consensus fixture (mass 0)', SPV.kvMerkleRoot(leaves0) === '46ecf45be3baca349dfe8a78deaf053b0aa6d538974da50fd6efb4d266bc8d21', SPV.kvMerkleRoot(leaves0));
+  const txsM = txs.map((t, i) => (i === 0 ? { ...t, mass: '7' } : t));
+  const leavesM = txsM.map((t) => SPV.kvTxFullHash(t));
+  ok('root matches with a mass commitment of 7 on the coinbase', SPV.kvMerkleRoot(leavesM) === '754a0159dc4b3daa1695284d96c82aba272a1143e42e6004af2baa1e3ced2307', SPV.kvMerkleRoot(leavesM));
+  ok('hash != id for a signed tx (the v1 bug)', SPV.kvTxFullHash(txs[2]) !== SPV.kvTxIdOf(txs[2]));
+  ok('order salvage recovers a scrambled small block', (() => { const s = [leaves0[3], leaves0[0], leaves0[4], leaves0[1], leaves0[2]]; const m = SPV.kvMerkleMatch(s, '46ecf45be3baca349dfe8a78deaf053b0aa6d538974da50fd6efb4d266bc8d21'); return m.ok && SPV.kvMerkleRoot(m.ordered) === '46ecf45be3baca349dfe8a78deaf053b0aa6d538974da50fd6efb4d266bc8d21'; })());
+
+  console.log('3. capture + verify round trip (v2: leaves are hashes, binding recomputed locally)');
   const idPriv = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
   const idPub = bytesToHex(secp256k1.getPublicKey(hexToBytes(idPriv), true));
   const seed = bytesToHex((secp256k1 as any).utils.randomPrivateKey());
@@ -71,45 +131,79 @@ function rustMerkle(ids: string[]): string {
   await SS.setItemAsync('kv_lane_seed_ok', '1');
   const rec = await ID.kvIdCommitRecord();
   ok('record builds', !('error' in rec));
-  const txId = rid();
-  const others = [rid(), rid(), rid()];
-  const blockIds = [others[0], txId, others[1], others[2]];
-  const header = { hashMerkleRoot: SPV.kvMerkleRoot(blockIds), daaScore: '123456789', timestamp: '1765190000000' };
+  // OUR payload tx, raw fields exactly as the sender makes them (v0/0/0/seq 0)
+  const ourTx = {
+    version: 0,
+    inputs: [{ prevTxId: rid(), prevIndex: 1, sequence: '0', sigScriptHex: '41' + 'cd'.repeat(64) + '01', sigOpCount: 1 }],
+    outputs: [{ amount: '20000000', scriptVersion: 0, scriptHex: '20' + idPub.slice(2) + 'ac' }, { amount: '7311337', scriptVersion: 0, scriptHex: 'aa20' + 'ef'.repeat(32) + '87' }],
+    lockTime: '0', subnetworkId: '00'.repeat(20), gas: '0', payloadHex: rec.payloadHex, mass: '3001',
+  };
+  const txId = SPV.kvTxIdOf(ourTx);
+  const ourHash = SPV.kvTxFullHash(ourTx);
+  const otherHashes = [rid(), rid(), rid()];
+  const blockLeaves = [otherHashes[0], ourHash, otherHashes[1], otherHashes[2]];
+  const header = { hashMerkleRoot: SPV.kvMerkleRoot(blockLeaves), daaScore: '123456789', timestamp: '1765190000000' };
+  const blockTxsJson = [
+    { inputs: [], outputs: [], verboseData: { transactionId: rid(), hash: otherHashes[0], mass: '0' } },
+    { inputs: ourTx.inputs.map((i) => ({ previousOutpoint: { transactionId: i.prevTxId, index: i.prevIndex }, signatureScript: i.sigScriptHex, sigOpCount: i.sigOpCount })),
+      outputs: ourTx.outputs.map((o) => ({ amount: o.amount, scriptPublicKey: { scriptPublicKey: o.scriptHex } })),
+      verboseData: { transactionId: txId, hash: ourHash, mass: '3001' } },
+    { inputs: [], outputs: [], verboseData: { transactionId: rid(), hash: otherHashes[1], mass: '0' } },
+    { inputs: [], outputs: [], verboseData: { transactionId: rid(), hash: otherHashes[2], mass: '0' } },
+  ];
   (globalThis as any).fetch = async (url: string) => {
     const u = String(url);
-    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789' }) } as any;
-    if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header, verboseData: { transactionIds: blockIds } }) } as any;
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789', mass: '3001' }) } as any;
+    if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header, transactions: blockTxsJson }) } as any;
     return { ok: false, status: 404, json: async () => ({}) } as any;
   };
   const cap = await SPV.kvCaptureIdProof(txId, rec.record, rec.payloadHex, 'mainnet');
-  ok('capture succeeds with a live-matching merkle root', !!cap.proof && cap.merkleMismatch === false);
+  ok('capture succeeds: root, binding and local id recompute all pass', !!cap.proof && cap.merkleMismatch === false);
   const stored = await SPV.kvStoredIdProof();
-  ok('bundle persisted', !!stored && stored.txId === txId && stored.daaScore === 123456789);
+  ok('v2 bundle persisted with our tx hash + raw fields', !!stored && stored.v === 2 && stored.txHash === ourHash && stored.tx.payloadHex === rec.payloadHex);
   const v = SPV.kvIdProofVerify(stored);
   ok('offline verify passes every hard check', v.ok === true, JSON.stringify(v.checks));
   ok('the PoW seam is reported, not glossed', String(v.checks.headerPowBinding).includes('not-checked'));
 
-  console.log('3. tampering fails by name');
-  const t1 = JSON.parse(JSON.stringify(stored)); t1.blockTxIds = t1.blockTxIds.filter((x: string) => x !== txId);
-  ok('tx removed from block -> txInBlock fails', SPV.kvIdProofVerify(t1).ok === false && SPV.kvIdProofVerify(t1).checks.txInBlock === false);
-  const t2 = JSON.parse(JSON.stringify(stored)); t2.blockTxIds[0] = rid();
-  ok('swapped block tx -> merkleRoot fails', SPV.kvIdProofVerify(t2).checks.merkleRoot === false);
+  console.log('4. tampering fails by name');
+  const t1 = JSON.parse(JSON.stringify(stored)); t1.blockTxHashes = t1.blockTxHashes.filter((x: string) => x !== ourHash);
+  ok('our hash removed from leaves -> txHashInBlock fails', SPV.kvIdProofVerify(t1).ok === false && SPV.kvIdProofVerify(t1).checks.txHashInBlock === false);
+  const t2 = JSON.parse(JSON.stringify(stored)); t2.blockTxHashes[0] = rid();
+  ok('swapped leaf -> merkleRoot fails', SPV.kvIdProofVerify(t2).checks.merkleRoot === false);
   const t3 = JSON.parse(JSON.stringify(stored)); t3.record.d.idnext = '00'.repeat(32);
   ok('edited commitment -> record signature fails', SPV.kvIdProofVerify(t3).checks.recordSigned === false);
-  const t4 = JSON.parse(JSON.stringify(stored)); t4.payloadHex = P.buildPayloadHex(P.signRecord({ k: 'identity', v: 1, o: idPub, t: 9, d: { idnext: '11'.repeat(32) } }, idPriv));
-  ok('payload/record mismatch caught', SPV.kvIdProofVerify(t4).checks.payloadMatchesRecord === false);
+  const t4 = JSON.parse(JSON.stringify(stored)); t4.tx.outputs[0].amount = '21000000';
+  const v4 = SPV.kvIdProofVerify(t4);
+  ok('edited raw tx -> local id/hash recompute fails', v4.checks.txIdRecomputed === false && v4.checks.txHashRecomputed === false);
+  const t5 = JSON.parse(JSON.stringify(stored)); t5.payloadHex = P.buildPayloadHex(P.signRecord({ k: 'identity', v: 1, o: idPub, t: 9, d: { idnext: '11'.repeat(32) } }, idPriv));
+  ok('payload/record mismatch caught', SPV.kvIdProofVerify(t5).checks.payloadMatchesRecord === false);
+  ok('a v1 bundle is refused by name (re-capture message)', (() => { const r = SPV.kvIdProofVerify({ v: 1, record: stored.record }); return r.ok === false && String(r.checks.bundleVersion).includes('re-capture'); })());
 
-  console.log('4. a live merkle mismatch is flagged at capture, bundle still kept');
+  console.log('5. a live merkle mismatch is flagged at capture, bundle still kept');
   mem.delete('kv_id_commit_proof');
   const badHeader = { ...header, hashMerkleRoot: '22'.repeat(32) };
   (globalThis as any).fetch = async (url: string) => {
     const u = String(url);
-    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1, block_daa_score: '5' }) } as any;
-    if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header: badHeader, verboseData: { transactionIds: blockIds } }) } as any;
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1, block_daa_score: '5', mass: '3001' }) } as any;
+    if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header: badHeader, transactions: blockTxsJson }) } as any;
     return { ok: false, status: 404, json: async () => ({}) } as any;
   };
   const cap2 = await SPV.kvCaptureIdProof(txId, rec.record, rec.payloadHex, 'mainnet');
   ok('mismatch surfaces loudly', cap2.merkleMismatch === true && !!cap2.proof && cap2.proof.merkleOkAtCapture === false);
+
+  console.log('6. a broken stored bundle is REPLACED on the next status check');
+  ok('broken bundle is on disk', (await SPV.kvStoredIdProof()).merkleOkAtCapture === false);
+  (globalThis as any).fetch = async (url: string) => {
+    const u = String(url);
+    if (/\/addresses\//.test(u)) return { ok: true, json: async () => ([{ payload: rec.payloadHex, transaction_id: txId, block_time: 1765190000000 }]) } as any;
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: ['deadbeef'], block_time: 1765190000000, block_daa_score: '123456789', mass: '3001' }) } as any;
+    if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header, transactions: blockTxsJson }) } as any;
+    return { ok: false, status: 404, json: async () => ({}) } as any;
+  };
+  const st = await ID.kvIdCommitStatus();
+  ok('status re-captures over the broken bundle', st.state === 'committed' && (st as any).proofRecaptured === true && (st as any).merkleMismatch !== true);
+  const fixed = await SPV.kvStoredIdProof();
+  ok('stored bundle is now v2 + clean and verifies', fixed.v === 2 && fixed.merkleOkAtCapture === true && SPV.kvIdProofVerify(fixed).ok === true);
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);

@@ -99,9 +99,13 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
   if (st.state === 'committed' && st.earliestTxId) {
     try {
       const SPV = require('./kv_id_spv');
-      if (!(await SPV.kvStoredIdProof())) {
+      const stored: any = await SPV.kvStoredIdProof();
+      // KV_ID_SPV v2: re-capture over any missing, pre-fix (v1) or mismatched bundle
+      // while the tx is still inside the pruning window.
+      if (!stored || stored.v !== 2 || !stored.merkleOkAtCapture) {
         const cap = await SPV.kvCaptureIdProof(st.earliestTxId, commits[0].rec, require('./kaspa_payload').buildPayloadHex(commits[0].rec), require('./kv_net').KV_NET);
         if (cap.merkleMismatch) (st as any).merkleMismatch = true;
+        else if (cap.proof) (st as any).proofRecaptured = true;
       }
     } catch {}
   }
