@@ -83,6 +83,7 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
     const rec = P.decodePayloadHex(tx && tx.payload);
     if (!rec || rec.k !== 'identity' || !rec.d || !rec.d.idnext) continue;
     if (String(rec.o).toLowerCase() !== pub.toLowerCase()) continue; // only records claiming to be this identity
+    try { require('./kv_id_chain').kvChainNoteBlockTime(rec, Number(tx.block_time || 0)); } catch {} // KV_BACKDATE_FIX
     if (!P.verifyRecord(rec)) continue;                               // and actually signed by it
     commits.push({ h: String(rec.d.idnext).toLowerCase(), t: Number(tx.block_time || rec.t || 0), txId: String(tx.transaction_id || ''), rec });
   }

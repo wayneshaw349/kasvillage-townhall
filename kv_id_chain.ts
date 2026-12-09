@@ -108,7 +108,22 @@ export function kvChainVerifyLink(top: string, n: number, ci: number, cl: string
 // Fail-open before warm-up: a record checked before pins load passes exactly
 // as it does today - warm-up runs before any network records arrive.
 // ---------------------------------------------------------------------------
-type Pin = { top: string; n: number; firstT: number; links: Record<string, string> };
+type Pin = { top: string; n: number; firstT: number; links: Record<string, string>; legacy?: string[] };
+// KV_BACKDATE_FIX: when a record landed on chain (block time, ms), keyed by its
+// signature. Filled by fetchRecords; the minimum wins, so a keeper's later
+// replay of an old record still counts from the ORIGINAL landing.
+const _bt = new Map<string, number>();
+/** fetchRecords calls this for every record it hands out. */
+export function kvChainNoteBlockTime(r: any, blockTime: number): void {
+  try {
+    const sig = String(r && r.sig || ''); const bt = Number(blockTime || 0);
+    if (!/^[0-9a-f]{128}$/i.test(sig) || !(bt > 0)) return;
+    const cur = _bt.get(sig);
+    if (cur === undefined || bt < cur) _bt.set(sig, bt);
+    if (_bt.size > 5000) { const k = _bt.keys().next().value; if (k !== undefined) _bt.delete(k); }
+  } catch {}
+}
+const _sig16 = (r: any) => String(r && r.sig || '').slice(0, 16);
 let _pins: Map<string, Pin> | null = null;
 let _alarm: { o: string; ci: number } | null = null;
 
@@ -119,7 +134,7 @@ export async function kvChainWarm(): Promise<void> {
   const m = new Map<string, Pin>();
   try {
     const raw = JSON.parse((await (await _AS()).getItem(AS_PINS)) || '{}');
-    for (const k of Object.keys(raw)) { const p = raw[k]; if (p && p.top && p.n) m.set(k, { top: String(p.top), n: Number(p.n), firstT: Number(p.firstT || 0), links: p.links || {} }); }
+    for (const k of Object.keys(raw)) { const p = raw[k]; if (p && p.top && p.n) m.set(k, { top: String(p.top), n: Number(p.n), firstT: Number(p.firstT || 0), links: p.links || {}, legacy: Array.isArray(p.legacy) ? p.legacy.slice(-200) : [] }); }
   } catch {}
   _pins = m;
 }
@@ -146,14 +161,27 @@ export function kvChainGateSync(r: any): { ok: boolean; why?: string } {
       if (!(Number.isInteger(ci) && ci >= 0 && n > 0 && n <= KV_CHAIN_MAX_N && ci < n && /^[0-9a-f]{64}$/i.test(String(r.cl)))) return { ok: false, why: 'bad stamp' };
       let v = hexToBytes(String(r.cl).toLowerCase()); for (let k = ci; k < n; k++) v = _h(v);
       const top = bytesToHex(v); // the link DEFINES the top on first contact (TOFU)
-      m.set(xo, { top, n, firstT: Number(r.t || 0), links: { [String(ci)]: _sig8(r) } });
+      const _l = _bt.get(String(r.sig || ''));
+      m.set(xo, { top, n, firstT: Number(_l || r.t || 0), links: { [String(ci)]: _sig8(r) }, legacy: [] });
       _persist();
       return { ok: true };
     }
     if (!stamped) {
       // Legacy records from before this publisher adopted the chain keep working
       // (keepers replay them verbatim); anything newer must carry a link.
-      return Number(r.t || 0) < pin.firstT ? { ok: true } : { ok: false, why: 'missing stamp (identity uses a hash chain)' };
+      // KV_BACKDATE_FIX: "before" is judged by when the record LANDED ON CHAIN,
+      // never by the date written inside it - a cracked key can write any date,
+      // but it cannot move a block back in time. Unknown landing time = reject.
+      const s16 = _sig16(r);
+      if (pin.legacy && pin.legacy.includes(s16)) return { ok: true };
+      const landed = _bt.get(String(r.sig || ''));
+      if (landed !== undefined && pin.firstT > 0 && landed < pin.firstT) {
+        (pin.legacy = pin.legacy || []).push(s16);
+        if (pin.legacy.length > 200) pin.legacy = pin.legacy.slice(-200);
+        _persist();
+        return { ok: true };
+      }
+      return { ok: false, why: landed === undefined ? 'unstamped record with unknown chain time (identity uses a hash chain)' : 'missing stamp (landed after the chain was adopted)' };
     }
     if (!kvChainVerifyLink(pin.top, pin.n, Number(r.ci), String(r.cl))) return { ok: false, why: 'stamp does not match the pinned chain' };
     const key = String(r.ci); const seen = pin.links[key];
@@ -161,7 +189,7 @@ export function kvChainGateSync(r: any): { ok: boolean; why?: string } {
     if (!seen) {
       pin.links[key] = _sig8(r);
       const ks = Object.keys(pin.links); if (ks.length > 96) { ks.sort((a, b) => Number(b) - Number(a)); for (const k of ks.slice(96)) delete pin.links[k]; } // keep the newest (lowest-index) 96
-      if (Number(r.t || 0) && Number(r.t) < pin.firstT) pin.firstT = Number(r.t);
+      { const _l = _bt.get(String(r.sig || '')) || Number(r.t || 0); if (_l && _l < pin.firstT) pin.firstT = _l; } // a stamped record needs the seed, so its time is the owner's
       _persist();
     }
     return { ok: true };
@@ -178,4 +206,4 @@ export function kvChainPinFromAnchor(xonly: string, top: string, n: number, t: n
 }
 
 /** Test hook: reset in-memory pins (never used by the app). */
-export function _kvChainResetForTest(): void { _pins = null; _alarm = null; }
+export function _kvChainResetForTest(): void { _pins = null; _alarm = null; _bt.clear(); }

@@ -387,6 +387,8 @@ export async function fetchRecords(address: string, network = require('./kv_net'
     if (out.length > 0) { AS.setItem(ck, JSON.stringify(out.slice(0, 300))).catch(() => {});
     } else { const raw = await AS.getItem(ck); if (raw) { for (const r of JSON.parse(raw)) { if (r && r.record && typeof r.record === 'object') { kvStripInternal(r.record); out.push(r); } } } }
   } catch {}
+  // KV_BACKDATE_FIX: tell the chain gate when each record actually landed
+  try { const IC = require('./kv_id_chain'); for (const o of out) IC.kvChainNoteBlockTime(o.record, o.blockTime); } catch {}
   out.sort((a, b) => b.blockTime - a.blockTime);
   return out;
 }

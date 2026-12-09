@@ -1076,7 +1076,7 @@ export default function VillageMailbox() {
               for (let p = 0; p < 240; p++) {
                 const page = await (await fetch(RELAY + '/api/kaspa/blocks?' + require('./kv_relay_net').kvRelayNetQ() + '&low_hash=' + low + '&txs=1')).json();
                 for (const b of page.blocks || []) for (const tx of b.txs || []) {
-                  try { const raw = h2s(tx.payload_hex); const rec = JSON.parse(raw.startsWith('KVP1') ? raw.slice(4) : raw); take(parseAnn(rec)); } catch {}
+                  try { const raw = h2s(tx.payload_hex); const rec = JSON.parse(raw.startsWith('KVP1') ? raw.slice(4) : raw); try { require('./kv_id_chain').kvChainNoteBlockTime(rec, Number(b.timestamp || 0)); } catch {} /* KV_BACKDATE_FIX */ take(parseAnn(rec)); } catch {}
                 }
                 if (page.done || !page.next_low_hash) break;
                 low = page.next_low_hash;

@@ -77,7 +77,16 @@ const ok = (n: string, c: boolean, x = '') => { if (c) { pass++; console.log('  
   ok('NEWER unstamped record from a pinned identity rejected (cracked-key forgery)', IC.kvChainGateSync(unstampedNew).ok === false);
   ok('verifyRecord itself now rejects it (reader chokepoint)', P.verifyRecord(unstampedNew) === false);
   const legacy = P.signRecord({ k: 'store', v: 1, o: idPub, t: stamped.t - 99999, d: { name: 'Old listing' } }, idPriv);
-  ok('OLDER unstamped record accepted (keeper reposts of pre-chain listings)', IC.kvChainGateSync(legacy).ok === true);
+  // KV_BACKDATE_FIX: legacy is judged by when it LANDED, not the date inside it
+  IC.kvChainNoteBlockTime(legacy, stamped.t - 90000);
+  ok('OLDER unstamped record that LANDED before the chain is accepted (keeper reposts)', IC.kvChainGateSync(legacy).ok === true);
+  const backdated = P.signRecord({ k: 'store', v: 1, o: idPub, t: stamped.t - 500000, d: { name: 'Forged old-dated listing' } }, idPriv);
+  IC.kvChainNoteBlockTime(backdated, stamped.t + 60000); // written "old", but it landed AFTER the chain was adopted
+  ok('BACKDATED forgery (old date inside, landed after the chain) rejected', IC.kvChainGateSync(backdated).ok === false);
+  const noTime = P.signRecord({ k: 'store', v: 1, o: idPub, t: stamped.t - 400000, d: { name: 'No landing time' } }, idPriv);
+  ok('unstamped record with unknown landing time rejected (never guess)', IC.kvChainGateSync(noTime).ok === false);
+  IC.kvChainNoteBlockTime(legacy, stamped.t + 999999); // a keeper replays the genuine old record later
+  ok('a later replay of a genuine legacy record still passes (earliest landing wins + remembered)', IC.kvChainGateSync(legacy).ok === true);
   ok('repost of the same stamped record (same sig, same index) passes', IC.kvChainGateSync(stamped).ok === true);
   const reuse = P.signRecord({ k: 'store', v: 1, o: idPub, t: stamped.t + 1, d: { name: 'Evil' }, ci: 997, cl: links[997], cn: 1000 }, idPriv);
   ok('same index with DIFFERENT content rejected + ALARM', IC.kvChainGateSync(reuse).ok === false && IC.kvChainAlarm() && IC.kvChainAlarm().ci === 997);
