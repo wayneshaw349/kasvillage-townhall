@@ -40,6 +40,7 @@ export type KvKind =
   | 'service'
   | 'registry'   // announce record sent to a registry address
   | 'attest'     // TownHall attestation/badge
+  | 'pledge'     // KV_RETIRE_PLEDGE: retirement rule + sweep destination for the identity key
   | 'cfg';       // storefront config chunk (gzip+base64, seq/tot/h in d)
 
 export interface KvRecord {

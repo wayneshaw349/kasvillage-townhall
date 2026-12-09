@@ -342,6 +342,87 @@ const EliteModeBanner: React.FC = () => (
 
 
 // KV_RECLAIM: your publishing pledges, with a reclaim button each
+
+// KV_RETIRE_PLEDGE: the identity key's retirement rule. One card: publish the
+// pledge, watch the tripwire, and (on alarm) broadcast the pre-signed sweep.
+const RetirePledgeCard: React.FC = () => {
+  const [open, setOpen] = React.useState(false);
+  const [st, setSt] = React.useState<any>(null);
+  const [busy, setBusy] = React.useState('');
+  const net = require('./kv_net').KV_NET as string;
+  const load = async () => { setSt(null); try { setSt(await require('./kv_retire_pledge').kvPledgeStatus(net)); } catch (e: any) { setSt({ error: String(e?.message || e) }); } };
+  React.useEffect(() => { if (open) load(); }, [open]);
+  const alarms = st?.tripwire?.alarms || [];
+  return (
+    <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: alarms.length ? '#7f1d1d' : '#333' }}>
+      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key tripwire ALARM' : '\uD83D\uDEE1 Retirement pledge'}</Text>
+        <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
+      </TouchableOpacity>
+      {open && (st === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking\u2026</Text> : (
+        <View style={{ marginTop: 8 }}>
+          {st.state !== 'live' ? (<>
+            <Text style={{ color: '#aaa', fontSize: 12 }}>
+              {'Publish a standing rule, signed while this key is unquestionably yours: any spend from it without your seed\u2019s hash link is not you, and its coins belong at your hidden home. If the key is ever cracked, the rule and a pre-signed sweep were on record first.'}
+            </Text>
+            <TouchableOpacity disabled={!!busy} onPress={async () => {
+              setBusy('p');
+              try {
+                const r = await require('./kv_retire_pledge').kvPledgePublish(net);
+                if (r.error) Alert.alert('Not published', r.error);
+                else Alert.alert('Pledge is on the chain', 'Rule published (tx ' + String(r.txId).slice(0, 10) + '\u2026). The sweep is signed and stored; the tripwire is watching.');
+              } catch (e: any) { Alert.alert('Not published', String(e?.message || e)); }
+              setBusy(''); load();
+            }} style={{ marginTop: 10, backgroundColor: busy ? '#444' : '#D4AF37', borderRadius: 8, paddingVertical: 9, alignItems: 'center' }}>
+              <Text style={{ color: '#111', fontSize: 13, fontWeight: '700' }}>{busy ? 'Publishing\u2026' : 'Publish retirement pledge (0.2 KAS + fee)'}</Text>
+            </TouchableOpacity>
+          </>) : (<>
+            <Text style={{ color: '#10B981', fontSize: 12 }}>{'Pledge live \u2713  (tx ' + String(st.txId).slice(0, 10) + '\u2026)'}</Text>
+            <Text style={{ color: '#aaa', fontSize: 11, marginTop: 3 }}>
+              {(st.sweep?.ready ? 'Sweep signed and ready: ' + st.sweep.totalKas + ' KAS would return to your hidden home. ' : 'Nothing is exposed at the identity address right now - the sweep arms itself when coins land there. ')
+                + (st.tripwire?.error ? 'Tripwire check could not reach the chain (' + st.tripwire.error + ').'
+                  : alarms.length ? '' : 'Tripwire OK: every spend of exposed coins was yours (' + (st.tripwire?.checked || 0) + ' checked).')}
+            </Text>
+            {alarms.length > 0 && (<View style={{ backgroundColor: '#331d1d', borderRadius: 8, padding: 8, marginTop: 8 }}>
+              <Text style={{ color: '#e06c5a', fontSize: 12, fontWeight: '700' }}>{alarms.length + ' spend' + (alarms.length === 1 ? '' : 's') + ' from your identity key WITHOUT your seed link.'}</Text>
+              <Text style={{ color: '#caa', fontSize: 11, marginTop: 3 }}>{'If this was you on another phone, dismiss it. If not: the key is compromised - broadcast the sweep, and your pledge (published in advance) marks these as not-you.\n' + alarms.map((a: any) => '\u2022 ' + a.txId.slice(0, 16) + '\u2026').join('\n')}</Text>
+              <View style={{ flexDirection: 'row', marginTop: 8 }}>
+                <TouchableOpacity disabled={!!busy} onPress={async () => {
+                  setBusy('s');
+                  const r = await require('./kv_retire_pledge').kvSweepBroadcast(net);
+                  Alert.alert(r.txId ? 'Sweep sent' : 'Sweep failed', r.txId ? 'Exposed coins are on their way to your hidden home (tx ' + r.txId.slice(0, 10) + '\u2026).' : String(r.error));
+                  setBusy(''); load();
+                }} style={{ flex: 1, backgroundColor: '#7f1d1d', borderRadius: 8, paddingVertical: 8, alignItems: 'center', marginRight: 6 }}>
+                  <Text style={{ color: '#fff', fontSize: 12 }}>{busy === 's' ? 'Sending\u2026' : 'Broadcast sweep now'}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity disabled={!!busy} onPress={async () => {
+                  for (const a of alarms) await require('./kv_retire_pledge').kvKnownSendAdd(a.txId);
+                  load();
+                }} style={{ flex: 1, borderWidth: 1, borderColor: '#888', borderRadius: 8, paddingVertical: 8, alignItems: 'center' }}>
+                  <Text style={{ color: '#ccc', fontSize: 12 }}>This was me</Text>
+                </TouchableOpacity>
+              </View>
+            </View>)}
+            <View style={{ flexDirection: 'row', marginTop: 8 }}>
+              <TouchableOpacity onPress={load} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, alignItems: 'center', marginRight: 6 }}>
+                <Text style={{ color: '#D4AF37', fontSize: 12 }}>Check now</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={async () => {
+                const t = await require('./kv_retire_pledge').kvSweepExport();
+                if (!t) { Alert.alert('No sweep', 'Nothing is exposed, so there is no sweep to export.'); return; }
+                try { await require('react-native').Share.share({ message: t }); } catch {}
+              }} style={{ flex: 1, borderWidth: 1, borderColor: '#555', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
+                <Text style={{ color: '#ccc', fontSize: 12 }}>Export sweep (panic copy)</Text>
+              </TouchableOpacity>
+            </View>
+          </>)}
+          {st.error ? <Text style={{ color: '#e06c5a', fontSize: 11, marginTop: 6 }}>{String(st.error)}</Text> : null}
+        </View>
+      ))}
+    </View>
+  );
+};
+
 const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<any[] | null>(null);
@@ -850,6 +931,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
 
         {/* KV_RECLAIM */}
         <MyPledgesCard hidden={__sm} />
+        <RetirePledgeCard />
 
         {/* XP Progress */}
         <XpProgressBar xp={stats.xp} />

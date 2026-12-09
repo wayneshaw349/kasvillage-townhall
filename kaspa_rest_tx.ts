@@ -549,7 +549,8 @@ export async function sendKaspaViaRest(params: {
   preview?: string;         // [KV_TX_SIM] who is asking; shows the simulated tx and waits for the user before signing
   _laneRefill?: boolean;    // KV_PUBLIC_PROOF (internal): move hidden lane coins to the public identity address
 }): Promise<RestTxResult> {
-  const { senderAddress, recipientAddress, amountSompi, privateKeyHex, network, payload } = params;
+  const { senderAddress, recipientAddress, amountSompi, privateKeyHex, network } = params;
+  let payload = params.payload; // KV_TRIPWIRE: may gain the owner link below
   // KV_TUTORIAL_GUARD: practice mode never broadcasts. prepareOnly gets a fake frozen tx too.
   if (require('./kv_tutorial').kvIsTutorial()) {
     const r = await require('./kv_tutorial').kvTutorialTx();
@@ -688,7 +689,16 @@ export async function sendKaspaViaRest(params: {
     const sigScriptLen = (_senderP2sh || _lane) ? 101 : 66;
     // KV_HOME_LANE: estimate change with the 35-byte hashed script so the fee always covers it
     const _chgEstScript = _lane ? hexToBytes('aa' + '00'.repeat(33) + '87') : senderScript;
-    const payloadBytes = payload ? hexToBytes(payload) : new Uint8Array(0);
+    let payloadBytes = payload ? hexToBytes(payload) : new Uint8Array(0);
+    // KV_TRIPWIRE: an owner spend of exposed identity coins will carry the seed's
+    // next hash link, so a spend WITHOUT one marks a cracked/stolen key. Decided
+    // for real after coin selection; here we only reserve payload space in the
+    // fee estimate. Best-effort: any failure leaves the tx exactly as before.
+    let _twPlan = false;
+    if (!payload && _lane && !(params as any).__twSkip) {
+      try { const _tc = await require('./kv_id_chain').kvChainStatus(); _twPlan = !!(_tc && _tc.left > 1); } catch {}
+    }
+    const _plEstLen = payloadBytes.length || (_twPlan ? 96 : 0);
     
     // 3. Fee estimation loop — select UTXOs, calculate mass, adjust fee
     let fee = 10000n; // Initial estimate
@@ -705,7 +715,7 @@ export async function sendKaspaViaRest(params: {
         // [KV_SWEEP_BATCH] a sweep of a chunk-funded address can hold hundreds of coins; cap each
         // tx at ~90% of the mass limit and leave the rest for the caller's next sweep call.
         if (_sweepAllCoins && selectedUtxos.length > 0
-            && computeMass(selectedUtxos.length + 1, [recipientScript], sigScriptLen, payloadBytes.length) > (MAXIMUM_STANDARD_TX_MASS * 9n) / 10n) break;
+            && computeMass(selectedUtxos.length + 1, [recipientScript], sigScriptLen, _plEstLen) > (MAXIMUM_STANDARD_TX_MASS * 9n) / 10n) break;
         selectedUtxos.push(u);
         selectedAmount += BigInt(u.utxoEntry.amount);
         if (!_sweepAllCoins && selectedAmount >= totalNeeded) break; // [KV_SWEEP_ALL] sweep takes every coin
@@ -737,7 +747,7 @@ export async function sendKaspaViaRest(params: {
       }
       
       // Compute mass
-      const cMass = computeMass(selectedUtxos.length, outputScripts, sigScriptLen, payloadBytes.length);
+      const cMass = computeMass(selectedUtxos.length, outputScripts, sigScriptLen, _plEstLen);
       const sMass = plan.storageMass;
       const totalMass = cMass > sMass ? cMass : sMass;
       
@@ -748,7 +758,7 @@ export async function sendKaspaViaRest(params: {
       // Calculate fee from mass. Toccata fee basis: the transient-mass term
       // (2 * tx bytes) can exceed both compute and storage mass for
       // payload-carrying transactions, so it joins the max.
-      const feeTxBytes = estimateTxSize(selectedUtxos.length, outputScripts.map(s => s.length), sigScriptLen, payloadBytes.length);
+      const feeTxBytes = estimateTxSize(selectedUtxos.length, outputScripts.map(s => s.length), sigScriptLen, _plEstLen);
       const transientMass = 2n * feeTxBytes;
       const feeMass = totalMass > transientMass ? totalMass : transientMass;
       const feeRate = await fetchFeeEstimate(network); // already floored at MIN_STANDARD_FEE_RATE
@@ -796,6 +806,24 @@ export async function sendKaspaViaRest(params: {
         }
       }
     } catch (e) { console.warn('[REST-TX] balance-floor check failed (non-fatal):', e); }
+    // KV_TRIPWIRE: attach the link only when this tx actually spends an
+    // identity-address coin (those are the exposed ones; lane coins stay
+    // payload-free so nothing ties them to the identity).
+    let _twAttached = false;
+    if (_twPlan) {
+      try {
+        const _idSpk = bytesToHex(senderScript).toLowerCase();
+        if (selectedUtxos.some(u => String(u.utxoEntry.scriptPublicKey.scriptPublicKey).toLowerCase() === _idSpk)) {
+          const _L = await require('./kv_id_chain').kvChainReveal();
+          if (_L) {
+            payload = bytesToHex(new TextEncoder().encode('KVTW1|' + _L.ci + '|' + _L.cl + '|' + _L.cn));
+            payloadBytes = hexToBytes(payload);
+            _twAttached = true;
+            console.log('[REST-TX] tripwire link attached (ci', _L.ci + ')');
+          }
+        }
+      } catch (e) { console.warn('[REST-TX] tripwire skipped (non-fatal):', e); }
+    }
     const outputsData: { value: bigint; scriptVersion: number; script: Uint8Array }[] = [
       { value: sendAmount, scriptVersion: 0, script: recipientScript },
     ];
@@ -932,6 +960,7 @@ export async function sendKaspaViaRest(params: {
           console.warn('[REST-TX] submit errored but the tx IS on chain - treating as sent');
           result = { transactionId: _predictedTxId };
         } else {
+          if (_twAttached) { console.warn('[REST-TX] tripwire tx rejected and not on chain - resending plain (the link is optional, money is not)'); return sendKaspaViaRest({ ...params, __twSkip: true } as any); }
           return { success: false, error: 'wRPC submit failed: ' + _w.error + (_predictedTxId ? ' (it may still land: check tx ' + _predictedTxId.slice(0, 12) + '… before retrying)' : '') };
         }
       } else {
@@ -1024,6 +1053,7 @@ export async function sendKaspaViaRest(params: {
         _pendingChange.set(txId + ':1', { txId, index: 1, amount: _chgOut.value.toString(), script: bytesToHex(_chgOut.script), address: _chgAddr, at: Date.now() }); // KV_HOME_LANE: remember the REAL change script/address
       }
     } catch (e) { console.warn('[REST-TX] spent-track record failed:', e); }
+    try { require('./kv_retire_pledge').kvKnownSendAdd(String(txId)); } catch {} // KV_TRIPWIRE: never alarm on own sends
     return { success: true, txId, explorerUrl: explorerBase + txId };
   } catch (e: any) {
     console.error('[REST-TX] EXCEPTION:', e.message, e.stack?.slice(0, 200));
@@ -1162,6 +1192,7 @@ export async function broadcastPreparedTx(tx: any, network: KaspaNetwork): Promi
     const txId = result.transactionId || '';
     const explorerBase = network === 'mainnet' ? 'https://explorer.kaspa.org/txs/' : 'https://explorer-tn10.kaspa.org/txs/';
     console.log('[REST-TX] Prepared tx broadcast:', txId);
+    try { require('./kv_retire_pledge').kvKnownSendAdd(String(txId)); } catch {} // KV_TRIPWIRE: never alarm on own sends
     return { success: true, txId, explorerUrl: explorerBase + txId };
   } catch (e: any) {
     return { success: false, error: e.message || 'Broadcast failed' };
@@ -1385,6 +1416,7 @@ export async function submitCanonicalFrostTx(params: {
   }
 
   const result = await submitResp.json();
+  { const _kid = result.transactionId || result.txId || ''; try { require('./kv_retire_pledge').kvKnownSendAdd(String(_kid)); } catch {} } // KV_TRIPWIRE
   return { success: true, txId: result.transactionId || result.txId || '' };
 }
 
@@ -1541,7 +1573,8 @@ export async function sendKaspaWithSignature(params: {
     }
 
     const result = await submitResp.json();
-    return { success: true, txId: result.transactionId || result.txId || '' };
+    { const _kid = result.transactionId || result.txId || ''; try { require('./kv_retire_pledge').kvKnownSendAdd(String(_kid)); } catch {} } // KV_TRIPWIRE
+  return { success: true, txId: result.transactionId || result.txId || '' };
 
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
