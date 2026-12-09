@@ -113,20 +113,23 @@ const rid = () => bytesToHex((secp256k1 as any).utils.randomPrivateKey());
   ok('export carries the ready-to-POST transaction', !!exp && JSON.parse(exp).kind === 'KV_SWEEP1' && !!JSON.parse(exp).transaction);
 
   console.log('5. tripwire scan - own sends quiet, stamped spends quiet, bare-key spends alarm');
-  const mySpend = { transaction_id: rid(), block_time: 1000, payload: '', inputs: [{ previous_outpoint_address: idAddr }] };
+  const pgT = Date.now();
+  mem.set('kv_retire_pledge_v1', JSON.stringify({ record: rec.record, txId: 'f0'.repeat(32), dest: rec.record.d.dest, destSpk: rec.record.d.destSpk, destIndex: rec.destIndex, t: pgT }));
+  const oldHistory = { transaction_id: rid(), block_time: pgT - 86_400_000, payload: '', inputs: [{ previous_outpoint_address: idAddr }] }; // a spend from last year
+  const mySpend = { transaction_id: rid(), block_time: pgT + 1000, payload: '', inputs: [{ previous_outpoint_address: idAddr }] };
   await RP.kvKnownSendAdd(mySpend.transaction_id);
   const L2 = await IC.kvChainReveal();
-  const stamped = { transaction_id: rid(), block_time: 2000, payload: bytesToHex(new TextEncoder().encode('KVTW1|' + L2.ci + '|' + L2.cl + '|' + L2.cn)), inputs: [{ previous_outpoint_address: idAddr }] };
-  const thief = { transaction_id: rid(), block_time: 3000, payload: '', inputs: [{ previous_outpoint_address: idAddr }] };
-  const incoming = { transaction_id: rid(), block_time: 4000, payload: '', inputs: [{ previous_outpoint_address: 'kaspa:other' }] };
+  const stamped = { transaction_id: rid(), block_time: pgT + 2000, payload: bytesToHex(new TextEncoder().encode('KVTW1|' + L2.ci + '|' + L2.cl + '|' + L2.cn)), inputs: [{ previous_outpoint_address: idAddr }] };
+  const thief = { transaction_id: rid(), block_time: pgT + 3000, payload: '', inputs: [{ previous_outpoint_address: idAddr }] };
+  const incoming = { transaction_id: rid(), block_time: pgT + 4000, payload: '', inputs: [{ previous_outpoint_address: 'kaspa:other' }] };
   (globalThis as any).fetch = async (url: string) => {
-    if (/full-transactions/.test(String(url))) return { ok: true, json: async () => [mySpend, stamped, thief, incoming] } as any;
+    if (/full-transactions/.test(String(url))) return { ok: true, json: async () => [oldHistory, mySpend, stamped, thief, incoming] } as any;
     if (/\/utxos$/.test(String(url))) return { ok: true, json: async () => utxoResp } as any;
     return { ok: false, status: 404 } as any;
   };
   const tw = await RP.kvTripwireCheck('mainnet');
   ok('exactly the bare-key spend alarms', tw.ok === false && tw.alarms.length === 1 && tw.alarms[0].txId === thief.transaction_id, JSON.stringify(tw));
-  ok('incoming payments are not spends (3 spends checked)', tw.checked === 3);
+  ok('incoming payments are not spends, and history from BEFORE the pledge is never judged (3 checked)', tw.checked === 3 && !tw.alarms.some((a: any) => a.txId === oldHistory.transaction_id));
   await RP.kvKnownSendAdd(thief.transaction_id); // "this was me"
   const tw2 = await RP.kvTripwireCheck('mainnet');
   ok('dismissed -> quiet', tw2.ok === true && tw2.alarms.length === 0);

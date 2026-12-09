@@ -277,6 +277,11 @@ export async function kvTripwireCheck(network: string): Promise<{ ok: boolean; a
     if (!r.ok) return { ok: true, alarms: [], checked: 0, error: 'lookup failed (' + r.status + ')' };
     const txs: any[] = await r.json();
     const known = await kvKnownSends();
+    // only spends AFTER the pledge went on chain are judged - older history predates
+    // the rule (and the known-sends list), so it can never be evidence of anything
+    const pg = await kvPledgeStored();
+    if (!pg || !pg.txId) return { ok: true, alarms: [], checked: 0 };
+    const since = Number(pg.t || 0) - 10 * 60_000; // small margin for clock skew
     let top: { top: string; n: number } | null = null;
     try { top = await require('./kv_id_chain').kvChainTop(); } catch {}
     const alarms: Array<{ txId: string; time: number }> = [];
@@ -285,6 +290,9 @@ export async function kvTripwireCheck(network: string): Promise<{ ok: boolean; a
       const txId = String(t.transaction_id || t.transactionId || '').toLowerCase();
       const spendsMine = (t.inputs || []).some((i: any) => String(i.previous_outpoint_address || '') === id.addr);
       if (!spendsMine) continue;
+      const bt = Number(t.block_time || 0);
+      if (bt && bt < since) continue;
+      if (txId === String(pg.txId).toLowerCase()) continue; // the pledge itself
       checked++;
       if (known.has(txId)) continue;
       if (kvOwnerPayloadOk(String(t.payload || ''), id.pub, top)) continue;
