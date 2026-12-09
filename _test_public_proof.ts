@@ -6,6 +6,13 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
 (globalThis as any).__DEV__ = false;
 const Module = require('module');
+const _mem = new Map<string, string>();
+const _AS = { getItem: async (k: string) => (_mem.has(k) ? _mem.get(k)! : null), setItem: async (k: string, v: string) => { _mem.set(k, v); }, removeItem: async (k: string) => { _mem.delete(k); } };
+const _load = Module._load;
+Module._load = function (request: string, ...args: any[]) {
+  if (request === '@react-native-async-storage/async-storage') return { __esModule: true, default: _AS, ..._AS };
+  return _load.call(this, request, ...args);
+};
 const _orig = Module._resolveFilename;
 Module._resolveFilename = function (request: string, ...args: any[]) {
   if (request === 'expo-secure-store' || request === 'expo-crypto' || request === 'react-native') return _orig.call(this, './_test_stubs/' + request + '.js', ...args);
@@ -93,6 +100,36 @@ const quiet = console.log; const qwarn = console.warn;
   console.log = quiet; console.warn = qwarn;
   ok('one tx mixing public + hidden inputs', r.success === true && submitted.length === 1 && inAddrs(submitted[0]).includes('f'.repeat(64)), r.error);
   ok('receive address rotated after being spent from', (await HL.kvRecvAddress('mainnet')) !== recvAddr);
+
+  console.log('R. KV_RETIRE_LOCK - retired main address is hands-off');
+  const RP = require('./kv_retire_pledge');
+  coins[idAddr] = [U(idAddr, '20' + idX + 'ac', 'e'.repeat(64), 1_000_000_000n)];           // 10 KAS at the retired address
+  coins[recvAddr] = [U(recvAddr, recvKey.spkHex, 'f'.repeat(64), 5_000_000_000n)];         // 50 KAS hidden
+  ok('not retired before the lock', (await RP.kvMainRetired()) === null);
+  await RP.kvLockMain('aa20' + '11'.repeat(32) + '87');
+  ok('lock recorded', !!(await RP.kvMainRetired()));
+  fresh();
+  console.log = () => {}; console.warn = () => {};
+  r = await R.sendKaspaViaRest({ senderAddress: idAddr, recipientAddress: payee, amountSompi: 100_000_000n, privateKeyHex: idPriv, network: 'mainnet' });
+  console.log = quiet; console.warn = qwarn;
+  ok('a normal send still works (from hidden coins)', r.success === true, r.error);
+  if (submitted.length) {
+    const tx = submitted[submitted.length - 1];
+    ok('it spends ONLY hidden coins - the retired address is untouched', tx.inputs.every((i: any) => i.signatureScript.length === 202) && !inAddrs(tx).includes('e'.repeat(64)));
+    ok('no change lands on the retired address (not even the float)', tx.outputs.every((o: any) => !o.scriptPublicKey.scriptPublicKey.endsWith(idX + 'ac')));
+  }
+  coins[recvAddr] = [];
+  fresh();
+  console.log = () => {}; console.warn = () => {};
+  r = await R.sendKaspaViaRest({ senderAddress: idAddr, recipientAddress: payee, amountSompi: 100_000_000n, privateKeyHex: idPriv, network: 'mainnet' });
+  console.log = quiet; console.warn = qwarn;
+  ok('only retired coins left -> nothing from the retired address is ever spent', (r.success === false ? /retired|No UTXOs|insufficient|Insufficient/i.test(String(r.error)) : true) && submitted.every((t: any) => t.inputs.every((i: any) => i.signatureScript.length === 202) && !inAddrs(t).includes('e'.repeat(64))), String(r.error));
+  coins[recvAddr] = [U(recvAddr, recvKey.spkHex, '9'.repeat(64), 5_000_000_000n)];
+  fresh();
+  console.log = () => {}; console.warn = () => {};
+  r = await R.sendKaspaViaRest({ senderAddress: idAddr, recipientAddress: payee, amountSompi: 300_000_000n, privateKeyHex: idPriv, network: 'mainnet', payload: '7b226b223a22636667227d' });
+  console.log = quiet; console.warn = qwarn;
+  ok('public-proof sends refused - no money is ever moved ONTO the retired address', r.success === false && submitted.length === 0 && /retired/.test(String(r.error)), r.error);
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);

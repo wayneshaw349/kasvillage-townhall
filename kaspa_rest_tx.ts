@@ -583,6 +583,8 @@ export async function sendKaspaViaRest(params: {
     const _pub = !!_lane && !params._laneRefill && ((!!payload && payload.length > 0) || !!params.fundingAgrId);
     let _refilled = 0n;
     if (_pub) {
+      // KV_RETIRE_LOCK: never move money ONTO a retired main address
+      try { if (await require('./kv_retire_pledge').kvMainRetired()) return { success: false, error: 'Your main address is retired, so it can no longer fund public proofs (pledges, escrow). Use your new identity.' }; } catch {}
       const _rf = await _kvRefillIdentity(params);
       if (_rf && !_rf.ok) return { success: false, error: _rf.error };
       if (_rf && _rf.moved) _refilled = _rf.moved;
@@ -625,7 +627,17 @@ export async function sendKaspaViaRest(params: {
         console.log('[REST-TX] Chained pending change:', k, c.amount);
       }
     }
-    if (!utxos.length) return { success: false, error: 'No UTXOs available' };
+    // KV_RETIRE_LOCK: after retirement the main address is hands-off - the only
+    // legitimate move from it is the pledged sweep (so ANY other spend is theft).
+    let _mainRetired = false;
+    try { _mainRetired = !!(await require('./kv_retire_pledge').kvMainRetired()); } catch {}
+    if (_mainRetired) {
+      const _b = utxos.length;
+      const _kept2 = utxos.filter(u => (u as any).address !== senderAddress);
+      utxos.length = 0; utxos.push(..._kept2);
+      if (_b !== utxos.length) console.log('[REST-TX] retired main address: ' + (_b - utxos.length) + ' coin(s) left for the pledged sweep');
+    }
+    if (!utxos.length) return { success: false, error: _mainRetired ? 'Your main address is retired - its coins move only through the pledged sweep (Profile -> Retirement pledge). Your hidden balance is empty.' : 'No UTXOs available' };
 
     // Filter to ledger-free UTXOs (exclude collateral + IOU-backed)
     try {
@@ -837,7 +849,7 @@ export async function sendKaspaViaRest(params: {
     let _chgAddr = senderAddress;
     if (change > 0n && _finalPlan.keepChange) {
       if (_selfHome) { _chgScript = hexToBytes(_selfHome.spkHex); _chgAddr = _selfHome.address; }
-      else if (_lane && change > require('./kv_home_lane').KV_FLOAT_SOMPI) {
+      else if (_lane && (_mainRetired || change > require('./kv_home_lane').KV_FLOAT_SOMPI)) {
         try {
           const _ck = await require('./kv_home_lane').kvPeekChange(network); // committed after confirm, BEFORE broadcast
           if (_ck) { _chgScript = hexToBytes(_ck.spkHex); _chgAddr = _ck.address; _laneCommitIdx = _ck.index; console.log('[REST-TX] change -> fresh hashed home #' + _ck.index, _ck.address.slice(0, 24)); }

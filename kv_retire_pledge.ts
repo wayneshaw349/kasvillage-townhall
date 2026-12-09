@@ -39,7 +39,8 @@ const K_SWEEP = 'kv_retire_sweep_v1';
 const K_KNOWN = 'kv_known_sends_v1';
 const SUBNETWORK_ID_NATIVE = '0000000000000000000000000000000000000000';
 
-async function _as(): Promise<any> { return require('@react-native-async-storage/async-storage').default; }
+// not async: awaiting a module object probes .then (a stubbed module would hang)
+function _as(): any { return require('@react-native-async-storage/async-storage').default; }
 async function _ss(): Promise<any> { return require('expo-secure-store'); }
 function _base(network: string): string { return network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; }
 
@@ -63,7 +64,7 @@ async function _identity(): Promise<{ priv: string; pub: string; addr: string } 
 export async function kvKnownSendAdd(txId: string): Promise<void> {
   try {
     if (!/^[0-9a-f]{64}$/i.test(String(txId))) return;
-    const AS = await _as();
+    const AS = _as();
     const cur: string[] = JSON.parse((await AS.getItem(K_KNOWN)) || '[]');
     if (cur.includes(txId)) return;
     cur.push(String(txId).toLowerCase());
@@ -71,7 +72,7 @@ export async function kvKnownSendAdd(txId: string): Promise<void> {
   } catch {}
 }
 export async function kvKnownSends(): Promise<Set<string>> {
-  try { const AS = await _as(); return new Set(JSON.parse((await AS.getItem(K_KNOWN)) || '[]')); } catch { return new Set(); }
+  try { const AS = _as(); return new Set(JSON.parse((await AS.getItem(K_KNOWN)) || '[]')); } catch { return new Set(); }
 }
 
 // ---------------------------------------------------------------------------
@@ -115,7 +116,7 @@ export function kvOwnerPayloadOk(payloadHex: string, ownerPub: string, chainTop:
 // The pledge record
 // ---------------------------------------------------------------------------
 export async function kvPledgeStored(): Promise<any | null> {
-  try { const AS = await _as(); const v = await AS.getItem(K_PLEDGE); return v ? JSON.parse(v) : null; } catch { return null; }
+  try { const AS = _as(); const v = await AS.getItem(K_PLEDGE); return v ? JSON.parse(v) : null; } catch { return null; }
 }
 
 /** Build the signed pledge record. Reserves the sweep destination (a dedicated
@@ -128,7 +129,7 @@ export async function kvPledgeRecord(network: string): Promise<{ record: any; pa
     if ((await HL.kvLaneSeedStatus()) !== 'active') return { error: 'Set up the money seed first (Receive -> Money seed) - the pledge rests on it.' };
     // the destination is reserved ONCE and reused forever after (a draft that
     // never publishes must not burn a fresh home index per preview)
-    const AS = await _as();
+    const AS = _as();
     const prevStored = (await kvPledgeStored()) || JSON.parse((await AS.getItem(K_PLEDGE + '_dest')) || 'null');
     let dest: string, destSpk: string, destIndex: number;
     if (prevStored && prevStored.dest && prevStored.destSpk) { dest = prevStored.dest; destSpk = prevStored.destSpk; destIndex = prevStored.destIndex; }
@@ -165,7 +166,7 @@ export async function kvPledgePublish(network: string): Promise<{ txId?: string;
   });
   if (!res.success) return { error: res.error || 'send failed' };
   try {
-    const AS = await _as();
+    const AS = _as();
     await AS.setItem(K_PLEDGE, JSON.stringify({ record: r.record, txId: res.txId, dest: r.dest, destSpk: r.destSpk, destIndex: r.destIndex, t: Date.now() }));
   } catch {}
   try { await kvKnownSendAdd(String(res.txId)); } catch {}
@@ -178,7 +179,7 @@ export async function kvPledgePublish(network: string): Promise<{ txId?: string;
 // Stored as a ready-to-POST transaction: broadcasting needs NO key.
 // ---------------------------------------------------------------------------
 export async function kvSweepStored(): Promise<any | null> {
-  try { const AS = await _as(); const v = await AS.getItem(K_SWEEP); return v ? JSON.parse(v) : null; } catch { return null; }
+  try { const AS = _as(); const v = await AS.getItem(K_SWEEP); return v ? JSON.parse(v) : null; } catch { return null; }
 }
 
 /** Build + sign the sweep from the given utxos (exposed for tests). */
@@ -227,7 +228,7 @@ export async function kvSweepRebuild(network: string): Promise<{ txId?: string; 
       txId: String(u.outpoint.transactionId), index: Number(u.outpoint.index),
       amount: BigInt(u.utxoEntry.amount), spkHex: String(u.utxoEntry.scriptPublicKey.scriptPublicKey),
     })).sort((a, b) => (b.amount > a.amount ? 1 : -1));
-    const AS = await _as();
+    const AS = _as();
     if (!utxos.length) { await AS.setItem(K_SWEEP, JSON.stringify({ empty: true, builtAt: Date.now(), keys: [] })); return { empty: true }; }
     const keys = utxos.map((u) => u.txId + ':' + u.index);
     const old = await kvSweepStored();
@@ -407,3 +408,28 @@ export async function kvPanicCardHtml(): Promise<{ html?: string; error?: string
     'p,li{font-size:9pt;color:#222;line-height:1.5}ul{padding-left:0.2in}</style></head><body>' + card + card + '</body></html>';
   return { html };
 }
+
+// ---------------------------------------------------------------------------
+// KV_RETIRE_LOCK - the main address goes hands-off at retirement.
+// ---------------------------------------------------------------------------
+const K_MAIN_RETIRED = 'kv_main_retired_v1';
+export async function kvMainRetired(): Promise<{ t: number; destSpk: string } | null> {
+  try { const AS = _as(); const v = await AS.getItem(K_MAIN_RETIRED); return v ? JSON.parse(v) : null; } catch { return null; }
+}
+export async function kvLockMain(destSpk: string): Promise<void> {
+  const AS = _as(); await AS.setItem(K_MAIN_RETIRED, JSON.stringify({ t: Date.now(), destSpk }));
+}
+
+/** Make sure the pledge is on chain and the sweep is signed - retirement needs both. */
+export async function kvRetirementPledgeReady(network: string): Promise<{ txId?: string; destSpk?: string; error?: string }> {
+  let p = await kvPledgeStored();
+  if (!p || !p.txId) {
+    const r = await kvPledgePublish(network);
+    if (r.error) return { error: 'Pledge not published: ' + r.error };
+    p = await kvPledgeStored();
+  }
+  if (!p || !p.destSpk) return { error: 'Pledge missing after publish.' };
+  try { await kvSweepRebuild(network); } catch {}
+  return { txId: p.txId, destSpk: p.destSpk };
+}
+

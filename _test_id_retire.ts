@@ -227,6 +227,26 @@ const rid = () => bytesToHex((secp256k1 as any).utils.randomPrivateKey());
   IC.kvChainNoteBlockTime(mig4.record, 31_000_000);
   ok('identity without a committed hash-only key cannot be handed over this way', P.verifyRecord(mig4.record) === false && IC.kvChainRetired(pub4) === null);
 
+  console.log('L. the pledge is bound INTO the retirement');
+  IC._kvChainResetForTest(); mem.delete('kv_idchain_pins'); mem.delete('kv_idchain_used'); mem.delete('kv_retire_record_v1');
+  const id5 = rid(); const pub5 = bytesToHex(secp256k1.getPublicKey(hexToBytes(id5), true));
+  await SS.setItemAsync('kv_private_key', id5); await SS.setItemAsync('kv_public_key', pub5);
+  await SS.setItemAsync('kv_lane_seed', rid()); await SS.setItemAsync('kv_wots_used_1', '');
+  await IC.kvChainWarm();
+  const a5 = await ID.kvIdCommitRecord(); IC.kvChainNoteBlockTime(a5.record, 40_000_000); P.verifyRecord(a5.record);
+  const plSpk = 'aa20' + '5a'.repeat(32) + '87';
+  mem.set('kv_retire_pledge_v1', JSON.stringify({ txId: 'ab'.repeat(32), dest: 'kaspa:pledged', destSpk: plSpk, destIndex: 0 }));
+  const cl5 = await RT.kvRetireRecord();
+  ok('classic retirement names the pledge destination', !('error' in cl5) && cl5.record.d.pl === plSpk);
+  const pkx = new Uint8Array(897).fill(3);
+  const m5 = await RT.kvRetireToPqRecord('falcon-512', pkx);
+  ok('post-quantum hand-over names the pledge destination', !('error' in m5) && m5.record.d.pl === plSpk);
+  const swapPl = P.signRecord(await IC.kvChainStamp({ k: 'retirepq', v: 2, o: pub5, t: Date.now(), d: { ...m5.record.d, pl: 'aa20' + '66'.repeat(32) + '87' } }, pub5), id5);
+  IC.kvChainNoteBlockTime(swapPl, 40_500_000);
+  ok('redirecting the pledge breaks the hash-only signature', P.verifyRecord(swapPl) === false && IC.kvChainRetired(pub5) === null);
+  IC.kvChainNoteBlockTime(m5.record, 41_000_000);
+  ok('genuine hand-over accepted; readers learn where the old coins belong', P.verifyRecord(m5.record) === true && IC.kvChainRetired(pub5).pledgeTo === plSpk);
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);
 })();

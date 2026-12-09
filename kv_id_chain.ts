@@ -136,7 +136,7 @@ export async function kvChainWarm(): Promise<void> {
   try {
     const raw = JSON.parse((await (await _AS()).getItem(AS_PINS)) || '{}');
     for (const k of Object.keys(raw)) { const p = raw[k]; if (p && p.top && p.n) m.set(k, { top: String(p.top), n: Number(p.n), firstT: Number(p.firstT || 0), links: p.links || {}, legacy: Array.isArray(p.legacy) ? p.legacy.slice(-200) : [], ...(p.idnext ? { idnext: String(p.idnext) } : {}), ...(p.retiredT ? { retiredT: Number(p.retiredT), to: String(p.to || '') } : {}),
-      ...(p.wpk ? { wpk: String(p.wpk) } : {}), ...(p.pqWait ? { pqWait: String(p.pqWait) } : {}), ...(p.pqOk ? { pqOk: String(p.pqOk) } : {}), ...(p.pqEarly ? { pqEarly: p.pqEarly } : {}) }); }
+      ...(p.wpk ? { wpk: String(p.wpk) } : {}), ...(p.pqWait ? { pqWait: String(p.pqWait) } : {}), ...(p.pqOk ? { pqOk: String(p.pqOk) } : {}), ...(p.pqEarly ? { pqEarly: p.pqEarly } : {}), ...(p.pl ? { pl: String(p.pl) } : {}) } as any); }
   } catch {}
   _pins = m;
 }
@@ -196,8 +196,10 @@ function _pqVerify(pin: Pin, oldX: string, to: string, retireSig: string, wB64: 
 // ONLY by the committed Winternitz key (today's curve key cannot vouch for a
 // key type it does not speak). Names the new key by hash (pk may be KBs).
 export const KV_PQ_SCHEME_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
-export function kvRetireToPqMsg(oldXonly: string, scheme: string, pkHash: string): Uint8Array {
-  return new TextEncoder().encode('KVWR2|' + String(oldXonly).toLowerCase() + '|' + String(scheme).toLowerCase() + '|' + String(pkHash).toLowerCase());
+export function kvRetireToPqMsg(oldXonly: string, scheme: string, pkHash: string, pledgeSpk: string = ''): Uint8Array {
+  // the pledge destination is inside the hash-only signature: after the hand-over
+  // the ONLY legitimate move of the old address's coins is the sweep to it
+  return new TextEncoder().encode('KVWR2|' + String(oldXonly).toLowerCase() + '|' + String(scheme).toLowerCase() + '|' + String(pkHash).toLowerCase() + '|' + String(pledgeSpk).toLowerCase());
 }
 function _pqVerifyRaw(pin: Pin, msg: Uint8Array, wB64: string): boolean {
   try { const W = require('./kv_wots'); const sig = W.wotsFromB64(wB64); return !!pin.wpk && !!sig && W.wotsVerify(pin.wpk, msg, sig); } catch { return false; }
@@ -217,9 +219,9 @@ export function kvChainRetirePq(o: string): 'not-committed' | 'waiting' | 'confi
 }
 
 /** Has this identity been retired (per this phone's pins)? */
-export function kvChainRetired(o: string): { retiredT: number; to: string; pq: 'not-committed' | 'waiting' | 'confirmed' } | null {
+export function kvChainRetired(o: string): { retiredT: number; to: string; pq: 'not-committed' | 'waiting' | 'confirmed'; pledgeTo: string } | null {
   const p = _pins && _pins.get(_xo(o));
-  return p && p.retiredT ? { retiredT: p.retiredT, to: String(p.to || ''), pq: !p.wpk ? 'not-committed' : p.pqOk ? 'confirmed' : 'waiting' } : null;
+  return p && p.retiredT ? { retiredT: p.retiredT, to: String(p.to || ''), pq: !p.wpk ? 'not-committed' : p.pqOk ? 'confirmed' : 'waiting', pledgeTo: (p as any).pl || '' } : null;
 }
 // After a stamped record passed its link check: learn the anchor's idnext
 // (earliest wins) and register a valid retirement.
@@ -234,6 +236,7 @@ function _afterStamped(m: Map<string, Pin>, pin: Pin, xo: string, r: any): { ok:
     if (!c.ok) return { ok: false, why: 'retirement rejected: ' + c.why };
     const landed = _bt.get(String(r.sig || '')) || Number(r.t || 0);
     pin.retiredT = landed; pin.to = c.to; // the OLD key is blocked from here on, either way
+    if (r.d && /^aa20[0-9a-f]{64}87$/i.test(String(r.d.pl || ''))) (pin as any).pl = String(r.d.pl).toLowerCase();
     const rsig = String(r.sig || '').toLowerCase();
     if (!pin.wpk) {
       if (!m.has(c.to!)) m.set(c.to!, { top: pin.top, n: pin.n, firstT: landed, links: {}, legacy: [] }); // successor inherits the seed chain
@@ -249,9 +252,12 @@ function _afterStamped(m: Map<string, Pin>, pin: Pin, xo: string, r: any): { ok:
     if (pin.retiredT) return { ok: !!(pin.to && pin.to === 'pq:' + String(r.d.s) + ':' + String(r.d.pkh).toLowerCase()), why: 'already retired' };
     const sch = String(r.d.s || '').toLowerCase(); const pkh = String(r.d.pkh || '').toLowerCase();
     if (!KV_PQ_SCHEME_RE.test(sch) || !/^[0-9a-f]{64}$/.test(pkh)) return { ok: false, why: 'bad post-quantum successor' };
-    if (!_pqVerifyRaw(pin, kvRetireToPqMsg(xo, sch, pkh), String(r.d.w || ''))) return { ok: false, why: 'hash-only migration signature invalid' };
+    const pl = String(r.d.pl || '').toLowerCase();
+    if (pl && !/^aa20[0-9a-f]{64}87$/.test(pl)) return { ok: false, why: 'pledge destination is not a hidden home' };
+    if (!_pqVerifyRaw(pin, kvRetireToPqMsg(xo, sch, pkh, pl), String(r.d.w || ''))) return { ok: false, why: 'hash-only migration signature invalid' };
     const landed = _bt.get(String(r.sig || '')) || Number(r.t || 0);
     pin.retiredT = landed; pin.to = 'pq:' + sch + ':' + pkh; pin.pqOk = 'v2'; delete pin.pqWait; delete pin.pqEarly;
+    if (pl) (pin as any).pl = pl;
     _persist();
     return { ok: true };
   }

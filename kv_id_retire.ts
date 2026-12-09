@@ -30,7 +30,8 @@ export async function kvRetireRecord(): Promise<{ record: any; payloadHex: strin
     const oldX = pub.slice(2, 66).toLowerCase();
     const sig2 = bytesToHex(schnorr.sign(IC.kvRetireMsg(oldX, nk.xonlyPubkeyHex), hexToBytes(nk.privateKeyHex)));
     let prev: string | null = null; try { prev = await require('./kv_id_spv').kvProofPrev(); } catch {}
-    const body: any = { k: 'retire', v: 1, o: pub, t: Date.now(), d: { to: nk.xonlyPubkeyHex, sig2, ...(prev ? { prev } : {}) } };
+    let pl = ''; try { const pg = await require('./kv_retire_pledge').kvPledgeStored(); if (pg && pg.txId && pg.destSpk) pl = String(pg.destSpk); } catch {}
+    const body: any = { k: 'retire', v: 1, o: pub, t: Date.now(), d: { to: nk.xonlyPubkeyHex, sig2, ...(prev ? { prev } : {}), ...(pl ? { pl } : {}) } };
     const P = require('./kaspa_payload');
     const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
     return { record, payloadHex: P.buildPayloadHex(record), successorXonly: nk.xonlyPubkeyHex };
@@ -108,19 +109,71 @@ export async function kvRetireToPqRecord(scheme: string, pqPublicKey: Uint8Array
     const { sha256 } = require('@noble/hashes/sha256');
     const pkHash = bytesToHex(sha256(pqPublicKey));
     const oldX = pub.slice(2, 66).toLowerCase();
-    const msg = IC.kvRetireToPqMsg(oldX, sch, pkHash);
+    let pl = ''; try { const pg = await require('./kv_retire_pledge').kvPledgeStored(); if (pg && pg.txId && pg.destSpk) pl = String(pg.destSpk).toLowerCase(); } catch {}
+    const msg = IC.kvRetireToPqMsg(oldX, sch, pkHash, pl);
     const mh = bytesToHex(sha256(msg));
     const used = await SecureStore.getItemAsync(K_WOTS_USED);
     if (used && used !== mh) return { error: 'The one-time retirement key already signed a DIFFERENT hand-over. Refusing - a second signature would weaken it.' };
     if (!used) await SecureStore.setItemAsync(K_WOTS_USED, mh); // persisted BEFORE the signature exists
     const W = require('./kv_wots');
-    const body: any = { k: 'retirepq', v: 2, o: pub, t: Date.now(), d: { s: sch, pkh: pkHash, w: W.wotsToB64(W.wotsSign(wseed, msg)) } };
+    const body: any = { k: 'retirepq', v: 2, o: pub, t: Date.now(), d: { s: sch, pkh: pkHash, ...(pl ? { pl } : {}), w: W.wotsToB64(W.wotsSign(wseed, msg)) } };
     const P = require('./kaspa_payload');
     const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
     const payloadHex = P.buildPayloadHex(record);
     if (payloadHex.length / 2 > 2048) return { error: 'Migration record too large for one payload.' };
     return { record, payloadHex, pkHash };
   } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+// ---------------------------------------------------------------------------
+// KV_RETIRE_LOCK - retirement in one call, in the right order:
+//   1. pledge on chain + sweep signed (the main address's exit is fixed)
+//   2. retirement record(s) published, naming that pledge
+//   3. main address locked hands-off (only the sweep may move its coins)
+// ---------------------------------------------------------------------------
+async function _selfPublish(payloadHex: string, network: string): Promise<{ txId?: string; error?: string }> {
+  const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+  const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+  const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+  const addr = kaspaAddressFromXOnly(hexToBytes(pub.slice(2, 66)), network === 'mainnet' ? 'kaspa' : 'kaspatest');
+  const res = await require('./kaspa_rest_tx').sendKaspaViaRest({ senderAddress: addr, recipientAddress: addr, amountSompi: 20_000_000n, privateKeyHex: priv, network, payload: payloadHex });
+  return res.success ? { txId: res.txId } : { error: res.error || 'send failed' };
+}
+
+/** Migration day: retire to a post-quantum key. */
+export async function kvRetireToPqPublish(scheme: string, pqPublicKey: Uint8Array, network: string): Promise<{ txId?: string; pledgeTx?: string; error?: string }> {
+  const RP = require('./kv_retire_pledge');
+  if (await RP.kvMainRetired()) return { error: 'This identity is already retired on this phone.' };
+  const pr = await RP.kvRetirementPledgeReady(network);
+  if (pr.error) return { error: pr.error };
+  const rec = await kvRetireToPqRecord(scheme, pqPublicKey);
+  if ('error' in rec) return { error: rec.error };
+  const pub = await _selfPublish(rec.payloadHex, network);
+  if (pub.error) return { error: pub.error };
+  await RP.kvLockMain(String(pr.destSpk));
+  try { await RP.kvSweepRebuild(network); } catch {}
+  return { txId: pub.txId, pledgeTx: pr.txId };
+}
+
+/** Compromise before migration day: classic retirement (+ its hash-only companion). */
+export async function kvRetirePublish(network: string): Promise<{ txId?: string; pqTx?: string; pledgeTx?: string; error?: string }> {
+  const RP = require('./kv_retire_pledge');
+  if (await RP.kvMainRetired()) return { error: 'This identity is already retired on this phone.' };
+  const pr = await RP.kvRetirementPledgeReady(network);
+  if (pr.error) return { error: pr.error };
+  const rr = await kvRetireRecordFixed();
+  if ('error' in rr) return { error: rr.error };
+  if (!rr.record.d.pl) return { error: 'The stored retirement predates the pledge - clear it and rebuild.' };
+  const a = await _selfPublish(rr.payloadHex, network);
+  if (a.error) return { error: a.error };
+  let pqTx: string | undefined;
+  try {
+    const c = await kvRetirePqRecord(rr.record);
+    if (!('error' in c)) { const b = await _selfPublish(c.payloadHex, network); pqTx = b.txId; }
+  } catch {}
+  await RP.kvLockMain(String(pr.destSpk));
+  try { await RP.kvSweepRebuild(network); } catch {}
+  return { txId: a.txId, pqTx, pledgeTx: pr.txId };
 }
 
 /** For identities anchored before the hash-only key existed: publish a stamped
@@ -173,6 +226,11 @@ export async function kvRetireReadiness(network: string): Promise<{ ready: boole
     const w = await kvWotsDeclareStatus();
     if (w === 'needed') blockers.push({ what: 'Quantum-safe retirement key not declared', fix: 'Profile -> Identity Proof Kit -> Declare hash-only key (one small self-send).' });
     else if (w === 'declared') checked.push('hash-only retirement key committed');
+  } catch {}
+  try {
+    const pg = await require('./kv_retire_pledge').kvPledgeStored();
+    if (!pg || !pg.txId) checked.push('retirement pledge: will be published first, automatically');
+    else checked.push('retirement pledge on chain');
   } catch {}
   // 2. open deals and locked value
   try {
