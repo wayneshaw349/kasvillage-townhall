@@ -40,6 +40,7 @@ export type KvKind =
   | 'service'
   | 'registry'   // announce record sent to a registry address
   | 'attest'     // TownHall attestation/badge
+  | 'retirepq'   // KV_WOTS: hash-only (Winternitz) signature over the retirement
   | 'pledge'     // KV_RETIRE_PLEDGE: retirement rule + sweep destination for the identity key
   | 'retire'     // KV_ID_RETIRE: old key retired, successor (anchored idnext) takes over
   | 'cfg';       // storefront config chunk (gzip+base64, seq/tot/h in d)

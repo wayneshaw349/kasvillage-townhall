@@ -400,6 +400,16 @@ const IdentityToolsCard: React.FC = () => {
             + (r.checked.length ? 'OK: ' + r.checked.join(', ') + '.' : '')
             + '\n\nRetiring is only needed if your key is compromised or when Kaspa switches to quantum-safe signatures.');
         }}><Text style={{ color: '#ccc', fontSize: 12 }}>Retirement readiness check</Text></TouchableOpacity>
+        <TouchableOpacity style={[btn, { marginTop: 8, borderColor: '#555' }]} onPress={async () => { // KV_WOTS
+          const RT = require('./kv_id_retire');
+          const st = await RT.kvWotsDeclareStatus();
+          if (st === 'declared') { Alert.alert('Already committed \u2713', 'Your quantum-safe retirement key is on the chain. If you ever retire this identity, the hand-over is signed with hashes only.'); return; }
+          if (st !== 'needed') { Alert.alert('Anchor first', 'Anchor your identity (Receive -> Anchor identity), then come back.'); return; }
+          Alert.alert('Commit quantum-safe retirement key?', 'Publishes the hash of a one-time, hash-only key (from your money seed). If you ever retire this identity, that key signs the hand-over - no elliptic-curve math involved. Costs a 0.2 KAS self-send plus fee.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Commit', onPress: async () => { const r = await RT.kvWotsDeclare(); Alert.alert(r.error ? 'Not sent' : 'Committed \u2713', r.error || (r.already ? 'It was already on the chain.' : 'On the chain (tx ' + String(r.txId).slice(0, 10) + '\u2026).')); } },
+          ]);
+        }}><Text style={{ color: '#ccc', fontSize: 12 }}>Quantum-safe retirement key</Text></TouchableOpacity>
       </View>)}
     </View>
   );

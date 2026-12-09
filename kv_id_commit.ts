@@ -31,6 +31,18 @@ export async function kvIdNextKey(n: number = 1): Promise<{ privateKeyHex: strin
   return { privateKeyHex: bytesToHex(priv), xonlyPubkeyHex: bytesToHex(schnorr.getPublicKey(priv)) };
 }
 
+/** KV_WOTS: the one-time hash-only key that will sign the retirement (seed-derived). */
+export async function kvIdWotsSeed(n: number = 1): Promise<Uint8Array | null> {
+  const HL = require('./kv_home_lane');
+  if ((await HL.kvLaneSeedStatus()) !== 'active') return null;
+  const seed = ((await SecureStore.getItemAsync('kv_lane_seed')) || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(seed)) return null;
+  return sha256(utf8ToBytes(seed + 'KV-WOTS-V1' + String(n)));
+}
+export async function kvIdWotsPk(n: number = 1): Promise<string | null> {
+  const s = await kvIdWotsSeed(n); return s ? require('./kv_wots').wotsPublicKey(s) : null;
+}
+
 /** Domain-separated commitment hash of a successor key. */
 export function kvIdCommitHash(successorXonlyHex: string): string {
   return bytesToHex(sha256(utf8ToBytes(TAG + '|' + successorXonlyHex.toLowerCase())));
@@ -51,7 +63,8 @@ export async function kvIdCommitRecord(): Promise<{ record: any; payloadHex: str
     const chain = await IC.kvChainTop();
     // KV_PROOF_LINK: a later anchor names the proof before it, so the run can't be reordered or trimmed
     let prev: string | null = null; try { prev = await require('./kv_id_spv').kvProofPrev(); } catch {}
-    const body: any = { k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex), ...(chain ? { chain } : {}), ...(prev ? { prev } : {}) } };
+    let wpk: string | null = null; try { wpk = await kvIdWotsPk(); } catch {} // KV_WOTS: hash-only retirement key, committed now
+    const body: any = { k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex), ...(chain ? { chain } : {}), ...(prev ? { prev } : {}), ...(wpk ? { wpk } : {}) } };
     const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
     return { record, payloadHex: P.buildPayloadHex(record) };
   } catch (e: any) { return { error: String(e?.message || e) }; }

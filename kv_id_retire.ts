@@ -37,6 +37,88 @@ export async function kvRetireRecord(): Promise<{ record: any; payloadHex: strin
   } catch (e: any) { return { error: String(e?.message || e) }; }
 }
 
+// ---------------------------------------------------------------------------
+// KV_WOTS - the quantum-safe half of the retirement.
+// The retirement above is fixed once built (stored), because the companion
+// signs its exact signature with a ONE-TIME key. Signing a second, different
+// retirement would leak that key - so the signed message is persisted BEFORE
+// the signature is released and any other message is refused forever.
+// ---------------------------------------------------------------------------
+const K_RETIRE_FIXED = 'kv_retire_record_v1';
+const K_WOTS_USED = 'kv_wots_used_1';
+
+/** The retirement record, built once and then reused verbatim. */
+export async function kvRetireRecordFixed(): Promise<{ record: any; payloadHex: string; successorXonly: string } | { error: string }> {
+  try {
+    const AS = require('@react-native-async-storage/async-storage').default;
+    const have = await AS.getItem(K_RETIRE_FIXED);
+    if (have) { const j = JSON.parse(have); if (j && j.record && j.payloadHex) return j; }
+    const r = await kvRetireRecord();
+    if ('error' in r) return r;
+    await AS.setItem(K_RETIRE_FIXED, JSON.stringify(r));
+    return r;
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+/** The companion record: Winternitz signature over the exact retirement. */
+export async function kvRetirePqRecord(retire: any): Promise<{ record: any; payloadHex: string } | { error: string }> {
+  try {
+    const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+    const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+    if (!/^[0-9a-f]{64}$/i.test(priv) || pub.length < 66) return { error: 'No identity key on this phone.' };
+    if (!retire || retire.k !== 'retire' || !/^[0-9a-f]{128}$/i.test(String(retire.sig || ''))) return { error: 'Not a retirement record.' };
+    const ID = require('./kv_id_commit');
+    const wseed = await ID.kvIdWotsSeed();
+    if (!wseed) return { error: 'Money seed not active - the hash-only key derives from it.' };
+    const IC = require('./kv_id_chain');
+    const W = require('./kv_wots');
+    const oldX = pub.slice(2, 66).toLowerCase();
+    const to = String(retire.d.to).toLowerCase();
+    const msg = IC.kvRetirePqMsg(oldX, to, retire.sig);
+    const { sha256 } = require('@noble/hashes/sha256');
+    const mh = bytesToHex(sha256(msg));
+    const used = await SecureStore.getItemAsync(K_WOTS_USED);
+    if (used && used !== mh) return { error: 'The one-time retirement key already signed a DIFFERENT retirement. Refusing - a second signature would weaken it.' };
+    if (!used) await SecureStore.setItemAsync(K_WOTS_USED, mh); // persisted BEFORE the signature exists
+    const w = W.wotsToB64(W.wotsSign(wseed, msg));
+    const body: any = { k: 'retirepq', v: 1, o: pub, t: Date.now(), d: { rs: String(retire.sig).slice(0, 32).toLowerCase(), to, w } };
+    const P = require('./kaspa_payload');
+    const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
+    const payloadHex = P.buildPayloadHex(record);
+    if (payloadHex.length / 2 > 2048) return { error: 'Companion record too large for one payload (' + payloadHex.length / 2 + ' bytes).' };
+    return { record, payloadHex };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+/** For identities anchored before the hash-only key existed: publish a stamped
+ *  identity record that declares it (same idnext). Readers take the first. */
+export async function kvWotsDeclareStatus(): Promise<'declared' | 'needed' | 'unknown'> {
+  try {
+    const st = await require('./kv_id_commit').kvIdCommitStatus();
+    if (st.state !== 'committed') return 'unknown';
+    if (st.earliestRecord && st.earliestRecord.d && st.earliestRecord.d.wpk) return 'declared';
+    const AS = require('@react-native-async-storage/async-storage').default;
+    return (await AS.getItem('kv_wots_declared_tx')) ? 'declared' : 'needed';
+  } catch { return 'unknown'; }
+}
+export async function kvWotsDeclare(): Promise<{ txId?: string; already?: boolean; error?: string }> {
+  const s = await kvWotsDeclareStatus();
+  if (s === 'declared') return { already: true };
+  if (s !== 'needed') return { error: 'Anchor your identity first (Receive -> Anchor identity).' };
+  const rec = await require('./kv_id_commit').kvIdCommitRecord();
+  if ('error' in rec) return { error: rec.error };
+  if (!rec.record.d.wpk) return { error: 'Could not derive the hash-only key (money seed active?).' };
+  const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+  const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+  const { kaspaAddressFromXOnly } = require('./wallet_registration_v2');
+  const net = require('./kv_net').KV_NET as string;
+  const addr = kaspaAddressFromXOnly(hexToBytes(pub.slice(2, 66)), net === 'mainnet' ? 'kaspa' : 'kaspatest');
+  const res = await require('./kaspa_rest_tx').sendKaspaViaRest({ senderAddress: addr, recipientAddress: addr, amountSompi: 20_000_000n, privateKeyHex: priv, network: net, payload: rec.payloadHex });
+  if (!res.success) return { error: res.error || 'send failed' };
+  try { await require('@react-native-async-storage/async-storage').default.setItem('kv_wots_declared_tx', String(res.txId)); } catch {}
+  return { txId: res.txId };
+}
+
 export interface RetireBlocker { what: string; fix: string }
 
 /** What still depends on the old key. Empty list = safe to switch. */
@@ -54,6 +136,11 @@ export async function kvRetireReadiness(network: string): Promise<{ ready: boole
     if (st.state !== 'committed') blockers.push({ what: st.state === 'foreign' ? 'Anchor on chain is NOT yours' : 'Identity not anchored', fix: st.state === 'foreign' ? 'Investigate before anything else.' : 'Receive -> Anchor identity. The successor key must be committed before it can take over.' });
     else checked.push('anchor commits your successor');
   } catch { blockers.push({ what: 'Could not read your anchor from the chain', fix: 'Check your connection and try again.' }); }
+  try {
+    const w = await kvWotsDeclareStatus();
+    if (w === 'needed') blockers.push({ what: 'Quantum-safe retirement key not declared', fix: 'Profile -> Identity Proof Kit -> Declare hash-only key (one small self-send).' });
+    else if (w === 'declared') checked.push('hash-only retirement key committed');
+  } catch {}
   // 2. open deals and locked value
   try {
     const act = await require('./local_agreements').listActiveAgreements();
