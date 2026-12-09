@@ -475,6 +475,15 @@ const RetirePledgeCard: React.FC = () => {
                 <Text style={{ color: '#ccc', fontSize: 12 }}>Export sweep (panic copy)</Text>
               </TouchableOpacity>
             </View>
+            <TouchableOpacity onPress={async () => { // KV_PANIC_CARD
+              const r = await require('./kv_retire_pledge').kvPanicCardHtml();
+              if (!r.html) { Alert.alert('No card', String(r.error)); return; }
+              let Print: any = null; try { Print = require('expo-print'); } catch {}
+              if (!Print?.printAsync) { Alert.alert('Printing not available', 'This build cannot print yet. Update the app build first.'); return; }
+              try { await Print.printAsync({ html: r.html }); } catch {}
+            }} style={{ marginTop: 8, borderWidth: 1, borderColor: '#7f1d1d', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
+              <Text style={{ color: '#e06c5a', fontSize: 12 }}>Print panic card (paper)</Text>
+            </TouchableOpacity>
           </>)}
           {st.error ? <Text style={{ color: '#e06c5a', fontSize: 11, marginTop: 6 }}>{String(st.error)}</Text> : null}
         </View>

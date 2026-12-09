@@ -310,3 +310,100 @@ export async function kvPledgeStatus(network: string): Promise<{
     tripwire: tw,
   };
 }
+
+// ---------------------------------------------------------------------------
+// KV_PANIC_CARD - the pre-signed sweep on paper.
+// 'KVSW1|net|amountSompi|destSpk|txid:idx:sig128,...' rebuilds the exact
+// signed transaction (sequence 0, sigOpCount 1, native subnet, no payload).
+// NOT a secret: the only thing it can do is move the exposed coins to the
+// owner's own hidden home. Safe to hand to a trusted friend.
+// ---------------------------------------------------------------------------
+export const KV_CARD_MAX_INPUTS = 6; // keeps the QR scannable at print size
+
+export function kvSweepCardEncode(s: any, network: string): string | null {
+  if (!s || s.empty || !s.tx) return null;
+  const ins = s.tx.inputs as any[];
+  if (!ins.length || ins.length > KV_CARD_MAX_INPUTS) return null;
+  const parts = ins.map((i) => {
+    const ss = String(i.signatureScript);
+    return i.previousOutpoint.transactionId + ':' + i.previousOutpoint.index + ':' + ss.slice(2, 130);
+  });
+  const o = s.tx.outputs[0];
+  return 'KVSW1|' + (network === 'mainnet' ? 'm' : 't') + '|' + o.amount + '|' + o.scriptPublicKey.scriptPublicKey + '|' + parts.join(',');
+}
+
+export function kvSweepCardDecode(text: string): { network: string; tx: any; txId: string; amountSompi: bigint; destSpk: string } | { error: string } {
+  try {
+    const p = String(text || '').trim().split('|');
+    if (p[0] !== 'KVSW1' || p.length !== 5) return { error: 'Not a KasVillage panic card.' };
+    const network = p[1] === 'm' ? 'mainnet' : p[1] === 't' ? 'testnet-10' : '';
+    if (!network) return { error: 'Unknown network on card.' };
+    if (!/^[0-9]+$/.test(p[2])) return { error: 'Bad amount on card.' };
+    const amount = BigInt(p[2]);
+    const destSpk = p[3].toLowerCase();
+    if (!/^aa20[0-9a-f]{64}87$/.test(destSpk)) return { error: 'Card does not pay a hidden home - refusing.' };
+    const ins = p[4].split(',').map((x) => x.split(':'));
+    if (!ins.length || ins.length > 50 || ins.some((x) => x.length !== 3 || !/^[0-9a-f]{64}$/i.test(x[0]) || !/^[0-9]+$/.test(x[1]) || !/^[0-9a-f]{128}$/i.test(x[2]))) return { error: 'Damaged card.' };
+    const tx = {
+      version: 0,
+      inputs: ins.map((x) => ({ previousOutpoint: { transactionId: x[0].toLowerCase(), index: Number(x[1]) }, signatureScript: '41' + x[2].toLowerCase() + '01', sequence: '0', sigOpCount: 1 })),
+      outputs: [{ amount: amount.toString(), scriptPublicKey: { version: 0, scriptPublicKey: destSpk } }],
+      lockTime: '0', subnetworkId: SUBNETWORK_ID_NATIVE, gas: '0', payload: '',
+    };
+    const R = require('./kaspa_rest_tx');
+    const txId = R.computeTxId({
+      version: 0,
+      inputs: ins.map((x) => ({ prevTxId: x[0].toLowerCase(), prevIndex: Number(x[1]), sequence: 0n })),
+      outputs: [{ amount, scriptVersion: 0, scriptHex: destSpk }],
+      lockTime: 0n, subnetworkId: SUBNETWORK_ID_NATIVE, gas: 0n, payloadHex: '',
+    });
+    return { network, tx, txId, amountSompi: amount, destSpk };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+/** Broadcast a scanned card - works on ANY phone, no key, no wallet needed. */
+export async function kvSweepCardBroadcast(text: string): Promise<{ txId?: string; error?: string; spentAlready?: boolean }> {
+  const d = kvSweepCardDecode(text);
+  if ('error' in d) return { error: d.error };
+  try {
+    const resp = await fetch(_base(d.network) + '/transactions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transaction: d.tx, allowOrphan: false }),
+    });
+    if (!resp.ok) {
+      const t = (await resp.text()).slice(0, 200);
+      const gone = /not found|already spent|missing|orphan|double/i.test(t);
+      return { error: gone ? 'The coins on this card already moved (spent or swept). The card is out of date.' : 'Submit failed (' + resp.status + '): ' + t, spentAlready: gone };
+    }
+    const j: any = await resp.json();
+    const txId = String(j.transactionId || j.txId || d.txId);
+    try { await kvKnownSendAdd(txId); } catch {}
+    return { txId };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+/** Print HTML for the panic card (two copies). null if nothing is exposed or too many coins. */
+export async function kvPanicCardHtml(): Promise<{ html?: string; error?: string }> {
+  const s = await kvSweepStored();
+  if (!s || s.empty || !s.tx) return { error: 'Nothing is exposed at your identity address, so there is nothing to put on a card.' };
+  if (s.tx.inputs.length > KV_CARD_MAX_INPUTS) return { error: 'Your identity address holds ' + s.tx.inputs.length + ' separate coins - too many for one card. Send yourself a small amount first (it merges them), then print.' };
+  const net = require('./kv_net').KV_NET as string;
+  const code = kvSweepCardEncode(s, net);
+  if (!code) return { error: 'Could not encode the sweep.' };
+  const QR = require('qrcode');
+  const q = QR.create(code, { errorCorrectionLevel: 'L' }); const n = q.modules.size; const dm = q.modules.data; const mg = 2;
+  let path = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (dm[y * n + x]) path += 'M' + (x + mg) + ' ' + (y + mg) + 'h1v1h-1z';
+  const kas = (Number(s.totalSompi) / 1e8).toFixed(4);
+  const date = new Date().toISOString().slice(0, 10);
+  const card = '<div class="card"><h2>KasVillage panic card</h2>' +
+    '<svg viewBox="0 0 ' + (n + 2 * mg) + ' ' + (n + 2 * mg) + '" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="' + path + '" fill="#000"/></svg>' +
+    '<p>Printed ' + date + '. Moves ' + kas + ' KAS from your identity address to your own hidden home if your identity key is ever stolen.</p>' +
+    '<ul><li><b>Not a secret.</b> It can only send these coins to YOUR hidden home - safe to give a trusted friend.</li>' +
+    '<li>Anyone can use it, on any phone with KasVillage: Savings QR &rarr; Redeem &rarr; scan. No key needed.</li>' +
+    '<li>It covers the coins that sat there on ' + date + '. Reprint after money lands at or leaves your identity address.</li></ul></div>';
+  const html = '<html><head><meta name="viewport" content="width=device-width"/><style>body{margin:0.4in;font-family:Helvetica,Arial,sans-serif}' +
+    '.card{border:2px solid #7f1d1d;border-radius:10px;padding:0.3in;max-width:5in;margin:0 auto 0.3in;page-break-inside:avoid}' +
+    'h2{margin:0 0 0.2in;font-size:14pt}.card svg{width:3in;height:3in;display:block;margin:0 auto}' +
+    'p,li{font-size:9pt;color:#222;line-height:1.5}ul{padding-left:0.2in}</style></head><body>' + card + card + '</body></html>';
+  return { html };
+}

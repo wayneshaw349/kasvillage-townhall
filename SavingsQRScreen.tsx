@@ -166,6 +166,16 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
         setTimeout(() => Alert.alert('Saved to the vault', 'The key is deleted. Your printed QRs are now the only way to move these coins, and they can only pay your hot wallet. Keep the two copies in different places.'), 400);
         return;
       }
+      if (data.startsWith('KVSW1|')) { // KV_PANIC_CARD: anyone's panic card, no key needed
+        const RP = require('./kv_retire_pledge');
+        const d = RP.kvSweepCardDecode(data);
+        if (d.error) { Alert.alert('Panic card', d.error); return; }
+        Alert.alert('Broadcast this panic card?', fmt(String(d.amountSompi)) + ' KAS will move from the card owner\'s identity address to THEIR OWN hidden home. Nothing comes to you; no key is used.', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Broadcast', onPress: async () => { setBusy(true); const r = await RP.kvSweepCardBroadcast(data); setBusy(false); Alert.alert(r.txId ? 'Sent' : 'Not sent', r.txId ? 'Sweep is on the network (tx ' + r.txId.slice(0, 10) + '\u2026).' : String(r.error)); setMode('home'); } },
+        ]);
+        return;
+      }
       const c = await SQ.sqCheckQr(data);
       if (c.error || !c.info) { Alert.alert('Savings QR', c.error || 'Not valid'); return; }
       const i = c.info;
@@ -185,7 +195,7 @@ export const SavingsQRScreen: React.FC<{ onClose: () => void; initialMode?: 'hom
   const camera = (
     _cam?.CameraView && camOk ? (
       <View style={st.cam}><_cam.CameraView style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVSQ1|') || d.startsWith('KVSQ2|') || d.startsWith('KVSQ3|')) onScanned(d); }} /></View>
+        onBarcodeScanned={(e: any) => { const d = String(e?.data || ''); if (d.startsWith('KVSQ1|') || d.startsWith('KVSQ2|') || d.startsWith('KVSQ3|') || d.startsWith('KVSW1|')) onScanned(d); }} /></View>
     ) : (<TouchableOpacity style={st.sec} onPress={askCamera}><Text style={st.secT}>Turn on camera</Text></TouchableOpacity>)
   );
 
