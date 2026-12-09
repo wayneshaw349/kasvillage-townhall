@@ -192,6 +192,16 @@ function _pqVerify(pin: Pin, oldX: string, to: string, retireSig: string, wB64: 
     return !!pin.wpk && !!sig && W.wotsVerify(pin.wpk, kvRetirePqMsg(oldX, to, retireSig), sig);
   } catch { return false; }
 }
+// KV_PQ_MIGRATE: hand the identity to a post-quantum key of ANY scheme, signed
+// ONLY by the committed Winternitz key (today's curve key cannot vouch for a
+// key type it does not speak). Names the new key by hash (pk may be KBs).
+export const KV_PQ_SCHEME_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
+export function kvRetireToPqMsg(oldXonly: string, scheme: string, pkHash: string): Uint8Array {
+  return new TextEncoder().encode('KVWR2|' + String(oldXonly).toLowerCase() + '|' + String(scheme).toLowerCase() + '|' + String(pkHash).toLowerCase());
+}
+function _pqVerifyRaw(pin: Pin, msg: Uint8Array, wB64: string): boolean {
+  try { const W = require('./kv_wots'); const sig = W.wotsFromB64(wB64); return !!pin.wpk && !!sig && W.wotsVerify(pin.wpk, msg, sig); } catch { return false; }
+}
 function _pqConfirm(m: Map<string, Pin>, pin: Pin, retireSig: string): void {
   pin.pqOk = retireSig; delete pin.pqWait; delete pin.pqEarly;
   const to = String(pin.to || '');
@@ -232,6 +242,18 @@ function _afterStamped(m: Map<string, Pin>, pin: Pin, xo: string, r: any): { ok:
       return { ok: true };
     } else { pin.pqWait = rsig; delete pin.pqEarly; } // successor waits for the hash-only signature
     _persist();
+  }
+  if (r && r.k === 'retirepq' && r.d && r.d.pkh !== undefined) {
+    // migration-day path: self-sufficient hand-over to a post-quantum key
+    if (!pin.wpk) return { ok: false, why: 'no hash-only key committed for this identity' };
+    if (pin.retiredT) return { ok: !!(pin.to && pin.to === 'pq:' + String(r.d.s) + ':' + String(r.d.pkh).toLowerCase()), why: 'already retired' };
+    const sch = String(r.d.s || '').toLowerCase(); const pkh = String(r.d.pkh || '').toLowerCase();
+    if (!KV_PQ_SCHEME_RE.test(sch) || !/^[0-9a-f]{64}$/.test(pkh)) return { ok: false, why: 'bad post-quantum successor' };
+    if (!_pqVerifyRaw(pin, kvRetireToPqMsg(xo, sch, pkh), String(r.d.w || ''))) return { ok: false, why: 'hash-only migration signature invalid' };
+    const landed = _bt.get(String(r.sig || '')) || Number(r.t || 0);
+    pin.retiredT = landed; pin.to = 'pq:' + sch + ':' + pkh; pin.pqOk = 'v2'; delete pin.pqWait; delete pin.pqEarly;
+    _persist();
+    return { ok: true };
   }
   if (r && r.k === 'retirepq' && r.d && pin.wpk && !pin.pqOk) {
     const rs = String(r.d.rs || '').toLowerCase(); const to = _xo(String(r.d.to || '')); const w = String(r.d.w || '');

@@ -90,6 +90,39 @@ export async function kvRetirePqRecord(retire: any): Promise<{ record: any; payl
   } catch (e: any) { return { error: String(e?.message || e) }; }
 }
 
+/** KV_PQ_MIGRATE: migration-day record - retire this identity key and name a
+ *  post-quantum successor (any scheme, by hash of its public key). Signed by
+ *  the committed Winternitz key; shares its one-time guard with the classic
+ *  companion (the key signs ONE hand-over, ever). */
+export async function kvRetireToPqRecord(scheme: string, pqPublicKey: Uint8Array): Promise<{ record: any; payloadHex: string; pkHash: string } | { error: string }> {
+  try {
+    const IC = require('./kv_id_chain');
+    const sch = String(scheme || '').toLowerCase();
+    if (!IC.KV_PQ_SCHEME_RE.test(sch)) return { error: 'Scheme label must be 2-24 chars: a-z, 0-9, dash (e.g. ml-dsa-44, falcon-512).' };
+    if (!(pqPublicKey instanceof Uint8Array) || pqPublicKey.length < 32) return { error: 'Post-quantum public key missing.' };
+    const priv = (await SecureStore.getItemAsync('kv_private_key')) || '';
+    const pub = (await SecureStore.getItemAsync('kv_public_key')) || '';
+    if (!/^[0-9a-f]{64}$/i.test(priv) || pub.length < 66) return { error: 'No identity key on this phone.' };
+    const wseed = await require('./kv_id_commit').kvIdWotsSeed();
+    if (!wseed) return { error: 'Money seed not active - the hash-only key derives from it.' };
+    const { sha256 } = require('@noble/hashes/sha256');
+    const pkHash = bytesToHex(sha256(pqPublicKey));
+    const oldX = pub.slice(2, 66).toLowerCase();
+    const msg = IC.kvRetireToPqMsg(oldX, sch, pkHash);
+    const mh = bytesToHex(sha256(msg));
+    const used = await SecureStore.getItemAsync(K_WOTS_USED);
+    if (used && used !== mh) return { error: 'The one-time retirement key already signed a DIFFERENT hand-over. Refusing - a second signature would weaken it.' };
+    if (!used) await SecureStore.setItemAsync(K_WOTS_USED, mh); // persisted BEFORE the signature exists
+    const W = require('./kv_wots');
+    const body: any = { k: 'retirepq', v: 2, o: pub, t: Date.now(), d: { s: sch, pkh: pkHash, w: W.wotsToB64(W.wotsSign(wseed, msg)) } };
+    const P = require('./kaspa_payload');
+    const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
+    const payloadHex = P.buildPayloadHex(record);
+    if (payloadHex.length / 2 > 2048) return { error: 'Migration record too large for one payload.' };
+    return { record, payloadHex, pkHash };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
 /** For identities anchored before the hash-only key existed: publish a stamped
  *  identity record that declares it (same idnext). Readers take the first. */
 export async function kvWotsDeclareStatus(): Promise<'declared' | 'needed' | 'unknown'> {
