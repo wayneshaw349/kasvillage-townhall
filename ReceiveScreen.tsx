@@ -294,6 +294,23 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                       await Share.share({ message: 'KasVillage identity anchor proof (verifies offline forever' + (v.ok ? '' : ' - WARNING: a check failed, see checks') + '):\n' + j });
                     }}><Text style={styles.actionBtnText}>Export proof</Text></TouchableOpacity>
                   ) : null}
+                  {idAnchor === 'committed' ? (
+                    <TouchableOpacity style={[styles.actionBtn, { flex: 2 }]} onPress={async () => {
+                      // KV_BLOCK_POW + KV_OTS + KV_PROOF_LINK: refresh (adds header / stamps / upgrades), then report by name
+                      try { await require('./kv_id_commit').kvIdCommitStatus(); } catch {}
+                      const SPV = require('./kv_id_spv');
+                      const p = await SPV.kvStoredIdProof();
+                      if (!p) { require('react-native').Alert.alert('Proof', 'No proof bundle stored yet.'); return; }
+                      const v = SPV.kvIdProofVerify(p); const c: any = v.checks;
+                      let btc = '';
+                      try { if (p.ots?.otsHex && require('./kv_ots').kvOtsInfo(p.ots.otsHex).bitcoin.length) { const r = await require('./kv_ots').kvOtsCheckBitcoin(p.ots.otsHex); btc = r.map((x: any) => x.ok === true ? ' ✓ confirmed on ' + x.source : x.ok === false ? ' ✗ DOES NOT MATCH ' + x.source : ' (explorer unreachable)').join(''); } } catch {}
+                      require('react-native').Alert.alert(v.ok ? 'Proof checks ✓' : 'Report this',
+                        'Kaspa: ' + (c.proofOfWork === true ? 'block hash recomputed, proof-of-work verified (' + c.workBits + ')' : String(c.headerPowBinding || 'work check FAILED')) +
+                        '\n\nBitcoin timestamp: ' + String(c.bitcoinTimestamp) + btc +
+                        '\n\nLinked to: ' + String(c.linkedTo) +
+                        (v.ok ? '' : '\n\nFailed: ' + Object.keys(c).filter((k) => c[k] === false).join(', ')));
+                    }}><Text style={styles.actionBtnText}>Proof status</Text></TouchableOpacity>
+                  ) : null}
                   {idAnchor === 'none' ? (
                     <TouchableOpacity style={[styles.actionBtn, { flex: 2 }]} onPress={() => {
                       require('react-native').Alert.alert('Anchor your identity?', 'Publishes one small record (0.2 KAS self-send + fee): the hash of your NEXT identity key, derived from your money seed. Earliest commitment wins - do this while your identity key is safe.',

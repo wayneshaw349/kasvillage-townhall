@@ -15,6 +15,7 @@ const _orig = Module._resolveFilename;
 const _load = Module._load;
 Module._load = function (request: string, ...args: any[]) {
   if (request === '@react-native-async-storage/async-storage') return { __esModule: true, default: AS, ...AS };
+  if (request === 'expo/fetch') return {};
   return _load.call(this, request, ...args);
 };
 Module._resolveFilename = function (request: string, ...args: any[]) {
@@ -167,7 +168,7 @@ function rustMerkle(ids: string[]): string {
   ok('v2 bundle persisted with our tx hash + raw fields', !!stored && stored.v === 2 && stored.txHash === ourHash && stored.tx.payloadHex === rec.payloadHex);
   const v = SPV.kvIdProofVerify(stored);
   ok('offline verify passes every hard check', v.ok === true, JSON.stringify(v.checks));
-  ok('the PoW seam is reported, not glossed', String(v.checks.headerPowBinding).includes('not-checked'));
+  ok('the PoW seam is reported, not glossed', String(v.checks.headerPowBinding).includes('not-captured') && (v as any).anchoredToWork === false);
 
   console.log('4. tampering fails by name');
   const t1 = JSON.parse(JSON.stringify(stored)); t1.blockTxHashes = t1.blockTxHashes.filter((x: string) => x !== ourHash);
@@ -208,6 +209,103 @@ function rustMerkle(ids: string[]): string {
   ok('status re-captures over the broken bundle', st.state === 'committed' && (st as any).proofRecaptured === true && (st as any).merkleMismatch !== true);
   const fixed = await SPV.kvStoredIdProof();
   ok('stored bundle is now v2 + clean and verifies', fixed.v === 2 && fixed.merkleOkAtCapture === true && SPV.kvIdProofVerify(fixed).ok === true);
+
+  console.log('7. KV_BLOCK_POW: full header captured, block hash + proof-of-work checked');
+  const BP = require('./kv_block_pow');
+  const fullH: any = { version: 2, parentsByLevel: [[rid(), rid()], [rid()], [rid()]], hashMerkleRoot: SPV.kvMerkleRoot(blockLeaves),
+    acceptedIdMerkleRoot: rid(), utxoCommitment: rid(), timestamp: '1765190000000', bits: 0x207fffff, nonce: '0',
+    daaScore: '123456789', blueScore: '123000000', blueWork: '31b86c2051193a8fba24c7', pruningPoint: rid() };
+  for (let n = 0; n < 64 && !BP.kvCheckHeaderPow(fullH).powOk; n++) fullH.nonce = String(n + 1);
+  ok('test header mined at the easy target', BP.kvCheckHeaderPow(fullH).powOk === true);
+  const fullHash = BP.kvHeaderHash(fullH);
+  const restHeader = { ...header, parents: [{ parentHashes: fullH.parentsByLevel[0] }] }; // REST: level 0 only
+  ok('REST header (level 0 only) cannot reproduce the block hash', BP.kvHeaderHash({ ...fullH, parentsByLevel: [fullH.parentsByLevel[0]] }) !== fullHash);
+  let liarFirst = true;
+  const mkFetch = (served: any) => async (url: string) => {
+    const u = String(url);
+    if (/block-header/.test(u)) {
+      if (liarFirst) { liarFirst = false; return { ok: true, json: async () => ({ ...served, nonce: '999' }) } as any; } // first relay lies
+      return { ok: true, json: async () => served } as any;
+    }
+    if (/\/transactions\//.test(u)) return { ok: true, json: async () => ({ block_hash: [fullHash], block_time: 1765190000000, block_daa_score: '123456789', mass: '2577', inputs: [{ previous_outpoint_amount: '199500000' }] }) } as any;
+    if (/\/blocks\//.test(u)) return { ok: true, json: async () => ({ header: restHeader, transactions: blockTxsJson }) } as any;
+    return { ok: false, status: 404, json: async () => ({}) } as any;
+  };
+  (globalThis as any).fetch = mkFetch(fullH);
+  const cap7 = await SPV.kvCaptureIdProof(txId, rec.record, rec.payloadHex, 'mainnet');
+  ok('a relay serving a header that does not hash to the block is ignored, the next one accepted', !!cap7.proof?.fullHeader && BP.kvHeaderHash(cap7.proof.fullHeader) === fullHash);
+  const v7 = SPV.kvIdProofVerify(cap7.proof);
+  ok('block hash recomputed + header commits the merkle root + PoW passes', v7.ok === true && v7.checks.blockHashRecomputed === true && v7.checks.headerCommitsMerkle === true && v7.checks.proofOfWork === true && (v7 as any).anchoredToWork === true, JSON.stringify(v7.checks));
+  ok('no seam message once the header is captured', v7.checks.headerPowBinding === undefined && String(v7.checks.workBits).includes('bits of work'));
+  const t7a = JSON.parse(JSON.stringify(cap7.proof)); t7a.fullHeader.nonce = '12345';
+  ok('edited header -> block hash fails -> bundle fails', SPV.kvIdProofVerify(t7a).ok === false && SPV.kvIdProofVerify(t7a).checks.blockHashRecomputed === false);
+  const t7b = JSON.parse(JSON.stringify(cap7.proof)); t7b.fullHeader.bits = 0x1a0fffff; t7b.blockHash = BP.kvHeaderHash(t7b.fullHeader);
+  ok('a header claiming real difficulty without the work fails proofOfWork', SPV.kvIdProofVerify(t7b).checks.proofOfWork === false && SPV.kvIdProofVerify(t7b).ok === false);
+  const t7c = JSON.parse(JSON.stringify(cap7.proof)); t7c.fullHeader.hashMerkleRoot = rid(); t7c.blockHash = BP.kvHeaderHash(t7c.fullHeader);
+  ok('a header for a different tx set fails headerCommitsMerkle', SPV.kvIdProofVerify(t7c).checks.headerCommitsMerkle === false);
+
+  console.log('8. an older clean bundle gains the full header on the next status check');
+  const old = JSON.parse(JSON.stringify(cap7.proof)); delete old.fullHeader; await SPV.kvSaveIdProof(old);
+  liarFirst = false;
+  const f8 = mkFetch(fullH);
+  (globalThis as any).fetch = async (url: string) => {
+    if (/\/addresses\//.test(String(url))) return { ok: true, json: async () => ([{ payload: rec.payloadHex, transaction_id: txId, block_time: 1765190000000 }]) } as any;
+    return f8(url);
+  };
+  const st8 = await ID.kvIdCommitStatus();
+  const up = await SPV.kvStoredIdProof();
+  ok('status adds the header to the stored bundle', (st8 as any).proofRecaptured === true && !!up.fullHeader && (SPV.kvIdProofVerify(up) as any).anchoredToWork === true);
+
+  console.log('9. KV_OTS on the bundle: stamp, verify coverage, upgrade');
+  const good = await SPV.kvStoredIdProof();
+  const pMsg = new TextEncoder().encode(SPV.kvProofMessage(good));
+  const vbx = (b: Uint8Array) => [b.length, ...b];
+  const pend = (uri: string) => { const u = new TextEncoder().encode(uri); return [0x00, ...hexToBytes('83dfe30d2ef90c8e'), ...vbx(Uint8Array.from([u.length, ...u]))]; };
+  (globalThis as any).fetch = async (url: string) => {
+    if (String(url).endsWith('/digest')) return { ok: true, arrayBuffer: async () => Uint8Array.from([0xf0, ...vbx(new Uint8Array(4).fill(7)), 0x08, ...pend(String(url).replace('/digest', ''))]).buffer } as any;
+    return { ok: false, status: 404 } as any;
+  };
+  const tk = await SPV.kvProofOtsTick();
+  const withOts = await SPV.kvStoredIdProof();
+  ok('tick stamps the proof digest at the calendars', tk.changed === true && !!withOts.ots?.otsHex && require('./kv_ots').kvOtsInfo(withOts.ots.otsHex, pMsg).coversMessage === true);
+  const v9 = SPV.kvIdProofVerify(withOts);
+  ok('verify: timestamp covers this proof, reported pending', v9.ok === true && v9.checks.otsCoversProof === true && String(v9.checks.bitcoinTimestamp).startsWith('pending'));
+  const forged = JSON.parse(JSON.stringify(withOts)); forged.txHash = rid();
+  ok('a timestamp moved onto a different proof fails', SPV.kvIdProofVerify(forged).checks.otsCoversProof === false);
+  ok('a second tick inside 2h does not hammer the calendars', (await SPV.kvProofOtsTick()).changed === false);
+  const aged = await SPV.kvStoredIdProof(); aged.ots.stampedAt = Date.now() - 3 * 3600e3; await SPV.kvSaveIdProof(aged);
+  const O9 = require('./kv_ots');
+  const pa = O9.otsAttestations(O9.otsParseFile(hexToBytes(aged.ots.otsHex)).root).filter((a: any) => a.kind === 'pending');
+  (globalThis as any).fetch = async (url: string) => {
+    const hit = pa.find((a: any) => url === a.uri + '/timestamp/' + a.commitment);
+    if (hit) return { ok: true, arrayBuffer: async () => Uint8Array.from([0x08, 0x00, ...hexToBytes('0588960d73d71901'), 3, 0xb9, 0x9b, 0x37]).buffer } as any;
+    return { ok: false, status: 404 } as any;
+  };
+  const tk2 = await SPV.kvProofOtsTick();
+  const v9b = SPV.kvIdProofVerify(await SPV.kvStoredIdProof());
+  ok('after a few hours the tick upgrades to a Bitcoin block', tk2.changed === true && tk2.bitcoin!.length > 0 && String(v9b.checks.bitcoinTimestamp).startsWith('Bitcoin block'), JSON.stringify(tk2));
+
+  console.log('10. KV_PROOF_LINK: each new anchor names the proof before it');
+  const trail = await SPV.kvProofTrail();
+  ok('captured proof joined the trail', trail.length >= 1 && trail[trail.length - 1].digest === SPV.kvProofDigest(good));
+  const rec2 = await ID.kvIdCommitRecord();
+  ok('next anchor record carries d.prev = previous proof digest (signed)', rec2.record.d.prev === SPV.kvProofDigest(good) && P.verifyRecord(rec2.record) === true);
+  // build a second bundle for rec2, in a later block
+  const tx2 = { ...ourTx, inputs: [{ ...ourTx.inputs[0], prevTxId: rid() }], payloadHex: rec2.payloadHex };
+  const h2 = SPV.kvTxFullHash(tx2);
+  const leaves2 = [rid(), h2];
+  const b2 = { ...good, record: rec2.record, payloadHex: rec2.payloadHex, tx: tx2, txId: SPV.kvTxIdOf(tx2), txHash: h2, blockHash: rid(),
+    header: { hashMerkleRoot: SPV.kvMerkleRoot(leaves2) }, blockTxHashes: leaves2, blockTime: Number(good.blockTime) + 1000, fullHeader: undefined, ots: undefined };
+  ok('second bundle verifies on its own and reports its link', SPV.kvIdProofVerify(b2).ok === true && String(SPV.kvIdProofVerify(b2).checks.linkedTo).startsWith('earlier proof'));
+  const g0 = { ...good, ots: undefined };
+  const tv = SPV.kvProofTrailVerify([g0, b2]);
+  ok('trail [first, second] verifies', tv.ok === true, JSON.stringify(tv.links));
+  ok('reordered trail fails', SPV.kvProofTrailVerify([b2, g0]).ok === false);
+  const b2early = { ...b2, blockTime: Number(good.blockTime) - 1 };
+  ok('a linked proof dated before its predecessor fails', SPV.kvProofTrailVerify([g0, b2early]).ok === false);
+  const other = JSON.parse(JSON.stringify(g0)); other.blockHash = rid();
+  ok('a different predecessor (one swapped out) breaks the link', SPV.kvProofTrailVerify([other, b2]).ok === false);
+  ok('trail given only the later proof says a predecessor is missing', String(SPV.kvProofTrailVerify([b2]).links[0]).includes('not supplied'));
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);

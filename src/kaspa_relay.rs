@@ -565,6 +565,53 @@ pub async fn blocks_page(q: web::Query<BlocksQ>) -> impl Responder {
     out
 }
 
+// ---------------------------------------------------------------------------
+// KV_BLOCK_HEADER - full block header (ALL parent levels) for proof bundles.
+// The public REST API returns only parent level 0, which cannot reproduce the
+// block hash. Trust model: none needed - the client recomputes the block hash
+// from these fields and rejects anything that does not match the hash it asked for.
+// ---------------------------------------------------------------------------
+#[derive(Deserialize)]
+pub struct HeaderQ { hash: String, #[serde(default)] network: Option<String> }
+
+pub async fn block_header(q: web::Query<HeaderQ>) -> impl Responder {
+    let __kv_m = is_mainnet(&q.network);
+    let want = match RpcHash::from_str(&q.hash) {
+        Ok(h) => h,
+        Err(_) => return HttpResponse::BadRequest().json(json!({ "error": "bad hash" })),
+    };
+    let client = match connect_client_net(__kv_m).await {
+        Ok(c) => c,
+        Err(e) => return HttpResponse::ServiceUnavailable().json(json!({ "error": e })),
+    };
+    let mut __kv_conn_err = false;
+    let out = match client.get_block(want, false).await {
+        Ok(b) => {
+            let h = &b.header;
+            let levels: Vec<Vec<String>> = h.parents_by_level.iter().map(|l| l.iter().map(|x| x.to_string()).collect()).collect();
+            HttpResponse::Ok().json(json!({
+                "hash": h.hash.to_string(),
+                "version": h.version,
+                "parentsByLevel": levels,
+                "hashMerkleRoot": h.hash_merkle_root.to_string(),
+                "acceptedIdMerkleRoot": h.accepted_id_merkle_root.to_string(),
+                "utxoCommitment": h.utxo_commitment.to_string(),
+                "timestamp": h.timestamp.to_string(),
+                "bits": h.bits,
+                "nonce": h.nonce.to_string(),
+                "daaScore": h.daa_score.to_string(),
+                "blueScore": h.blue_score.to_string(),
+                "blueWork": hex::encode(h.blue_work.to_be_bytes()),
+                "pruningPoint": h.pruning_point.to_string(),
+            }))
+        }
+        Err(e) => { __kv_conn_err = is_conn_error(&e.to_string()); HttpResponse::BadGateway().json(json!({ "error": format!("{}", e) })) }
+    };
+    release_client(client, __kv_m).await;
+    if __kv_m && __kv_conn_err { reset_mainnet_client().await; }
+    out
+}
+
 // Route registration (matches the .route() style used in configure_routes_v3)
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -637,6 +684,7 @@ pub fn configure_kaspa_relay_routes(cfg: &mut web::ServiceConfig) {
     cfg.route("/api/kaspa/relay-health", web::get().to(relay_health))
         .route("/api/kaspa/sink", web::get().to(sink_info))
         .route("/api/kaspa/blocks", web::get().to(blocks_page))
+        .route("/api/kaspa/block-header", web::get().to(block_header))
         .route("/api/kaspa/submit-tx", web::post().to(submit_tx))
         .route("/api/kaspa/records/{address}", web::get().to(get_relay_records));
 }

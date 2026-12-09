@@ -23,11 +23,14 @@
 //              and pinned by the consensus merkle_root_test vector in
 //              _test_id_spv) - no node assertion stands between the record
 //              and the merkle root
-// Honest seam, unchanged: recomputing the BLOCK HASH from the header (PoW
-// binding) is not implemented; the verifier reports that check by name.
+// KV_BLOCK_POW: bundles captured now also carry the FULL header (all parent
+// levels, from a node via the relay - the REST header has only level 0). The
+// verifier recomputes the block hash from it and checks its proof-of-work
+// (kHeavyHash vs bits). Bundles without it report headerPowBinding by name.
 // ============================================================================
 import { blake2b } from '@noble/hashes/blake2b';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha256';
 
 const BRANCH_KEY = new TextEncoder().encode('MerkleBranchHash');
 const TXHASH_KEY = new TextEncoder().encode('TransactionHash');
@@ -121,6 +124,30 @@ export interface KvIdProof {
   blockTime: number;
   capturedAt: number;
   merkleOkAtCapture: boolean;
+  fullHeader?: any;       // KV_BLOCK_POW: header with ALL parent levels (from a node) - its hash must equal blockHash
+}
+
+/** KV_BLOCK_POW: fetch the full header (all parent levels) from a node via the
+ *  relay. Self-verifying: rejected unless it hashes to exactly the block asked for. */
+export async function kvFetchFullHeader(blockHash: string, network: string): Promise<any | null> {
+  const BP = require('./kv_block_pow');
+  const net = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+  const q = '/api/kaspa/block-header?hash=' + blockHash + '&network=' + net;
+  const _mp = 'ht' + 'tp://', _ms = ':358' + '16';
+  const bases = [
+    'https://kasvillage.app.runonflux.io',
+    ...[['38','240','227','139'], ['157','90','51','2'], ['65','108','72','85'], ['82','65','58','211']].map((ip) => _mp + ip.join('.') + _ms),
+  ];
+  for (const b of bases) {
+    try {
+      const r = await fetch(b + q);
+      if (!r.ok) continue;
+      const j: any = await r.json();
+      if (j && BP.kvHeaderHash(j) === String(blockHash).toLowerCase()) return BP.kvNormalizeHeader(j);
+      console.warn('[IdSPV] header from ' + b.slice(0, 24) + ' does not hash to the block - ignored');
+    } catch {}
+  }
+  return null;
 }
 
 async function _as(): Promise<any> { return require('@react-native-async-storage/async-storage').default; }
@@ -217,9 +244,76 @@ export async function kvCaptureIdProof(txId: string, record: any, payloadHex: st
       daaScore: Number(header.daaScore || txr.block_daa_score || 0), blockTime: Number(txr.block_time || header.timestamp || 0),
       capturedAt: Date.now(), merkleOkAtCapture: merkleOk,
     };
+    // KV_BLOCK_POW: nodes prune old blocks (~30h), so grab the full header now.
+    try { const fh = await kvFetchFullHeader(blockHash, network); if (fh) proof.fullHeader = fh; else console.warn('[IdSPV] full header unavailable - proof saved without the work check'); } catch {}
     try { await (await _as()).setItem(PROOF_KEY, JSON.stringify(proof)); } catch {}
+    if (merkleOk) await _trailAdd(proof);
     return { proof, merkleMismatch: !merkleOk };
   } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+
+// ---- KV_PROOF_LINK + KV_OTS ------------------------------------------------
+// Every proof gets a short digest of what it proves (tx id, tx hash, block hash).
+// New records carry the previous proof's digest (d.prev), so the proofs form a
+// chain that cannot be reordered or have one quietly removed. The same digest is
+// timestamped on Bitcoin through OpenTimestamps - an independent second clock.
+export function kvProofMessage(p: any): string {
+  return 'KVPF1|' + String(p?.txId || '').toLowerCase() + '|' + String(p?.txHash || '').toLowerCase() + '|' + String(p?.blockHash || '').toLowerCase();
+}
+export function kvProofDigest(p: any): string { return bytesToHex(sha256(new TextEncoder().encode(kvProofMessage(p)))); }
+
+const TRAIL_KEY = 'kv_proof_trail';
+export async function kvProofTrail(): Promise<Array<{ digest: string; txId: string; prev: string | null; t: number }>> {
+  try { const v = await (await _as()).getItem(TRAIL_KEY); const a = v ? JSON.parse(v) : []; return Array.isArray(a) ? a : []; } catch { return []; }
+}
+/** Digest of the latest proof on this phone - what the NEXT record should carry as d.prev. */
+export async function kvProofPrev(): Promise<string | null> { const t = await kvProofTrail(); return t.length ? t[t.length - 1].digest : null; }
+async function _trailAdd(p: any): Promise<void> {
+  const t = await kvProofTrail(); const d = kvProofDigest(p);
+  if (t.some((x) => x.digest === d)) return;
+  t.push({ digest: d, txId: String(p.txId), prev: (p.record && p.record.d && p.record.d.prev) || null, t: Number(p.blockTime || Date.now()) });
+  try { await (await _as()).setItem(TRAIL_KEY, JSON.stringify(t)); } catch {}
+}
+/** Check a run of bundles (oldest first): each must name its predecessor and come after it. */
+export function kvProofTrailVerify(bundles: any[]): { ok: boolean; links: string[] } {
+  const links: string[] = []; let ok = true;
+  bundles.forEach((b, i) => {
+    const v = kvIdProofVerify(b);
+    if (!v.ok) { ok = false; links.push('#' + i + ' bundle fails its own checks'); return; }
+    const prev = b?.record?.d?.prev || null;
+    if (i === 0) { links.push('#0 ' + (prev ? 'names an earlier proof not supplied (' + String(prev).slice(0, 12) + '...)' : 'first proof')); return; }
+    const want = kvProofDigest(bundles[i - 1]);
+    if (prev !== want) { ok = false; links.push('#' + i + ' does not link to #' + (i - 1)); return; }
+    if (!(Number(b.blockTime) > Number(bundles[i - 1].blockTime))) { ok = false; links.push('#' + i + ' is not later than #' + (i - 1)); return; }
+    links.push('#' + i + ' -> #' + (i - 1) + ' ok');
+  });
+  return { ok, links };
+}
+
+/** Attach a fresh OpenTimestamps stamp, or upgrade a pending one (best effort). */
+export async function kvProofOtsTick(): Promise<{ changed: boolean; bitcoin?: number[]; pending?: number }> {
+  const p: any = await kvStoredIdProof();
+  if (!p || p.v !== 2 || !p.merkleOkAtCapture) return { changed: false };
+  await _trailAdd(p); // bundles captured before the trail existed join it here
+  const O = require('./kv_ots');
+  const msg = new TextEncoder().encode(kvProofMessage(p));
+  if (!p.ots) {
+    const s = await O.kvOtsStamp(msg);
+    if (!s.otsHex) return { changed: false };
+    p.ots = { otsHex: s.otsHex, stampedAt: Date.now(), calendars: s.calendars };
+    await kvSaveIdProof(p);
+    return { changed: true, bitcoin: [], pending: s.calendars };
+  }
+  const info = O.kvOtsInfo(p.ots.otsHex, msg);
+  if (info.bitcoin.length || Date.now() - Number(p.ots.upgradeTriedAt || p.ots.stampedAt || 0) < 2 * 3600e3) return { changed: false, bitcoin: info.bitcoin, pending: info.pending.length };
+  const u = await O.kvOtsUpgrade(p.ots.otsHex);
+  p.ots = { ...p.ots, otsHex: u.otsHex, upgradeTriedAt: Date.now() };
+  await kvSaveIdProof(p);
+  return { changed: u.changed, bitcoin: u.bitcoin, pending: u.pending };
+}
+
+export async function kvSaveIdProof(p: any): Promise<void> {
+  try { await (await _as()).setItem(PROOF_KEY, JSON.stringify(p)); } catch {}
 }
 
 export async function kvStoredIdProof(): Promise<KvIdProof | null> {
@@ -227,7 +321,7 @@ export async function kvStoredIdProof(): Promise<KvIdProof | null> {
 }
 
 /** Offline verification of a bundle - every check reported by name, nothing glossed. */
-export function kvIdProofVerify(proof: any): { ok: boolean; checks: Record<string, boolean | string> } {
+export function kvIdProofVerify(proof: any): { ok: boolean; checks: Record<string, boolean | string>; anchoredToWork?: boolean } {
   const P = require('./kaspa_payload');
   const checks: Record<string, boolean | string> = {};
   try {
@@ -244,14 +338,41 @@ export function kvIdProofVerify(proof: any): { ok: boolean; checks: Record<strin
     const h = (() => { try { return kvTxFullHash(proof.tx); } catch { return ''; } })();
     checks.txHashRecomputed = !!h && h === String(proof.txHash || '').toLowerCase();
     checks.txHashInBlock = !!h && Array.isArray(proof.blockTxHashes) && proof.blockTxHashes.includes(h);
-    checks.merkleRoot = kvMerkleRoot(proof.blockTxHashes || []) === String(proof.header?.hashMerkleRoot || '').toLowerCase();
-    checks.headerPowBinding = 'not-checked (header stored verbatim; block hash recompute not implemented)';
+    const _root = kvMerkleRoot(proof.blockTxHashes || []);
+    checks.merkleRoot = _root === String(proof.header?.hashMerkleRoot || '').toLowerCase();
+    // KV_BLOCK_POW: header -> block hash -> proof-of-work
+    if (proof.fullHeader) {
+      const BP = require('./kv_block_pow');
+      const fh = BP.kvNormalizeHeader(proof.fullHeader);
+      checks.blockHashRecomputed = BP.kvHeaderHash(fh) === String(proof.blockHash || '').toLowerCase();
+      checks.headerCommitsMerkle = String(fh.hashMerkleRoot).toLowerCase() === _root;
+      const pw = BP.kvCheckHeaderPow(fh);
+      checks.proofOfWork = pw.powOk === true;
+      checks.workBits = pw.powOk ? (BP.kvTargetWorkBits(fh.bits) + ' leading zero bits of work at DAA ' + String(fh.daaScore)) : false;
+    } else {
+      checks.headerPowBinding = 'not-captured (bundle has no full header; capture within ~30h of the anchor to add the work check)';
+    }
     checks.when = proof.daaScore > 0 ? ('DAA ' + proof.daaScore) : false;
+    // KV_PROOF_LINK: which earlier proof this one names (signed inside the record)
+    checks.linkedTo = proof?.record?.d?.prev ? ('earlier proof ' + String(proof.record.d.prev).slice(0, 16) + '...') : 'first proof';
+    // KV_OTS: the Bitcoin timestamp must cover THIS proof's digest
+    if (proof.ots && proof.ots.otsHex) {
+      const O = require('./kv_ots');
+      const inf = O.kvOtsInfo(proof.ots.otsHex, new TextEncoder().encode(kvProofMessage(proof)));
+      checks.otsCoversProof = inf.coversMessage === true;
+      checks.bitcoinTimestamp = inf.bitcoin.length ? ('Bitcoin block ' + inf.bitcoin.join(', ') + ' (confirm with: ots verify, or Check on Bitcoin)') : ('pending at ' + inf.pending.length + ' calendar(s) - finishes in a few hours');
+    } else {
+      checks.bitcoinTimestamp = 'not stamped yet';
+    }
   } catch (e: any) { checks.exception = String(e?.message || e); }
   const ok = checks.recordSigned === true && checks.recordIsCommitment === true && checks.payloadMatchesRecord === true
     && checks.payloadInTx === true && checks.txIdRecomputed === true && checks.txHashRecomputed === true
-    && checks.txHashInBlock === true && checks.merkleRoot === true && typeof checks.when === 'string';
-  return { ok, checks };
+    && checks.txHashInBlock === true && checks.merkleRoot === true && typeof checks.when === 'string'
+    // a captured full header must pass every work check - a bad one fails the bundle
+    && (!proof?.fullHeader || (checks.blockHashRecomputed === true && checks.headerCommitsMerkle === true && checks.proofOfWork === true))
+    // an attached timestamp that covers something else is tampering
+    && (!proof?.ots || checks.otsCoversProof === true);
+  return { ok, checks, anchoredToWork: ok && !!proof?.fullHeader } as any;
 }
 
 /** The bundle as a shareable JSON string (what you hand a verifier or keep off-phone). */

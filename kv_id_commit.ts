@@ -49,7 +49,9 @@ export async function kvIdCommitRecord(): Promise<{ record: any; payloadHex: str
     // with the chain's first link - one record proves key, seed, and chain together.
     const IC = require('./kv_id_chain');
     const chain = await IC.kvChainTop();
-    const body: any = { k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex), ...(chain ? { chain } : {}) } };
+    // KV_PROOF_LINK: a later anchor names the proof before it, so the run can't be reordered or trimmed
+    let prev: string | null = null; try { prev = await require('./kv_id_spv').kvProofPrev(); } catch {}
+    const body: any = { k: 'identity', v: 1, o: pub, t: Date.now(), d: { idnext: kvIdCommitHash(nk.xonlyPubkeyHex), ...(chain ? { chain } : {}), ...(prev ? { prev } : {}) } };
     const record = P.signRecord(await IC.kvChainStamp(body, pub), priv);
     return { record, payloadHex: P.buildPayloadHex(record) };
   } catch (e: any) { return { error: String(e?.message || e) }; }
@@ -106,7 +108,17 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
         const cap = await SPV.kvCaptureIdProof(st.earliestTxId, commits[0].rec, require('./kaspa_payload').buildPayloadHex(commits[0].rec), require('./kv_net').KV_NET);
         if (cap.merkleMismatch) (st as any).merkleMismatch = true;
         else if (cap.proof) (st as any).proofRecaptured = true;
+      } else if (!stored.fullHeader && stored.blockHash) {
+        // KV_BLOCK_POW: older good bundle - add the full header while nodes still hold the block
+        const fh = await SPV.kvFetchFullHeader(stored.blockHash, require('./kv_net').KV_NET);
+        if (fh) {
+          stored.fullHeader = fh;
+          await SPV.kvSaveIdProof(stored);
+          (st as any).proofRecaptured = true;
+        }
       }
+      // KV_OTS: second, independent clock - stamp once, then upgrade to Bitcoin when ready
+      try { const ot = await SPV.kvProofOtsTick(); if (ot.bitcoin && ot.bitcoin.length) (st as any).bitcoinBlock = ot.bitcoin[0]; else if (ot.pending) (st as any).otsPending = true; } catch {}
     } catch {}
   }
   return st;
