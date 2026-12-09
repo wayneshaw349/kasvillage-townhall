@@ -345,6 +345,66 @@ const EliteModeBanner: React.FC = () => (
 
 // KV_RETIRE_PLEDGE: the identity key's retirement rule. One card: publish the
 // pledge, watch the tripwire, and (on alarm) broadcast the pre-signed sweep.
+// KV_PROOF_KIT + KV_ID_RETIRE: prove you're you (live, seed-backed) and see
+// what still ties you to the current key before it can ever be retired.
+const IdentityToolsCard: React.FC = () => {
+  const [open, setOpen] = React.useState(false);
+  const [pending, setPending] = React.useState<string>('');
+  const net = require('./kv_net').KV_NET as string;
+  const share = async (m: string) => { try { await require('react-native').Share.share({ message: m }); } catch {} };
+  const btn = { flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 8, alignItems: 'center' as const };
+  return (
+    <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#333' }}>
+      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ color: '#D4AF37', fontSize: 14 }}>{'\uD83E\uDEAA Identity Proof Kit'}</Text>
+        <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
+      </TouchableOpacity>
+      {open && (<View style={{ marginTop: 8 }}>
+        <Text style={{ color: '#aaa', fontSize: 12 }}>{'Someone doubts it\u2019s you? They send a challenge, you answer it with a fresh link from your seed\u2019s hash chain - something a stolen key alone cannot produce.'}</Text>
+        <View style={{ flexDirection: 'row', marginTop: 10 }}>
+          <TouchableOpacity style={[btn, { marginRight: 6 }]} onPress={() => {
+            require('./kv_prompt').kvPrompt('Prove it\u2019s me', 'Paste the challenge you were sent (starts with KVCH1|).', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Answer', onPress: async (t: string) => {
+                const r = await require('./kv_id_proofkit').kvProofKitAnswer(String(t || ''));
+                if ('error' in r) { Alert.alert('Could not answer', r.error); return; }
+                Alert.alert('Answer ready', 'Send this back to the person who challenged you. It works once.', [{ text: 'Share answer', onPress: () => share(r.answer) }]);
+              } },
+            ], 'plain-text', '');
+          }}><Text style={{ color: '#D4AF37', fontSize: 12 }}>Prove it's me</Text></TouchableOpacity>
+          <TouchableOpacity style={btn} onPress={() => {
+            const c = require('./kv_id_proofkit').kvProofKitChallenge();
+            setPending(c);
+            Alert.alert('Challenge created', 'Send this to the person. When they answer, tap "Check answer". It expires in 15 minutes.', [{ text: 'Share challenge', onPress: () => share(c) }]);
+          }}><Text style={{ color: '#D4AF37', fontSize: 12 }}>Check someone</Text></TouchableOpacity>
+        </View>
+        {pending ? (
+          <TouchableOpacity style={[btn, { marginTop: 8, borderColor: '#10B981' }]} onPress={() => {
+            require('./kv_prompt').kvPrompt('Check answer', 'Paste their answer (starts with KVIP1|).', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Check', onPress: async (t: string) => {
+                const r = await require('./kv_id_proofkit').kvProofKitVerify(String(t || ''), pending, net);
+                const c: any = r.checks;
+                Alert.alert(r.ok ? 'Verified \u2713' : 'NOT verified',
+                  (r.ok ? 'This answer was made with the seed behind identity ' + String(r.who).slice(0, 14) + '\u2026 (anchored ' + c.anchoredAt + ').'
+                    : 'Failed: ' + Object.keys(c).filter((k) => c[k] === false).join(', ') + (typeof c.anchorOnChain === 'string' ? '\n' + c.anchorOnChain : '')));
+                if (r.ok) setPending('');
+              } },
+            ], 'plain-text', '');
+          }}><Text style={{ color: '#10B981', fontSize: 12 }}>Check answer</Text></TouchableOpacity>
+        ) : null}
+        <TouchableOpacity style={[btn, { marginTop: 8, borderColor: '#555' }]} onPress={async () => {
+          const r = await require('./kv_id_retire').kvRetireReadiness(net);
+          Alert.alert(r.ready ? 'Ready to retire this key' : 'Not ready to retire this key',
+            (r.blockers.length ? 'Still tied to your current key:\n' + r.blockers.map((b: any) => '\u2022 ' + b.what + '\n   ' + b.fix).join('\n') + '\n\n' : '')
+            + (r.checked.length ? 'OK: ' + r.checked.join(', ') + '.' : '')
+            + '\n\nRetiring is only needed if your key is compromised or when Kaspa switches to quantum-safe signatures.');
+        }}><Text style={{ color: '#ccc', fontSize: 12 }}>Retirement readiness check</Text></TouchableOpacity>
+      </View>)}
+    </View>
+  );
+};
+
 const RetirePledgeCard: React.FC = () => {
   const [open, setOpen] = React.useState(false);
   const [st, setSt] = React.useState<any>(null);
@@ -932,6 +992,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
         {/* KV_RECLAIM */}
         <MyPledgesCard hidden={__sm} />
         <RetirePledgeCard />
+        <IdentityToolsCard />
 
         {/* XP Progress */}
         <XpProgressBar xp={stats.xp} />

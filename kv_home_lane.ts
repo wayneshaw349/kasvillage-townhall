@@ -196,6 +196,21 @@ export async function kvLaneKeysForDisplay(network: string): Promise<Array<{ add
   return Array.from(out.values());
 }
 
+/** KV_ID_RETIRE readiness: coins at hidden addresses derived from the IDENTITY key
+ *  (gen-1, from before the money seed). Those would be stranded by a key switch. */
+export async function kvLaneGen1Sompi(network: string): Promise<{ sompi: bigint; addresses: number; failed: boolean }> {
+  const R = await _roots();
+  if (!R) return { sompi: 0n, addresses: 0, failed: false };
+  const addrs = new Set<string>();
+  for (const e of await _getSet()) { if (e.g === 2) continue; const k = _entryKey(R, e, network); if (k) addrs.add(k.address); }
+  const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
+  let sum = 0n, failed = false, n = 0;
+  for (const a of addrs) {
+    try { const r = await fetch(base + '/addresses/' + a + '/balance'); if (r.ok) { const j: any = await r.json(); const b = BigInt(j.balance || '0'); if (b > 0n) { sum += b; n++; } } else failed = true; } catch { failed = true; }
+  }
+  return { sompi: sum, addresses: n, failed };
+}
+
 /** Sum of the lane addresses' balances (adds to the identity balance for display). */
 export async function kvLaneExtraSompi(network: string): Promise<bigint> {
   const R = await _roots();

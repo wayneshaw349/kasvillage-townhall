@@ -108,7 +108,7 @@ export function kvChainVerifyLink(top: string, n: number, ci: number, cl: string
 // Fail-open before warm-up: a record checked before pins load passes exactly
 // as it does today - warm-up runs before any network records arrive.
 // ---------------------------------------------------------------------------
-type Pin = { top: string; n: number; firstT: number; links: Record<string, string>; legacy?: string[] };
+type Pin = { top: string; n: number; firstT: number; links: Record<string, string>; legacy?: string[]; idnext?: string; retiredT?: number; to?: string };
 // KV_BACKDATE_FIX: when a record landed on chain (block time, ms), keyed by its
 // signature. Filled by fetchRecords; the minimum wins, so a keeper's later
 // replay of an old record still counts from the ORIGINAL landing.
@@ -134,7 +134,7 @@ export async function kvChainWarm(): Promise<void> {
   const m = new Map<string, Pin>();
   try {
     const raw = JSON.parse((await (await _AS()).getItem(AS_PINS)) || '{}');
-    for (const k of Object.keys(raw)) { const p = raw[k]; if (p && p.top && p.n) m.set(k, { top: String(p.top), n: Number(p.n), firstT: Number(p.firstT || 0), links: p.links || {}, legacy: Array.isArray(p.legacy) ? p.legacy.slice(-200) : [] }); }
+    for (const k of Object.keys(raw)) { const p = raw[k]; if (p && p.top && p.n) m.set(k, { top: String(p.top), n: Number(p.n), firstT: Number(p.firstT || 0), links: p.links || {}, legacy: Array.isArray(p.legacy) ? p.legacy.slice(-200) : [], ...(p.idnext ? { idnext: String(p.idnext) } : {}), ...(p.retiredT ? { retiredT: Number(p.retiredT), to: String(p.to || '') } : {}) }); }
   } catch {}
   _pins = m;
 }
@@ -149,6 +149,54 @@ const _sig8 = (r: any) => String(r.sig || '').slice(0, 8);
 export function kvChainAlarm(): { o: string; ci: number } | null { return _alarm; }
 
 /** Synchronous gate used by verifyRecord. ok=false means REJECT the record. */
+// ---------------------------------------------------------------------------
+// KV_ID_RETIRE (reader side). An identity's ANCHOR commits idnext =
+// H('KV-ID-NEXT-V1|' + successorXonly). A 'retire' record - signed by the old
+// key, stamped with the seed chain, and co-signed by the successor whose hash
+// matches the anchored idnext - retires the old key: every record of the old
+// key that LANDS after the retirement is rejected, and the successor inherits
+// the same seed chain. A cracked old key alone can do none of this (no seed
+// link, no successor key).
+// ---------------------------------------------------------------------------
+export const KV_RETIRE_TAG = 'KVRT1';
+export function kvRetireMsg(oldXonly: string, toXonly: string): Uint8Array {
+  return sha256(new TextEncoder().encode(KV_RETIRE_TAG + '|' + String(oldXonly).toLowerCase() + '|' + String(toXonly).toLowerCase()));
+}
+function _idnextOf(xonly: string): string { return bytesToHex(sha256(new TextEncoder().encode('KV-ID-NEXT-V1|' + String(xonly).toLowerCase()))); }
+/** Pure check of a retire record against the old identity's anchored idnext. */
+export function kvRetireCheck(r: any, idnext: string): { ok: boolean; why?: string; to?: string } {
+  try {
+    if (!r || r.k !== 'retire' || !r.d) return { ok: false, why: 'not a retire record' };
+    const oldX = _xo(r.o); const toX = _xo(String(r.d.to || ''));
+    if (!/^[0-9a-f]{64}$/.test(toX)) return { ok: false, why: 'bad successor key' };
+    if (toX === oldX) return { ok: false, why: 'successor equals retired key' };
+    if (!idnext || _idnextOf(toX) !== String(idnext).toLowerCase()) return { ok: false, why: 'successor does not match the anchored commitment' };
+    const { schnorr } = require('@noble/curves/secp256k1');
+    if (!/^[0-9a-f]{128}$/i.test(String(r.d.sig2 || ''))) return { ok: false, why: 'missing successor signature' };
+    if (!schnorr.verify(hexToBytes(String(r.d.sig2)), kvRetireMsg(oldX, toX), hexToBytes(toX))) return { ok: false, why: 'successor signature invalid' };
+    return { ok: true, to: toX };
+  } catch { return { ok: false, why: 'retire check failed' }; }
+}
+/** Has this identity been retired (per this phone's pins)? */
+export function kvChainRetired(o: string): { retiredT: number; to: string } | null {
+  const p = _pins && _pins.get(_xo(o)); return p && p.retiredT ? { retiredT: p.retiredT, to: String(p.to || '') } : null;
+}
+// After a stamped record passed its link check: learn the anchor's idnext
+// (earliest wins) and register a valid retirement.
+function _afterStamped(m: Map<string, Pin>, pin: Pin, xo: string, r: any): { ok: boolean; why?: string } {
+  if (r && r.k === 'identity' && r.d && /^[0-9a-f]{64}$/i.test(String(r.d.idnext || '')) && !pin.idnext) { pin.idnext = String(r.d.idnext).toLowerCase(); _persist(); }
+  if (r && r.k === 'retire') {
+    if (pin.retiredT) return { ok: true }; // already registered (a repost of the same retirement)
+    const c = kvRetireCheck(r, pin.idnext || '');
+    if (!c.ok) return { ok: false, why: 'retirement rejected: ' + c.why };
+    const landed = _bt.get(String(r.sig || '')) || Number(r.t || 0);
+    pin.retiredT = landed; pin.to = c.to; 
+    if (!m.has(c.to!)) m.set(c.to!, { top: pin.top, n: pin.n, firstT: landed, links: {}, legacy: [] }); // successor inherits the seed chain
+    _persist();
+  }
+  return { ok: true };
+}
+
 export function kvChainGateSync(r: any): { ok: boolean; why?: string } {
   try {
     const m = _pins; if (!m) return { ok: true }; // not warmed yet - behave as before
@@ -160,11 +208,18 @@ export function kvChainGateSync(r: any): { ok: boolean; why?: string } {
       const n = Number(r.cn || 0); const ci = Number(r.ci);
       if (!(Number.isInteger(ci) && ci >= 0 && n > 0 && n <= KV_CHAIN_MAX_N && ci < n && /^[0-9a-f]{64}$/i.test(String(r.cl)))) return { ok: false, why: 'bad stamp' };
       let v = hexToBytes(String(r.cl).toLowerCase()); for (let k = ci; k < n; k++) v = _h(v);
+      if (r && r.k === 'retire') return { ok: false, why: 'retirement for an identity this phone has not anchored' };
       const top = bytesToHex(v); // the link DEFINES the top on first contact (TOFU)
       const _l = _bt.get(String(r.sig || ''));
-      m.set(xo, { top, n, firstT: Number(_l || r.t || 0), links: { [String(ci)]: _sig8(r) }, legacy: [] });
+      const _np: Pin = { top, n, firstT: Number(_l || r.t || 0), links: { [String(ci)]: _sig8(r) }, legacy: [] };
+      m.set(xo, _np);
       _persist();
-      return { ok: true };
+      return _afterStamped(m, _np, xo, r);
+    }
+    if (pin.retiredT && r.k !== 'retire') {
+      // KV_ID_RETIRE: the old key means nothing after its retirement LANDED.
+      const landed = _bt.get(String(r.sig || ''));
+      if (landed === undefined || landed > pin.retiredT) return { ok: false, why: 'key retired (successor ' + String(pin.to || '').slice(0, 12) + '…)' };
     }
     if (!stamped) {
       // Legacy records from before this publisher adopted the chain keep working
@@ -192,7 +247,7 @@ export function kvChainGateSync(r: any): { ok: boolean; why?: string } {
       { const _l = _bt.get(String(r.sig || '')) || Number(r.t || 0); if (_l && _l < pin.firstT) pin.firstT = _l; } // a stamped record needs the seed, so its time is the owner's
       _persist();
     }
-    return { ok: true };
+    return _afterStamped(m, pin, xo, r);
   } catch { return { ok: true }; } // the gate must never take the mailbox down
 }
 
