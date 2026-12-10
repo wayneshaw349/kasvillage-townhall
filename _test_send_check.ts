@@ -1,0 +1,11 @@
+const sc = require('./kv_send_check');
+let pass = 0, fail = 0; const ok = (c: any, m: string) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+const real = 'kaspa:qqp6m6abcdefghijklmnopqrstuvwxyz0123456789wxyz';
+const fake = 'kaspa:qqp6m6ZZZZZZZZZZZZZZZZZZZZZZZZZZZZ0123456789wxyz'.toLowerCase();
+ok(sc.kvLookAlike(fake, [real]) === real, 'look-alike caught');
+ok(sc.kvLookAlike(real, [real]) === null, 'same address is fine');
+ok(sc.kvLookAlike('kaspa:qrxyz' + 'a'.repeat(40), [real]) === null, 'different start not flagged');
+ok(sc.kvPaidBefore(real.toUpperCase().replace('KASPA:', 'kaspa:'), [real]), 'paid before (case)');
+const p = sc.kvAddrParts(real); ok(p[0] === 'kaspa:' && p[1] === 'qqp6m6' && p[3] === 'z'.padStart(1) && p.join('') === real || p[3] === real.slice(-6), 'parts');
+ok(sc.kvAddrParts(real).join('') === real, 'parts rejoin');
+console.log(`send check: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);

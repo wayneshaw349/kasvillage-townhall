@@ -385,9 +385,12 @@ export const SendKAS: React.FC<SendKASProps> = ({
       total,
       isStealthPayment: false, // KV_STEALTH_DISABLED: stealth recipients are rejected above
     });
+    // KV_SEND_CHECK: is this a look-alike of someone already paid?
+    try { const _sc = require('./kv_send_check'); const _paid = await _sc.kvPaidList(); setSendCheck({ lookAlike: _sc.kvLookAlike(resolved.address, _paid), paidBefore: _sc.kvPaidBefore(resolved.address, _paid) }); } catch { setSendCheck(null); }
     setStep('preview');
     setIsLoading(false);
   };
+  const [sendCheck, setSendCheck] = useState<{ lookAlike: string | null; paidBefore: boolean } | null>(null);
   
   // KV_CARD_PAPER_VAULT: a card + paper vault signs on the vault screen (card key + scan the paper)
   const [paperSign, setPaperSign] = useState<any>(null);
@@ -419,6 +422,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
       );
       
       if (result.success && result.kaspaTxId) {
+        try { require('./kv_send_check').kvPaidAdd(resolved.address); } catch {} // KV_SEND_CHECK: remember who was paid (look-alike check)
         setTxId(result.kaspaTxId);
         setStep('success');
         if (onSuccess) onSuccess(result.kaspaTxId);
@@ -725,10 +729,24 @@ export const SendKAS: React.FC<SendKASProps> = ({
                   <Text style={styles.previewLabel}>
                     {resolved.type === 'stealth' ? 'One-Time Address' : 'To'}
                   </Text>
-                  <Text style={styles.previewAddress} numberOfLines={2}>
-                    {preview.toAddress}
-                  </Text>
+                  {(() => { const _p = require('./kv_send_check').kvAddrParts(preview.toAddress); return (
+                  <Text style={styles.previewAddress} numberOfLines={3}>
+                    {_p[0]}<Text style={{ fontWeight: '900', color: '#111' }}>{_p[1]}</Text>{_p[2]}<Text style={{ fontWeight: '900', color: '#111' }}>{_p[3]}</Text>
+                  </Text>); })()}
                 </View>
+                {/* KV_SEND_CHECK: one plain sentence + new/known recipient */}
+                <Text style={{ fontSize: rs.font(13), color: '#374151', marginTop: rs.s(4), marginBottom: rs.s(6) }}>
+                  {'You are sending ' + preview.amountKas.toFixed(8).replace(/\.?0+$/, '') + ' KAS. Check the bold start and end of the address against what the person gave you.'}
+                  {sendCheck ? (sendCheck.paidBefore ? '  You have paid this address before.' : '  First time paying this address.') : ''}
+                </Text>
+                {sendCheck && sendCheck.lookAlike ? (
+                  <View style={{ backgroundColor: '#FEE2E2', borderColor: '#DC2626', borderWidth: 1, borderRadius: rs.s(10), padding: rs.s(10), marginBottom: rs.s(8) }}>
+                    <Text style={{ color: '#991B1B', fontWeight: '800', fontSize: rs.font(13) }}>⚠ Look-alike address</Text>
+                    <Text style={{ color: '#991B1B', fontSize: rs.font(12), marginTop: rs.s(4) }}>
+                      {'This starts and ends like an address you paid before, but the middle is different:\n' + sendCheck.lookAlike + '\n\nScammers send tiny amounts from look-alike addresses so you copy theirs from history. Get the address from the person directly.'}
+                    </Text>
+                  </View>
+                ) : null}
                 
                 <View style={styles.previewRow}>
                   <Text style={styles.previewLabel}>Amount</Text>

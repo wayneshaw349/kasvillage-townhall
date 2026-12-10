@@ -112,6 +112,8 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
       void apiBase;
       const { txs: _all, mine } = await require('./kv_home_lane').kvFetchWalletTxs(addr, isTestnet ? 'testnet-10' : 'mainnet', 50);
       const txs: KaspaTx[] = _all;
+      // KV_TX_LABELS: name each move from what this phone already keeps (no extra fetches)
+      let _lctx: any = null; try { _lctx = await require('./kv_tx_labels').kvLabelContext(addr, mine); } catch {}
 
       // Process each transaction
       const processed: ProcessedTx[] = txs.map(tx => {
@@ -181,6 +183,9 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
           type = 'inscription';
           typeLabel = 'Inscription';
         }
+
+        // KV_TX_LABELS: deal / savings / identity / hidden-address names over the plain Sent/Received
+        if (_lctx) { try { const _lb = require('./kv_tx_labels').kvLabelTx(tx, _lctx, type); if (_lb) { typeLabel = _lb.label; if (_lb.kind === 'deal') type = 'frost'; else if (_lb.kind === 'identity' || _lb.kind === 'record') type = (type === 'self' || type === 'inscription') ? 'inscription' : type; } } catch {} }
 
         const timestamp = tx.block_time || 0;
         const date = timestamp > 0 
