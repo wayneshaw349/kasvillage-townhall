@@ -14,6 +14,9 @@ if (typeof globalThis.crypto.getRandomValues === 'undefined') {
   };
 }
 
+// KV_FRIENDLY_ERRORS: plain words on raw error alerts (originals kept as Details)
+try { require('../kv_friendly_errors').kvInstallFriendlyAlerts(); } catch {}
+
 // Use require() so polyfill runs BEFORE these modules initialize
 const { registerRootComponent } = require('expo');
 const { AppNavigator } = require('../AppNaviagator');
