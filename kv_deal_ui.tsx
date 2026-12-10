@@ -1,0 +1,162 @@
+// kv_deal_ui.tsx - KV_DEAL_UI: display-only helpers for Neighbor Agreements.
+//
+//  - Titles on copied payloads: a plain-English first line ("📋 KasVillage deal
+//    ... Step 2 of 7 ... who pastes it where") so a DM reader knows what it is.
+//    kvDropTitle() removes that line again at every paste entrance, BEFORE the
+//    existing parsers see the text, so the parsers and signing code are untouched.
+//  - DealTracker: the 7-step timeline (done / now / next) for a phase + role.
+//  - PlainReceipt / kvReceiptText: what the deal does with the money, in words.
+//
+// Nothing here builds, signs, verifies or sends a transaction.
+
+import React, { useState } from 'react';
+import { View, Text, TouchableOpacity } from 'react-native';
+
+// ---------------------------------------------------------------------------
+// Titles
+// ---------------------------------------------------------------------------
+export type KvPayloadKind = 'proposal' | 'templates' | 'cosig' | 'kill' | 'template' | 'response' | 'releasekey' | 'payload';
+
+const TITLE_FOR: Record<KvPayloadKind, { step: string; what: string; todo: string }> = {
+  proposal: { step: 'Step 1 of 7', what: "Buyer's proposal", todo: 'Seller: open Agreements and paste it in the blue "Paste Buyer Proposal" box' },
+  templates: { step: 'Step 2 of 7', what: "Seller's refund + kill templates", todo: 'Buyer: open Agreements and tap Paste' },
+  cosig: { step: 'Step 3 of 7', what: "Buyer's co-signature", todo: 'Seller: open Agreements and tap Paste' },
+  kill: { step: 'Step 4 of 7', what: "Seller's kill tx", todo: 'Buyer: paste it in the GREEN box' },
+  template: { step: 'Step 6 of 7', what: "Buyer's release template", todo: 'Seller: open Agreements and tap Paste' },
+  response: { step: 'Step 6 of 7', what: "Seller's release signature", todo: 'Buyer: open Agreements and tap Paste' },
+  releasekey: { step: 'Step 7 of 7', what: "Buyer's release key", todo: 'Seller: paste it, then press Check for Release' },
+  payload: { step: '', what: 'agreement payload', todo: 'Open Agreements and tap Paste' },
+};
+
+/** The title line itself (no trailing newline). */
+export function kvTitleLine(kind: KvPayloadKind, agrId: string, label?: string): string {
+  const t = TITLE_FOR[kind] || TITLE_FOR.payload;
+  const id = String(agrId || '').slice(0, 16);
+  return '📋 KasVillage deal' + (id ? ' ' + id : '') + (t.step ? ' · ' + t.step : '') + ' · ' + (label || t.what) + ' → ' + t.todo;
+}
+
+/** Title + newline + the payload exactly as it was. */
+export function kvTitled(kind: KvPayloadKind, agrId: string, payload: string, label?: string): string {
+  return kvTitleLine(kind, agrId, label) + '\n' + String(payload ?? '');
+}
+
+const TITLE_RE = /^\s*(📋|📋)\s*KasVillage deal\b/;
+/** Remove leading title line(s) and the blank lines around them. Everything else is returned untouched. */
+export function kvDropTitle(raw: string): string {
+  const s = String(raw ?? '');
+  if (!TITLE_RE.test(s)) return s;
+  const lines = s.split('\n');
+  let i = 0;
+  while (i < lines.length && (TITLE_RE.test(lines[i]) || lines[i].trim() === '')) i++;
+  return lines.slice(i).join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Tracker
+// ---------------------------------------------------------------------------
+export const KV_DEAL_STEPS: string[] = [
+  'Seller accepts the proposal',
+  'Buyer co-signs the safety net (refund + kill)',
+  "Seller locks their deposit",
+  "Buyer gets the kill tx (seller's early refund is cancelled)",
+  "Buyer's payment locks (automatic)",
+  'Release is prepared and signed by both',
+  'Done: money released',
+];
+
+/** stepNum 1..7 from the screen's existing ceremony status. */
+export const DealTracker: React.FC<{ stepNum: number; mine: boolean; label: string; complete?: boolean }> = ({ stepNum, mine, label, complete }) => {
+  const [open, setOpen] = useState(false);
+  const cur = complete ? 8 : Math.max(1, Math.min(7, stepNum));
+  return (
+    <View style={{ marginTop: 8 }}>
+      <TouchableOpacity onPress={() => setOpen(!open)}>
+        <Text style={{ fontSize: 11, color: '#4f46e5', fontWeight: '600' }}>{open ? 'Hide steps ▲' : 'See all steps ▼'}</Text>
+      </TouchableOpacity>
+      {open && (
+        <View style={{ marginTop: 6 }}>
+          {KV_DEAL_STEPS.map((s, i) => {
+            const n = i + 1;
+            const done = n < cur;
+            const now = n === cur;
+            return (
+              <View key={n} style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: 6 }}>
+                <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', marginRight: 8,
+                  backgroundColor: done ? '#16a34a' : now ? (mine ? '#4f46e5' : '#94a3b8') : '#e2e8f0' }}>
+                  <Text style={{ color: done || now ? '#fff' : '#64748b', fontSize: 11, fontWeight: 'bold' }}>{done ? '✓' : String(n)}</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 12, color: done ? '#166534' : now ? '#1e293b' : '#94a3b8', fontWeight: now ? 'bold' : 'normal' }}>{s}</Text>
+                  {now && !complete ? <Text style={{ fontSize: 11, color: mine ? '#4f46e5' : '#64748b', marginTop: 1 }}>{(mine ? 'Your turn: ' : 'Waiting on them: ') + label}</Text> : null}
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Receipt
+// ---------------------------------------------------------------------------
+export interface KvReceiptInput {
+  role: 'buyer' | 'seller' | null;
+  type: 'simple' | 'trade' | null;
+  priceKas: number;     // buyer's lock
+  depositKas: number;   // seller's lock
+  timeoutMinutes?: number;
+  usd?: { usd: number } | null;
+}
+const k = (n: number) => (Math.round(Number(n || 0) * 10000) / 10000).toString() + ' KAS';
+function _timeout(m?: number): string {
+  const x = Number(m || 0);
+  if (!(x > 0)) return 'the agreed timeout';
+  if (x < 120) return x + ' minutes';
+  if (x < 2880) return Math.round(x / 60) + ' hours';
+  return Math.round(x / 1440) + ' days';
+}
+
+/** Plain-language lines describing the deal (accurate to the payout code). */
+export function kvReceiptLines(r: KvReceiptInput): string[] {
+  const me = r.role === 'seller' ? 'seller' : 'buyer';
+  const you = (who: 'buyer' | 'seller') => (who === me ? 'You' : who === 'buyer' ? 'The buyer' : 'The seller');
+  const L: string[] = [];
+  if (r.type == null) {
+    // type unknown (e.g. reviewing a pasted proposal): only what is true for every deal
+    L.push(you('buyer') + ' lock' + (me === 'buyer' ? '' : 's') + ' ' + k(r.priceKas) + '. ' + you('seller') + ' lock' + (me === 'seller' ? '' : 's') + ' ' + k(r.depositKas) + ' as a good-faith deposit.');
+    L.push('Nothing moves unless you both sign.');
+  } else if (r.type === 'simple') {
+    L.push(you('buyer') + ' lock' + (me === 'buyer' ? '' : 's') + ' ' + k(r.priceKas) + ' and ' + you('seller').toLowerCase() + ' lock' + (me === 'seller' ? '' : 's') + ' ' + k(r.depositKas) + ' as good-faith deposits.');
+    L.push('Nothing moves unless you both sign. When you do, each of you gets your own deposit back.');
+  } else {
+    L.push(you('buyer') + (me === 'buyer' ? ' pay ' : ' pays ') + (r.usd ? '$' + r.usd.usd.toFixed(2) + ' worth of KAS (' + k(r.priceKas) + ' locked, with a price buffer)' : k(r.priceKas)) + ' into a shared lock.');
+    L.push(you('seller') + ' lock' + (me === 'seller' ? '' : 's') + ' ' + k(r.depositKas) + ' as a good-faith deposit.');
+    L.push('Nothing moves unless you both sign:');
+    L.push(r.usd
+      ? '• Deal done: the seller receives $' + r.usd.usd.toFixed(2) + ' in KAS at the release-time price plus their deposit; any extra comes back to the buyer.'
+      : '• Deal done: the seller receives ' + k(r.priceKas + r.depositKas) + ' (the payment plus their deposit back).');
+    L.push('• Called off: each of you gets back what you put in.');
+  }
+  L.push('If the buyer never funds, the seller can take their own deposit back after ' + _timeout(r.timeoutMinutes) + '.');
+  L.push('KasVillage never holds the money and takes no fee (the Kaspa network fee is a fraction of a KAS).');
+  return L;
+}
+export function kvReceiptText(r: KvReceiptInput): string { return kvReceiptLines(r).join('\n'); }
+
+export const PlainReceipt: React.FC<KvReceiptInput & { title?: string; collapsible?: boolean }> = (p) => {
+  const [open, setOpen] = useState(!p.collapsible);
+  const lines = kvReceiptLines(p);
+  return (
+    <View style={{ backgroundColor: '#fffbeb', borderColor: '#fcd34d', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12 }}>
+      <TouchableOpacity disabled={!p.collapsible} onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#92400e' }}>{p.title || 'What this deal does'}</Text>
+        {p.collapsible ? <Text style={{ fontSize: 11, color: '#b45309' }}>{open ? 'Hide ▲' : 'Show ▼'}</Text> : null}
+      </TouchableOpacity>
+      {open && lines.map((l, i) => (
+        <Text key={i} style={{ fontSize: 12, color: '#78350f', marginTop: i === 0 ? 6 : 3, lineHeight: 17, fontWeight: l.startsWith('Nothing moves') ? 'bold' : 'normal' }}>{l}</Text>
+      ))}
+    </View>
+  );
+};
