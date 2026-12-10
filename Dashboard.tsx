@@ -1239,8 +1239,9 @@ const WalletOverview: React.FC<{
       </TouchableOpacity>
     </View>
     </ScrollView>
-    
 
+    {/* KV_FIRST_RUN: set-up checklist until the four steps are done (local checks only) */}
+    {!__kvTut ? (() => { const { FirstRunChecklist } = require('./kv_first_run'); return <FirstRunChecklist onProfile={onNavigateProfile} onReceive={onDeposit} />; })() : null}
 
     {/* Financial Summary — UTXO ledger tagged breakdown */}
     <Card variant="green" style={walletStyles.statsCard}>
