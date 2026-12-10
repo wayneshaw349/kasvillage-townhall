@@ -2579,15 +2579,13 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       const _rec: any = await require('./local_agreements').getAgreement(r.agrId);
       const _body = _rec && typeof _rec.proposalBody === 'string' && _rec.proposalBody.indexOf('KV|') >= 0 ? _rec.proposalBody : '';
       if (_body) {
+        setAgreementType(null); // the Resume Agreement box lives on the first screen
         setManualAgrId(_body);
         Alert.alert('Ready to continue', 'The original proposal for "' + _d + '" is filled in the Resume Agreement box below.\n\nTap "Resume from Proposal" - it works out your role, the escrow and your step from the proposal and the chain.');
         return;
       }
-      Alert.alert('Paste the proposal to continue', 'This phone did not keep the original proposal for "' + _d + '". Copy it from your DM with the other person and paste it in the Resume Agreement box below, then tap "Resume from Proposal".', [
-        { text: 'OK' },
-        { text: 'Try quick resume', onPress: () => { resumeLocal(r); } },
-      ]);
-    } catch { resumeLocal(r); }
+      Alert.alert('Paste the proposal to continue', 'This phone did not keep the original proposal for "' + _d + '". Copy it from your DM with the other person (or from 📄 Payloads) and paste it in the Resume Agreement box, then tap "Resume from Proposal".');
+    } catch { setAgreementType(null); Alert.alert('Paste the proposal to continue', 'Copy the original proposal from your DM (or 📄 Payloads) into the Resume Agreement box, then tap "Resume from Proposal".'); }
   };
   const kvGuardNew = (go: () => void) => {
     const _ip = kvInProgress();
@@ -4138,7 +4136,8 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 </TouchableOpacity>
                 <Text style={{ fontSize: rs.font(16), fontWeight: 'bold', color: '#1E1B4B', marginBottom: 12, textAlign: 'center' }}>Pending Proposals</Text>
                 
-                {/* Manual Agreement Lookup */}
+                {/* Manual Agreement Lookup - KV_DEAL_UI: hidden; Resume Agreement covers getting back into a deal. Code kept, not deleted. */}
+                {false && (<>
                 <View style={{ backgroundColor: '#eef2ff', borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#a5b4fc' }}>
                   <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#3730a3', marginBottom: 8 }}>Enter Agreement ID</Text>
                   <Text style={{ fontSize: rs.font(10), color: '#4338ca', marginBottom: 8 }}>Paste the AGR_ ID or Arweave TX ID shared by your counterparty</Text>
@@ -4276,6 +4275,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     {inboxLoading ? 'Loading...' : 'Refresh Inbox'}
                   </Text>
                 </TouchableOpacity>
+                </>)}
 
                 {false && inboxAgreements.length > 0 && (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
@@ -4309,7 +4309,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                   if (_f.length === 0) return (<View style={{ backgroundColor: '#f5f5f4', borderRadius: 8, padding: 16, alignItems: 'center', marginBottom: 8 }}><Text style={{ color: '#78716c', fontSize: rs.font(11) }}>{localLoading ? 'Loading...' : 'No ' + (activeTab === 'active' ? 'active' : activeTab) + ' agreements'}</Text></View>);
                   return _f.map((r: any, i: number) => (
                     <View key={r.agrId + i} style={{ marginBottom: 8 }}>
-                    <TouchableOpacity onPress={() => resumeLocal(r)} style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#c7d2fe', borderRadius: 12, padding: 12 }}>
+                    <TouchableOpacity onPress={() => kvContinueDeal(r)} style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#c7d2fe', borderRadius: 12, padding: 12 }}>{/* KV_DEAL_UI: reliable route */}
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                         <Text style={{ fontSize: rs.font(12), fontWeight: 'bold', color: '#3730a3', flex: 1 }} numberOfLines={1}>{r.description}</Text>
                         <View style={{ backgroundColor: r.role === 'buyer' ? '#dcfce7' : '#dbeafe', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginLeft: 6 }}>
@@ -4429,7 +4429,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     autoCorrect={false}
                   />
                 </View>
-                {inboxAgreements.length === 0 && !inboxLoading && (
+                {false && inboxAgreements.length === 0 && !inboxLoading && ( /* KV_DEAL_UI: inbox list is off, so its empty message is too */
                   <View style={{ backgroundColor: '#F5F5F4', borderRadius: 8, padding: 20, alignItems: 'center' }}>
                     <Text style={{ color: '#78716C', fontSize: rs.font(12) }}>No pending proposals</Text>
                     <Text style={{ color: '#A8A29E', fontSize: rs.font(10), marginTop: 4 }}>Ask your counterparty to create an agreement first</Text>
