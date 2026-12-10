@@ -19,9 +19,9 @@ export type KvPayloadKind = 'proposal' | 'templates' | 'cosig' | 'kill' | 'templ
 
 const TITLE_FOR: Record<KvPayloadKind, { step: string; what: string; todo: string }> = {
   proposal: { step: 'Step 1 of 7', what: "Buyer's proposal", todo: 'Seller: open Agreements and paste it in the blue "Paste Buyer Proposal" box' },
-  templates: { step: 'Step 2 of 7', what: "Seller's refund + kill templates", todo: 'Buyer: open Agreements and tap Paste' },
-  cosig: { step: 'Step 3 of 7', what: "Buyer's co-signature", todo: 'Seller: open Agreements and tap Paste' },
-  kill: { step: 'Step 4 of 7', what: "Seller's kill tx", todo: 'Buyer: paste it in the GREEN box' },
+  templates: { step: 'Step 2 of 7', what: "Seller's safety net (refund + cancel templates)", todo: 'Buyer: paste it in the AMBER box' },
+  cosig: { step: 'Step 3 of 7', what: "Buyer's approval (co-signature)", todo: 'Seller: paste it in the GREEN box' },
+  kill: { step: 'Step 4 of 7', what: "Seller's cancel ticket (kill tx)", todo: 'Buyer: paste it in the PURPLE box' },
   template: { step: 'Step 6 of 7', what: "Buyer's release template", todo: 'Seller: open Agreements and tap Paste' },
   response: { step: 'Step 6 of 7', what: "Seller's release signature", todo: 'Buyer: open Agreements and tap Paste' },
   releasekey: { step: 'Step 7 of 7', what: "Buyer's release key", todo: 'Seller: paste it, then press Check for Release' },
@@ -56,9 +56,9 @@ export function kvDropTitle(raw: string): string {
 // ---------------------------------------------------------------------------
 export const KV_DEAL_STEPS: string[] = [
   'Seller accepts the proposal',
-  'Buyer co-signs the safety net (refund + kill)',
+  'Buyer approves the safety net',
   "Seller locks their deposit",
-  "Buyer gets the kill tx (seller's early refund is cancelled)",
+  "Buyer gets the cancel ticket (seller's early refund is cancelled)",
   "Buyer's payment locks (automatic)",
   'Release is prepared and signed by both',
   'Done: money released',
@@ -92,6 +92,9 @@ export const DealTracker: React.FC<{ stepNum: number; mine: boolean; label: stri
               </View>
             );
           })}
+          <View style={{ marginTop: 4, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 6 }}>
+            {KV_DEAL_GLOSSARY.map(([w, d]) => <Text key={w} style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}><Text style={{ fontWeight: 'bold' }}>{w}: </Text>{d}</Text>)}
+          </View>
         </View>
       )}
     </View>
@@ -160,3 +163,30 @@ export const PlainReceipt: React.FC<KvReceiptInput & { title?: string; collapsib
     </View>
   );
 };
+
+// ---------------------------------------------------------------------------
+// Paste button for a box: reads the clipboard, drops the title line, hands
+// the text to the box exactly as if it had been pasted into it.
+// ---------------------------------------------------------------------------
+export const KvPasteBtn: React.FC<{ onText: (t: string) => void; color?: string; label?: string }> = ({ onText, color, label }) => (
+  <TouchableOpacity
+    onPress={async () => {
+      try {
+        const CB = require('expo-clipboard');
+        const t = kvDropTitle(String((await CB.getStringAsync()) || ''));
+        if (!t.trim()) { require('react-native').Alert.alert('Clipboard empty', 'Copy the message from your DM first.'); return; }
+        onText(t);
+      } catch {}
+    }}
+    style={{ alignSelf: 'flex-start', backgroundColor: color || '#4f46e5', borderRadius: 8, paddingVertical: 7, paddingHorizontal: 14, marginBottom: 8 }}>
+    <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>{label || 'Paste'}</Text>
+  </TouchableOpacity>
+);
+
+/** Plain names for the payloads (shown in the step list). */
+export const KV_DEAL_GLOSSARY: Array<[string, string]> = [
+  ['Safety net', "the seller's refund + cancel templates. Lets the seller take back their own deposit if the buyer never pays; can't pay anyone else."],
+  ['Approval', 'your signature on the safety net (a "co-signature"). Sending it moves no money.'],
+  ['Cancel ticket', 'the "kill tx". Cancels the seller\'s early refund once the buyer pays. It pays no one.'],
+  ['Release', 'the final signatures from both of you that pay out the deal.'],
+];
