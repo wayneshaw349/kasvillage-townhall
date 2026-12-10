@@ -19,11 +19,11 @@ export type KvPayloadKind = 'proposal' | 'templates' | 'cosig' | 'kill' | 'templ
 
 const TITLE_FOR: Record<KvPayloadKind, { step: string; what: string; todo: string }> = {
   proposal: { step: 'Step 1 of 7', what: "Buyer's proposal", todo: 'Seller: open Agreements and paste it in the blue "Paste Buyer Proposal" box' },
-  templates: { step: 'Step 2 of 7', what: "Seller's safety net (refund + cancel templates)", todo: 'Buyer: paste it in the AMBER box' },
-  cosig: { step: 'Step 3 of 7', what: "Buyer's approval (co-signature)", todo: 'Seller: paste it in the GREEN box' },
-  kill: { step: 'Step 4 of 7', what: "Seller's cancel ticket (kill tx)", todo: 'Buyer: paste it in the PURPLE box' },
-  template: { step: 'Step 6 of 7', what: "Buyer's release template", todo: 'Seller: open Agreements and tap Paste' },
-  response: { step: 'Step 6 of 7', what: "Seller's release signature", todo: 'Buyer: open Agreements and tap Paste' },
+  templates: { step: 'Step 2 of 7', what: "🟧 Seller's safety net (refund + cancel templates)", todo: 'Buyer: paste it in the 🟧 AMBER box' },
+  cosig: { step: 'Step 3 of 7', what: "🟩 Buyer's approval (co-signature)", todo: 'Seller: paste it in the 🟩 GREEN box' },
+  kill: { step: 'Step 4 of 7', what: "🟪 Seller's cancel ticket (kill tx)", todo: 'Buyer: paste it in the 🟪 PURPLE box' },
+  template: { step: 'Step 6 of 7', what: "🟦 Buyer's release template", todo: 'Seller: open Agreements and tap Paste' },
+  response: { step: 'Step 6 of 7', what: "🟦 Seller's release signature", todo: 'Buyer: open Agreements and tap Paste' },
   releasekey: { step: 'Step 7 of 7', what: "Buyer's release key", todo: 'Seller: paste it, then press Check for Release' },
   payload: { step: '', what: 'agreement payload', todo: 'Open Agreements and tap Paste' },
 };
@@ -56,9 +56,9 @@ export function kvDropTitle(raw: string): string {
 // ---------------------------------------------------------------------------
 export const KV_DEAL_STEPS: string[] = [
   'Seller accepts the proposal',
-  'Buyer approves the safety net',
+  'Buyer approves the 🟧 safety net',
   "Seller locks their deposit",
-  "Buyer gets the cancel ticket (seller's early refund is cancelled)",
+  "Buyer gets the 🟪 cancel ticket (seller's early refund is cancelled)",
   "Buyer's payment locks (automatic)",
   'Release is prepared and signed by both',
   'Done: money released',
@@ -185,8 +185,8 @@ export const KvPasteBtn: React.FC<{ onText: (t: string) => void; color?: string;
 
 /** Plain names for the payloads (shown in the step list). */
 export const KV_DEAL_GLOSSARY: Array<[string, string]> = [
-  ['Safety net', "the seller's refund + cancel templates. Lets the seller take back their own deposit if the buyer never pays; can't pay anyone else."],
-  ['Approval', 'your signature on the safety net (a "co-signature"). Sending it moves no money.'],
-  ['Cancel ticket', 'the "kill tx". Cancels the seller\'s early refund once the buyer pays. It pays no one.'],
-  ['Release', 'the final signatures from both of you that pay out the deal.'],
+  ['🟧 Safety net', "the seller's refund + cancel templates. Lets the seller take back their own deposit if the buyer never pays; can't pay anyone else."],
+  ['🟩 Approval', 'your signature on the safety net (a "co-signature"). Sending it moves no money.'],
+  ['🟪 Cancel ticket', 'the "kill tx". Cancels the seller\'s early refund once the buyer pays. It pays no one.'],
+  ['🟦 Release', 'the final signatures from both of you that pay out the deal.'],
 ];

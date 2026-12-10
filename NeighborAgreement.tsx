@@ -1197,9 +1197,9 @@ function ceremonyStatus(phase: string, role: 'buyer' | 'seller' | null): { stepN
   switch (phase) {
     case 'proposed': return seller ? { stepNum: 1, total: T, mine: true, label: 'Accept the proposal' } : { stepNum: 1, total: T, mine: false, label: 'Waiting for seller to accept' };
     case 'agreed':
-    case 'templates_ready': return seller ? { stepNum: 2, total: T, mine: false, label: 'Waiting for the buyer to approve the safety net' } : { stepNum: 2, total: T, mine: true, label: 'Approve the safety net (AMBER box)' };
-    case 'cosigned': return seller ? { stepNum: 3, total: T, mine: true, label: "Paste the buyer's approval to lock your deposit (GREEN box)" } : { stepNum: 3, total: T, mine: false, label: 'Waiting for seller to fund' };
-    case 'seller_funded': return seller ? { stepNum: 4, total: T, mine: true, label: 'Send the cancel ticket to the buyer' } : { stepNum: 4, total: T, mine: true, label: 'Paste the cancel ticket (PURPLE box)' };
+    case 'templates_ready': return seller ? { stepNum: 2, total: T, mine: false, label: 'Waiting for the buyer to approve the 🟧 safety net' } : { stepNum: 2, total: T, mine: true, label: 'Approve the 🟧 safety net (AMBER box)' };
+    case 'cosigned': return seller ? { stepNum: 3, total: T, mine: true, label: "Paste the buyer's 🟩 approval to lock your deposit (GREEN box)" } : { stepNum: 3, total: T, mine: false, label: 'Waiting for seller to fund' };
+    case 'seller_funded': return seller ? { stepNum: 4, total: T, mine: true, label: 'Send the 🟪 cancel ticket to the buyer' } : { stepNum: 4, total: T, mine: true, label: 'Paste the 🟪 cancel ticket (PURPLE box)' };
     case 'kill_dead': return { stepNum: 5, total: T, mine: !seller, label: seller ? 'Waiting for buyer payment (automatic)' : 'Your payment sends automatically' };
     case 'fully_funded': return seller ? { stepNum: 6, total: T, mine: false, label: 'Waiting for buyer template — then sign it' } : { stepNum: 6, total: T, mine: true, label: 'Build the TX template, send to seller' };
     case 'complete': return { stepNum: 7, total: T, mine: false, label: 'Complete' };
@@ -4914,7 +4914,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     {/* 2c: BUYER CO-SIGNS SELLER REFUND */}
                     {role === 'buyer' && contract.multisigAddress && (
                       <View style={{ backgroundColor: '#fffbeb', borderRadius: 12, borderWidth: 2, borderColor: '#f59e0b', padding: 14, marginBottom: 16 }}>
-                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#92400e', marginBottom: 4 }}>BUYER STEP 1 — Approve the Seller's Safety Net</Text>
+                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#92400e', marginBottom: 4 }}>🟧 BUYER STEP 1 — Approve the Seller's Safety Net</Text>
                         <Text style={{ fontSize: rs.font(10), color: '#b45309', marginBottom: 8 }}>The seller has frozen their collateral but has NOT sent it yet. Paste their safety net to approve it. This only lets them reclaim their own deposit if you never fund, after {contract.timeoutMinutes ?? 5} min. It cannot touch your money.</Text>
                         <KvPasteBtn color={'#d97706'} onText={(t) => setStagedCosign(stripKvHeader(t))} />{/* KV_DEAL_UI */}
                         <TextInput
@@ -5040,7 +5040,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     {/* PASTE 4: BUYER STORES THE KILL TX */}
                     {role === 'buyer' && contract.multisigAddress && (
                       <View style={{ backgroundColor: '#eef2ff', borderRadius: 12, borderWidth: 2, borderColor: '#6366f1', padding: 14, marginBottom: 16 }}>
-                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#3730a3', marginBottom: 4 }}>BUYER STEP 2 — Paste the Seller's Cancel Ticket</Text>
+                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#3730a3', marginBottom: 4 }}>🟪 BUYER STEP 2 — Paste the Seller's Cancel Ticket</Text>
                         <Text style={{ fontSize: rs.font(10), color: '#4338ca', marginBottom: 8 }}>Required before your payment goes out. This tx cancels the seller's reclaim the moment you fund — without it they could take their collateral back after {contract.timeoutMinutes ?? 5} min and leave you with nothing.</Text>
                         <KvPasteBtn color={'#6366f1'} onText={(t) => { const _sv = t.trim(); if (_sv.length >= 20 && _sv.indexOf('transaction') >= 0) setStagedKill(_sv); else Alert.alert('Not a cancel ticket', 'That is not the seller\'s cancel ticket. Copy the message titled "cancel ticket" from your DM.'); }} />{/* KV_DEAL_UI */}
                         <TextInput
@@ -5087,12 +5087,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         {/* TEMPLATE-RESEND: stored refund+kill templates re-copyable after resume */}
                   {/* KILL-RESEND: signed kill tx re-copyable after resume */}
                   <TouchableOpacity onPress={async () => { try { const _agr = contract.agreementId || ''; const _kj = await SecureStore.getItemAsync('kv_killsend_' + _agr); if (!_kj) { Alert.alert('No Cancel Ticket Stored', 'The signed kill was never aggregated on this device for this agreement. It is created when you Sign & Fund.'); return; } const _k = JSON.parse(_kj); await Clipboard.setStringAsync(kvTitled('kill', _agr, JSON.stringify(_k.txBody))); recordPayload(_agr, 'kill', JSON.stringify(_k.txBody), 'out').catch(() => {}); Alert.alert('Cancel Ticket Copied', 'Send it to the buyer. They cannot fund without it.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ backgroundColor: '#dc2626', borderRadius: 8, padding: 10, alignItems: 'center', marginBottom: 8 }}>
-                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>Copy Cancel Ticket (resend)</Text>
+                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>🟪 Copy Cancel Ticket (resend)</Text>
                   </TouchableOpacity>
                   <TouchableOpacity onPress={async () => { try { const _agr = contract.agreementId || ''; const _b64 = await SecureStore.getItemAsync('kv_refund_b64_' + _agr); if (!_b64) { Alert.alert('No Templates Stored', 'Refund/kill templates were never generated on this device for this agreement. They are created when you (seller) accept and freeze collateral.'); return; } const _hdr = 'KV-STEP-2-TEMPLATES|' + _agr + '\nKasVillage safety net (refund + cancel templates). In Agreements, paste ALL of this into the AMBER box, approve it, and send your approval back.\n\n' + _b64; await Clipboard.setStringAsync(kvTitled('templates', _agr, _hdr)); recordPayload(_agr, 'templates', _b64, 'out').catch(() => {}); Alert.alert('Templates Copied', 'Re-copied the stored refund+kill templates. Send to the buyer to co-sign.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ backgroundColor: '#f59e0b', borderRadius: 8, padding: 10, alignItems: 'center', marginBottom: 8 }}>
-                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>Copy Safety Net (resend)</Text>
+                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>🟧 Copy Safety Net (resend)</Text>
                   </TouchableOpacity>
-                  <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#166534', marginBottom: 4 }}>SELLER STEP 2 — Paste the Buyer's Approval</Text>
+                  <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#166534', marginBottom: 4 }}>🟩 SELLER STEP 2 — Paste the Buyer's Approval</Text>
                         <Text style={{ fontSize: rs.font(10), color: '#15803d', marginBottom: 8 }}>Your collateral is frozen but NOT sent. Paste the buyer's approval — your reclaim is stored first, then the collateral goes out.</Text>
                         <KvPasteBtn color={'#16a34a'} onText={(t) => setStagedSig(stripKvHeader(t))} />{/* KV_DEAL_UI */}
                         <TextInput
@@ -5622,7 +5622,7 @@ nonces: _killNonces,
                       <TouchableOpacity onPress={buildReleaseTemplate} disabled={templateBuilt} style={{ backgroundColor: templateBuilt ? '#9ca3af' : '#059669', borderRadius: 8, padding: 14, alignItems: 'center' }}>
                         <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>{templateBuilt ? 'Template Built ✓ (paste response below)' : 'Build TX Template (generates k + R)'}</Text>
                       </TouchableOpacity>
-                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#4f46e5', marginTop: 4, marginBottom: 4 }}>Paste Seller Response</Text>
+                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#4f46e5', marginTop: 4, marginBottom: 4 }}>🟦 Paste Seller Response</Text>
 
                       <KvPasteBtn onText={(t) => { const v = stripKvHeader(t); if (v.length > 20) setSellerResponseB64(v); }} />{/* KV_DEAL_UI */}
                       <TextInput
@@ -5665,7 +5665,7 @@ nonces: _killNonces,
                           autoCorrect={false}
                         />
                       </View>
-                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1e40af', marginBottom: 4 }}>Paste Buyer Template</Text>
+                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1e40af', marginBottom: 4 }}>🟦 Paste Buyer Template</Text>
                       <Text style={{ fontSize: 11, color: '#4338ca', marginBottom: 8 }}>The buyer sends a release template. Paste it below to sign it.</Text>
                       <TextInput
                         style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#a5b4fc', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 11, fontFamily: 'monospace', color: '#1c1917', minHeight: 60, marginBottom: 8 }}
@@ -6145,7 +6145,7 @@ nonces: _killNonces,
             {(!dossierData || !dossierData.slots || dossierData.slots.length === 0) ? (
               <Text style={{ fontSize: rs.font(12), color: '#78716c', textAlign: 'center', paddingVertical: 24 }}>No payloads captured yet for this agreement.</Text>
             ) : dossierData.slots.map((slot: any, idx: number) => {
-              const LABELS: Record<string,string> = { proposal: 'Proposal (offer to trade)', templates: 'Safety Net (refund + cancel)', cosig: 'Approvals (co-signatures)', response: 'Seller Response', kill: 'Kill Transaction' };
+              const LABELS: Record<string,string> = { proposal: 'Proposal (offer to trade)', templates: '🟧 Safety Net (refund + cancel)', cosig: '🟩 Approvals (co-signatures)', response: 'Seller Response', kill: '🟪 Cancel Ticket (kill tx)' };
               const label = LABELS[slot.kind] || slot.kind;
               const isExplained = dossierExplain === slot.kind;
               return (
