@@ -43,6 +43,7 @@ export async function kvFirstRunState(): Promise<KvFirstRunState> {
 export const FirstRunChecklist: React.FC<{ onProfile?: () => void; onReceive?: () => void }> = ({ onProfile, onReceive }) => {
   const [st, setSt] = useState<KvFirstRunState | null>(null);
   const [hidden, setHidden] = useState(true);
+  const [why, setWhy] = useState(false);
   const refresh = useCallback(async () => {
     try { setHidden((await _as().getItem(K_HIDDEN)) === '1'); } catch { setHidden(false); }
     try { setSt(await kvFirstRunState()); } catch {}
@@ -50,8 +51,8 @@ export const FirstRunChecklist: React.FC<{ onProfile?: () => void; onReceive?: (
   useEffect(() => { refresh(); const t = setInterval(refresh, 20000); return () => clearInterval(t); }, [refresh]);
   if (hidden || !st) return null;
   const items: Array<{ done: boolean; title: string; where: string; go?: () => void; why: string; canSay?: boolean }> = [
-    { done: st.backup, title: 'Make your QR backup cards', where: 'Profile → Security & Backup', go: onProfile, why: 'Without a backup, a lost phone means lost money.', canSay: true },
-    { done: st.seed, title: 'Set up your money seed', where: 'Receive → Money seed', go: onReceive, why: 'Turns on hidden addresses for your payments.' },
+    { done: st.backup, title: 'Back up your main key (QR cards)', where: 'Profile → Security & Backup', go: onProfile, why: 'Restores your identity and your MAIN address. It does NOT restore hidden addresses - the money seed card does that.', canSay: true },
+    { done: st.seed, title: 'Set up your money seed card', where: 'Receive → Money seed', go: onReceive, why: 'Your hidden addresses (where your money lives) come from this card. Keep it with your QR cards - you need both.' },
     { done: st.anchor, title: 'Anchor your identity', where: 'Receive → Anchor identity', go: onReceive, why: 'A dated, on-chain proof that this identity is yours.' },
     { done: st.quantum, title: 'Commit your quantum-safe key', where: 'Profile → Identity Proof Kit', go: onProfile, why: 'Lets you hand your identity to a quantum-safe key later.' },
   ];
@@ -82,6 +83,17 @@ export const FirstRunChecklist: React.FC<{ onProfile?: () => void; onReceive?: (
           </View>
         </TouchableOpacity>
       ))}
+      {/* KV_WALLET_SPLIT: main vs hidden addresses, in plain words */}
+      <TouchableOpacity onPress={() => setWhy(!why)} style={{ marginTop: 12 }}>
+        <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: 'bold' }}>{(why ? '▾ ' : '▸ ') + 'Main address vs hidden addresses - why two backups?'}</Text>
+      </TouchableOpacity>
+      {why && (
+        <Text style={{ color: '#ccc', fontSize: 11, marginTop: 6, lineHeight: 16 }}>
+          {'MAIN ADDRESS - your public identity. Its key signs your identity records and shows its public key on chain. Anyone can look up its history. Restored by your QR backup cards.\n\n' +
+           'HIDDEN ADDRESSES - where your money lives. Each one is new and comes from your money seed, which never appears on chain or in any record. Nobody can link them to your main address, and a stolen or cracked main key cannot find or spend them. Restored ONLY by your money seed card.\n\n' +
+           'Keep the main address nearly empty: it is your public face, and at retirement it holds the canary pledge. Lose the QR cards = lose your identity. Lose the seed card = lose your hidden money. Keep both, apart from your phone.'}
+        </Text>
+      )}
     </View>
   );
 };
