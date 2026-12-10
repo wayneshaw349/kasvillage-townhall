@@ -2570,6 +2570,25 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
   // KV_DEAL_UI: starting a new deal while one is half done is the easiest way to strand
   // it - offer to continue first (the new deal is still allowed).
   const kvInProgress = () => localList.filter((r: any) => r && r.route !== 'done' && r.phase !== 'complete' && r.phase !== 'aborted');
+  // KV_DEAL_UI: "Continue" uses the reliable route - the original signed proposal goes
+  // into the Resume Agreement box (which rebuilds role, escrow and step from it and the
+  // chain). Only when this phone never saved the proposal is the quick resume offered.
+  const kvContinueDeal = async (r: any) => {
+    const _d = String((r && (r.description || r.agrId)) || '').slice(0, 40);
+    try {
+      const _rec: any = await require('./local_agreements').getAgreement(r.agrId);
+      const _body = _rec && typeof _rec.proposalBody === 'string' && _rec.proposalBody.indexOf('KV|') >= 0 ? _rec.proposalBody : '';
+      if (_body) {
+        setManualAgrId(_body);
+        Alert.alert('Ready to continue', 'The original proposal for "' + _d + '" is filled in the Resume Agreement box below.\n\nTap "Resume from Proposal" - it works out your role, the escrow and your step from the proposal and the chain.');
+        return;
+      }
+      Alert.alert('Paste the proposal to continue', 'This phone did not keep the original proposal for "' + _d + '". Copy it from your DM with the other person and paste it in the Resume Agreement box below, then tap "Resume from Proposal".', [
+        { text: 'OK' },
+        { text: 'Try quick resume', onPress: () => { resumeLocal(r); } },
+      ]);
+    } catch { resumeLocal(r); }
+  };
   const kvGuardNew = (go: () => void) => {
     const _ip = kvInProgress();
     if (!_ip.length) { go(); return; }
@@ -2578,7 +2597,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       _ip.length === 1 ? 'You have a deal in progress' : 'You have ' + _ip.length + ' deals in progress',
       'Starting a new deal does not continue ' + (_ip.length === 1 ? 'it' : 'them') + '. To pick up where you left off, continue instead.',
       [
-        { text: 'Continue "' + _d + '"', onPress: () => { resumeLocal(_ip[0]); } },
+        { text: 'Continue "' + _d + '"', onPress: () => { kvContinueDeal(_ip[0]); } },
         { text: 'Start a new deal', onPress: go },
         { text: 'Cancel', style: 'cancel' },
       ]);
@@ -3950,7 +3969,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       {_ip.map((r: any, i: number) => {
                         const _st = ceremonyStatus(String(r.phase || ''), r.role === 'buyer' || r.role === 'seller' ? r.role : null);
                         return (
-                          <TouchableOpacity key={r.agrId + i} onPress={() => resumeLocal(r)} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12, marginBottom: 8 }}>
+                          <TouchableOpacity key={r.agrId + i} onPress={() => kvContinueDeal(r)} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12, marginBottom: 8 }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                               <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#1e293b', flex: 1 }} numberOfLines={1}>{r.description || r.agrId}</Text>
                               <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af', marginLeft: 6 }}>{String(r.role || '').toUpperCase()}</Text>
@@ -4372,7 +4391,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               }
                             }
       const _pkMine = ((await SecureStore.getItemAsync('kv_public_key')) || '').replace(/^0[23]/, ''); const _pkBuyer = String(parsed.buyerPubkey || '').replace(/^0[23]/, ''); const _rolePaste = (_pkMine && _pkBuyer === _pkMine) ? 'buyer' : 'seller'; console.log('[Paste-Role] derived:', _rolePaste);
-      laUpsert({ agrId: parsed.agrId, role: _rolePaste as any, origin: _rolePaste === 'buyer' ? 'mine' : 'given', buyerPubkey: parsed.buyerPubkey, sellerPubkey: parsed.sellerPubkey, buyerAmountSompi: String(parsed.buyerAmountSompi ?? ''), sellerAmountSompi: String(parsed.sellerAmountSompi ?? ''), frostCounter: parsed.frostCounter, timeoutN: parsed.timeoutN, network: parsed.network, description: parsed.description, verificationCode: parsed.verificationCode, buyerR: parsed.buyerR }).catch(() => {});
+      laUpsert({ agrId: parsed.agrId, role: _rolePaste as any, origin: _rolePaste === 'buyer' ? 'mine' : 'given', buyerPubkey: parsed.buyerPubkey, sellerPubkey: parsed.sellerPubkey, buyerAmountSompi: String(parsed.buyerAmountSompi ?? ''), sellerAmountSompi: String(parsed.sellerAmountSompi ?? ''), frostCounter: parsed.frostCounter, timeoutN: parsed.timeoutN, network: parsed.network, description: parsed.description, verificationCode: parsed.verificationCode, buyerR: parsed.buyerR, proposalBody: kvClean /* KV_DEAL_UI: seller keeps the proposal too, so Continue can use the reliable resume */ }).catch(() => {});
                             console.log("[Seller-Paste-DEBUG] parsed.frostCounter:", parsed.frostCounter, "parsed keys:", Object.keys(parsed).join(","));
                           pastedTypeRef.current = (parsed as any).agreementType === "simple" ? "simple" : ((parsed as any).agreementType === "trade" ? "trade" : null); console.log("[Type-Field] pasted agreementType:", pastedTypeRef.current);
                             let _kvScanLine = '';
