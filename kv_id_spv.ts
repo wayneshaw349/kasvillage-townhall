@@ -138,16 +138,26 @@ export async function kvFetchFullHeader(blockHash: string, network: string): Pro
     'https://kasvillage.app.runonflux.io',
     ...[['38','240','227','139'], ['157','90','51','2'], ['65','108','72','85'], ['82','65','58','211']].map((ip) => _mp + ip.join('.') + _ms),
   ];
-  for (const b of bases) {
+  // all relays at once, 7s total - the first header that hashes to the block wins.
+  // A slow or unreachable mirror can never stall the anchor check.
+  const want = String(blockHash).toLowerCase();
+  const tryOne = async (b: string): Promise<any> => {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tm = setTimeout(() => { try { ac && ac.abort(); } catch {} }, 7000);
     try {
-      const r = await fetch(b + q);
-      if (!r.ok) continue;
+      const r: any = await fetch(b + q, ac ? { signal: ac.signal } : undefined);
+      if (!r.ok) throw new Error('http ' + r.status);
       const j: any = await r.json();
-      if (j && BP.kvHeaderHash(j) === String(blockHash).toLowerCase()) return BP.kvNormalizeHeader(j);
+      if (j && BP.kvHeaderHash(j) === want) return BP.kvNormalizeHeader(j);
       console.warn('[IdSPV] header from ' + b.slice(0, 24) + ' does not hash to the block - ignored');
-    } catch {}
-  }
-  return null;
+      throw new Error('mismatch');
+    } finally { clearTimeout(tm); }
+  };
+  return await new Promise<any>((resolve) => {
+    let left = bases.length;
+    const done = setTimeout(() => resolve(null), 7500);
+    for (const b of bases) tryOne(b).then((h) => { clearTimeout(done); resolve(h); }, () => { if (--left === 0) { clearTimeout(done); resolve(null); } });
+  });
 }
 
 async function _as(): Promise<any> { return require('@react-native-async-storage/async-storage').default; }
