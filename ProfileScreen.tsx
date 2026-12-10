@@ -371,6 +371,14 @@ const RetirePledgeCard: React.FC = () => {
             : alarms.length ? (<View style={{ backgroundColor: '#331d1d', borderRadius: 8, padding: 8, marginTop: 8 }}>
               <Text style={{ color: '#e06c5a', fontSize: 12, fontWeight: '700' }}>{live ? 'The canary moved.' : alarms.length + ' spend' + (alarms.length === 1 ? '' : 's') + ' from your key WITHOUT your seed link.'}</Text>
               <Text style={{ color: '#caa', fontSize: 11, marginTop: 3 }}>{(live ? 'Your pledge said these coins would never move. This is evidence your key was cracked or stolen.\n' : 'If this was you on another phone or app, tap This was me. If not, your key is compromised - retire it.\n') + alarms.map((a: any) => '\u2022 ' + a.txId.slice(0, 16) + '\u2026').join('\n')}</Text>
+              <TouchableOpacity onPress={() => { // KV_BREAK
+                Alert.alert('Announce this key broken?', 'Publishes a permanent public notice, proven with your seed: anything this key signed from ' + new Date(alarms[0].time || Date.now()).toLocaleString() + ' on is not you. Every KasVillage phone will reject it. Paid from your hidden coins - the canary is not touched. This cannot be undone.', [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Announce', style: 'destructive', onPress: async () => { const r = await require('./kv_retire_pledge').kvBreakPublish(net, alarms[0]); Alert.alert(r.error ? 'Not sent' : 'Announced', r.error || (r.already ? 'Already announced earlier.' : 'Notice is on the chain (tx ' + String(r.txId).slice(0, 10) + '\u2026).')); } },
+                ]);
+              }} style={{ marginTop: 8, backgroundColor: '#7f1d1d', borderRadius: 8, paddingVertical: 8, alignItems: 'center' }}>
+                <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Announce break</Text>
+              </TouchableOpacity>
               {!live && <TouchableOpacity onPress={async () => { for (const a of alarms) await require('./kv_retire_pledge').kvKnownSendAdd(a.txId); load(); }}
                 style={{ marginTop: 8, borderWidth: 1, borderColor: '#888', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
                 <Text style={{ color: '#ccc', fontSize: 12 }}>This was me</Text>

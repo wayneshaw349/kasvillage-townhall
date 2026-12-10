@@ -109,7 +109,8 @@ export function kvChainVerifyLink(top: string, n: number, ci: number, cl: string
 // as it does today - warm-up runs before any network records arrive.
 // ---------------------------------------------------------------------------
 type Pin = { top: string; n: number; firstT: number; links: Record<string, string>; legacy?: string[]; idnext?: string; retiredT?: number; to?: string;
-  wpk?: string; pqWait?: string; pqOk?: string; pqEarly?: { rs: string; to: string; w: string } }; // KV_WOTS
+  wpk?: string; pqWait?: string; pqOk?: string; pqEarly?: { rs: string; to: string; w: string }; // KV_WOTS
+  brokenT?: number; brokenTx?: string }; // KV_BREAK
 // KV_BACKDATE_FIX: when a record landed on chain (block time, ms), keyed by its
 // signature. Filled by fetchRecords; the minimum wins, so a keeper's later
 // replay of an old record still counts from the ORIGINAL landing.
@@ -136,7 +137,7 @@ export async function kvChainWarm(): Promise<void> {
   try {
     const raw = JSON.parse((await (await _AS()).getItem(AS_PINS)) || '{}');
     for (const k of Object.keys(raw)) { const p = raw[k]; if (p && p.top && p.n) m.set(k, { top: String(p.top), n: Number(p.n), firstT: Number(p.firstT || 0), links: p.links || {}, legacy: Array.isArray(p.legacy) ? p.legacy.slice(-200) : [], ...(p.idnext ? { idnext: String(p.idnext) } : {}), ...(p.retiredT ? { retiredT: Number(p.retiredT), to: String(p.to || '') } : {}),
-      ...(p.wpk ? { wpk: String(p.wpk) } : {}), ...(p.pqWait ? { pqWait: String(p.pqWait) } : {}), ...(p.pqOk ? { pqOk: String(p.pqOk) } : {}), ...(p.pqEarly ? { pqEarly: p.pqEarly } : {}), ...(p.pl ? { pl: String(p.pl) } : {}) } as any); }
+      ...(p.wpk ? { wpk: String(p.wpk) } : {}), ...(p.pqWait ? { pqWait: String(p.pqWait) } : {}), ...(p.pqOk ? { pqOk: String(p.pqOk) } : {}), ...(p.pqEarly ? { pqEarly: p.pqEarly } : {}), ...(p.pl ? { pl: String(p.pl) } : {}), ...(p.brokenT ? { brokenT: Number(p.brokenT), brokenTx: String(p.brokenTx || '') } : {}) } as any); }
   } catch {}
   _pins = m;
 }
@@ -218,6 +219,13 @@ export function kvChainRetirePq(o: string): 'not-committed' | 'waiting' | 'confi
   return p.retiredT ? 'waiting' : 'not-retired';
 }
 
+/** KV_BREAK: has the owner announced this key broken (per this phone's pins)? */
+export function kvChainBroken(o: string): { brokenT: number; tx: string } | null {
+  const p = _pins && _pins.get(_xo(o)); return p && p.brokenT ? { brokenT: p.brokenT, tx: String(p.brokenTx || '') } : null;
+}
+/** How many identities this phone knows were announced broken (a systemic signal if many). */
+export function kvChainBrokenCount(): number { let n = 0; if (_pins) for (const p of _pins.values()) if (p.brokenT) n++; return n; }
+
 /** Has this identity been retired (per this phone's pins)? */
 export function kvChainRetired(o: string): { retiredT: number; to: string; pq: 'not-committed' | 'waiting' | 'confirmed'; pledgeTo: string } | null {
   const p = _pins && _pins.get(_xo(o));
@@ -245,6 +253,14 @@ function _afterStamped(m: Map<string, Pin>, pin: Pin, xo: string, r: any): { ok:
       return { ok: true };
     } else { pin.pqWait = rsig; delete pin.pqEarly; } // successor waits for the hash-only signature
     _persist();
+  }
+  if (r && r.k === 'break' && r.d) {
+    // only a seed-linked record reaches here: a thief with the key alone cannot announce or cancel this
+    const landed = _bt.get(String(r.sig || '')) || Number(r.t || 0);
+    let at = Number(r.d.at || 0);
+    if (!(at > 0) || (landed && at > landed + 60_000)) at = landed; // cannot claim a break in the future
+    if (!pin.brokenT || at < pin.brokenT) { pin.brokenT = at; pin.brokenTx = /^[0-9a-f]{64}$/i.test(String(r.d.tx || '')) ? String(r.d.tx).toLowerCase() : ''; _persist(); }
+    return { ok: true };
   }
   if (r && r.k === 'retirepq' && r.d && r.d.pkh !== undefined) {
     // migration-day path: self-sufficient hand-over to a post-quantum key
@@ -295,7 +311,12 @@ export function kvChainGateSync(r: any): { ok: boolean; why?: string } {
       _persist();
       return _afterStamped(m, _np, xo, r);
     }
-    if (pin.retiredT && r.k !== 'retire' && r.k !== 'retirepq') {
+    if (pin.brokenT && r.k !== 'break' && r.k !== 'retire' && r.k !== 'retirepq') {
+      // KV_BREAK: the owner announced (with a seed link) that this key fell at brokenT
+      const landedB = _bt.get(String(r.sig || ''));
+      if (landedB === undefined || landedB > pin.brokenT) return { ok: false, why: 'key reported broken by its owner' };
+    }
+    if (pin.retiredT && r.k !== 'retire' && r.k !== 'retirepq' && r.k !== 'break') {
       // KV_ID_RETIRE: the old key means nothing after its retirement LANDED.
       const landed = _bt.get(String(r.sig || ''));
       if (landed === undefined || landed > pin.retiredT) return { ok: false, why: 'key retired (successor ' + String(pin.to || '').slice(0, 12) + '…)' };

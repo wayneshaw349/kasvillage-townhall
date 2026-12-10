@@ -548,6 +548,7 @@ export async function sendKaspaViaRest(params: {
   sweepAll?: boolean;       // [KV_SWEEP_ALL] with amountSompi 0n: send EVERY coin (minus fee) to recipient
   preview?: string;         // [KV_TX_SIM] who is asking; shows the simulated tx and waits for the user before signing
   _laneRefill?: boolean;    // KV_PUBLIC_PROOF (internal): move hidden lane coins to the public identity address
+  _hiddenPayload?: boolean; // KV_BREAK: payload tx paid from hidden coins only (never touches the main address)
 }): Promise<RestTxResult> {
   const { senderAddress, recipientAddress, amountSompi, privateKeyHex, network } = params;
   let payload = params.payload; // KV_TRIPWIRE: may gain the owner link below
@@ -580,7 +581,10 @@ export async function sendKaspaViaRest(params: {
     // scan). So records/pledges (payload) and agreement fundings spend public coins only;
     // when the float is short, hidden coins are first moved to the public address (one
     // internal transfer, chained so this tx can use it immediately).
-    const _pub = !!_lane && !params._laneRefill && ((!!payload && payload.length > 0) || !!params.fundingAgrId);
+    // KV_BREAK: a hidden-paid notice (break announcement) carries a payload but must NOT
+    // spend or refill the main address - it is paid from hidden coins only
+    const _hidPay = !!params._hiddenPayload;
+    const _pub = !!_lane && !params._laneRefill && !_hidPay && ((!!payload && payload.length > 0) || !!params.fundingAgrId);
     let _refilled = 0n;
     if (_pub) {
       // KV_RETIRE_LOCK: never move money ONTO a retired main address
@@ -631,7 +635,7 @@ export async function sendKaspaViaRest(params: {
     // legitimate move from it is the pledged sweep (so ANY other spend is theft).
     let _mainRetired = false;
     try { _mainRetired = !!(await require('./kv_retire_pledge').kvMainRetired()); } catch {}
-    if (_mainRetired) {
+    if (_mainRetired || _hidPay) {
       const _b = utxos.length;
       const _kept2 = utxos.filter(u => (u as any).address !== senderAddress);
       utxos.length = 0; utxos.push(..._kept2);
@@ -690,7 +694,7 @@ export async function sendKaspaViaRest(params: {
     let recipientScript = recipientAddress === senderAddress ? senderScript : addressToScript(recipientAddress);
     let _selfHome: any = null;
     let _laneCommitIdx: number | null = null; // AUDIT 2026-12-07: home index consumed only after confirm
-    if (_toSelf && _lane && !params._laneRefill) {
+    if (_toSelf && _lane && !params._laneRefill && !_hidPay) { // KV_BREAK: a notice must land IN the old key's history
       // KV_HOME_LANE: a self-send is consolidation - land it behind a fresh hash.
       // (Send your whole balance to yourself = everything hides in one tx.)
       try { _selfHome = await require('./kv_home_lane').kvPeekChange(network); } catch {} // committed after the user confirms
@@ -849,7 +853,7 @@ export async function sendKaspaViaRest(params: {
     let _chgAddr = senderAddress;
     if (change > 0n && _finalPlan.keepChange) {
       if (_selfHome) { _chgScript = hexToBytes(_selfHome.spkHex); _chgAddr = _selfHome.address; }
-      else if (_lane && (_mainRetired || change > require('./kv_home_lane').KV_FLOAT_SOMPI)) {
+      else if (_lane && (_mainRetired || _hidPay || change > require('./kv_home_lane').KV_FLOAT_SOMPI)) {
         try {
           const _ck = await require('./kv_home_lane').kvPeekChange(network); // committed after confirm, BEFORE broadcast
           if (_ck) { _chgScript = hexToBytes(_ck.spkHex); _chgAddr = _ck.address; _laneCommitIdx = _ck.index; console.log('[REST-TX] change -> fresh hashed home #' + _ck.index, _ck.address.slice(0, 24)); }

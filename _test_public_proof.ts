@@ -131,6 +131,23 @@ const quiet = console.log; const qwarn = console.warn;
   console.log = quiet; console.warn = qwarn;
   ok('public-proof sends refused - no money is ever moved ONTO the retired address', r.success === false && submitted.length === 0 && /retired/.test(String(r.error)), r.error);
 
+  console.log('B. KV_BREAK - the notice is paid from hidden coins only');
+  _mem.delete('kv_main_retired_v1');
+  coins[idAddr] = [U(idAddr, '20' + idX + 'ac', '7'.repeat(64), 1_000_000_000n)];
+  coins[recvAddr] = [U(recvAddr, recvKey.spkHex, '8'.repeat(64), 5_000_000_000n)];
+  fresh();
+  console.log = () => {}; console.warn = () => {};
+  r = await R.sendKaspaViaRest({ senderAddress: idAddr, recipientAddress: idAddr, amountSompi: 20_000_000n, privateKeyHex: idPriv, network: 'mainnet', payload: '7b226b223a22627265616b227d', _hiddenPayload: true } as any);
+  console.log = quiet; console.warn = qwarn;
+  ok('notice sent', r.success === true, r.error);
+  ok('exactly one tx (no refill of the main address)', submitted.length === 1, String(submitted.length));
+  if (submitted.length) {
+    const tx = submitted[0];
+    ok('spends ONLY hidden coins - the canary is untouched', tx.inputs.every((i: any) => i.signatureScript.length === 202) && !inAddrs(tx).includes('7'.repeat(64)));
+    ok('carries the notice payload and lands in the old key\'s history', !!tx.payload && tx.outputs.some((o: any) => o.scriptPublicKey.scriptPublicKey.endsWith(idX + 'ac')));
+    ok('change hides (not on the main address)', tx.outputs.filter((o: any) => o.scriptPublicKey.scriptPublicKey.endsWith(idX + 'ac')).length === 1);
+  }
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);
 })();

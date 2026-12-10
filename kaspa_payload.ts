@@ -40,6 +40,7 @@ export type KvKind =
   | 'service'
   | 'registry'   // announce record sent to a registry address
   | 'attest'     // TownHall attestation/badge
+  | 'break'      // KV_BREAK: owner's public notice that this key is broken (seed-linked)
   | 'retirepq'   // KV_WOTS: hash-only (Winternitz) signature over the retirement
   | 'pledge'     // KV_RETIRE_PLEDGE: retirement rule + sweep destination for the identity key
   | 'retire'     // KV_ID_RETIRE: old key retired, successor (anchored idnext) takes over

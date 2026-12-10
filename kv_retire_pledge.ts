@@ -314,3 +314,45 @@ export async function kvRetirementPledgeReady(network: string): Promise<{ txId?:
   return { txId: p.txId, destSpk: p.destSpk };
 }
 
+// ---------------------------------------------------------------------------
+// KV_BREAK - announce publicly that this key is broken. Seed-linked (a thief
+// holding only the key cannot announce or cancel it), dated to the move that
+// tripped the alarm, and paid from HIDDEN coins so the canary is never touched.
+// Every KasVillage phone that sees it rejects the key's records from that time.
+// The owner decides - the app never announces by itself.
+// ---------------------------------------------------------------------------
+const K_BREAK = 'kv_break_published_v1';
+export async function kvBreakPublished(): Promise<{ txId: string; at: number } | null> {
+  try { const v = await _as().getItem(K_BREAK); return v ? JSON.parse(v) : null; } catch { return null; }
+}
+export async function kvBreakRecord(alarm: { txId: string; time: number; kind: string }): Promise<{ record: any; payloadHex: string } | { error: string }> {
+  const id = await _identity();
+  if (!id) return { error: 'No identity key on this phone.' };
+  try {
+    const P = require('./kaspa_payload');
+    const IC = require('./kv_id_chain');
+    const body: any = { k: 'break', v: 1, o: id.pub, t: Date.now(),
+      d: { at: Number(alarm.time || Date.now()), tx: String(alarm.txId || '').toLowerCase(), kind: String(alarm.kind || ''),
+        note: 'this key is broken: anything it signed from this time on is not me' } };
+    const stamped = await IC.kvChainStamp(body, id.pub);
+    if (!Number.isInteger(stamped.ci)) return { error: 'Your seed\u2019s hash chain is needed to prove the notice is yours (money seed active?).' };
+    const record = P.signRecord(stamped, id.priv);
+    return { record, payloadHex: P.buildPayloadHex(record) };
+  } catch (e: any) { return { error: String(e?.message || e) }; }
+}
+export async function kvBreakPublish(network: string, alarm: { txId: string; time: number; kind: string }): Promise<{ txId?: string; already?: boolean; error?: string }> {
+  if (await kvBreakPublished()) return { already: true };
+  const r = await kvBreakRecord(alarm);
+  if ('error' in r) return { error: r.error };
+  const id = await _identity();
+  if (!id) return { error: 'No identity key on this phone.' };
+  const res = await require('./kaspa_rest_tx').sendKaspaViaRest({
+    senderAddress: id.addr, recipientAddress: id.addr, amountSompi: 20_000_000n,
+    privateKeyHex: id.priv, network, payload: r.payloadHex, _hiddenPayload: true,
+  });
+  if (!res.success) return { error: res.error || 'send failed' };
+  try { await kvKnownSendAdd(String(res.txId)); } catch {}
+  try { await _as().setItem(K_BREAK, JSON.stringify({ txId: res.txId, at: Number(alarm.time || Date.now()) })); } catch {}
+  return { txId: res.txId };
+}
+
