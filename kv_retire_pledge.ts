@@ -356,3 +356,68 @@ export async function kvBreakPublish(network: string, alarm: { txId: string; tim
   return { txId: res.txId };
 }
 
+
+// ---------------------------------------------------------------------------
+// KV_BREAK_CHECK - before anything goes public, re-read the chain and rule out
+// the innocent explanations:
+//   1. false flag  - the move was yours (sent by this phone, carries your seed
+//                    link, or every coin stayed inside your own wallet);
+//   2. pledged home - the coins only went to the home your pledge named
+//                    (the pre-spent move, not theft);
+//   3. money        - how much actually left your control, and how much is
+//                    still sitting at the address.
+// Only 'broken' (not you, not the pledged move, money really left) unlocks
+// the announcement.
+// ---------------------------------------------------------------------------
+export type KvBreakVerdict = 'quiet' | 'false-flag' | 'pledged-home' | 'broken' | 'unknown';
+export async function kvBreakCheck(network: string): Promise<{
+  verdict: KvBreakVerdict; why: string; alarm?: { txId: string; time: number; kind: string };
+  lostSompi?: string; keptSompi?: string; stillThereSompi?: string; destinations?: string[];
+}> {
+  const id = await _identity();
+  if (!id) return { verdict: 'unknown', why: 'No identity key on this phone.' };
+  const tw = await kvTripwireCheck(network);
+  if (tw.error) return { verdict: 'unknown', why: 'Could not read the chain (' + tw.error + '). Nothing was decided - try again.' };
+  const bad = tw.alarms.filter((a) => a.kind !== 'pre-spent-sent');
+  if (!bad.length) {
+    return tw.alarms.length
+      ? { verdict: 'pledged-home', why: 'The coins only moved to the home your pledge named - that is the pre-spent move, not theft.', alarm: tw.alarms[0] }
+      : { verdict: 'quiet', why: 'Nothing moved that was not yours.' };
+  }
+  try {
+    const r = await fetch(_base(network) + '/addresses/' + encodeURIComponent(id.addr) + '/full-transactions?limit=50&resolve_previous_outpoints=light');
+    if (!r.ok) return { verdict: 'unknown', why: 'Could not re-read the chain (' + r.status + ').' };
+    const txs: any[] = await r.json();
+    // every address this wallet owns: main + all hidden homes it knows
+    const mine = new Set<string>([id.addr]);
+    const mineSpk = new Set<string>(['20' + id.pub.slice(2, 66).toLowerCase() + 'ac']);
+    try {
+      const w = await require('./kv_home_lane').kvWalletFor(id.addr, id.priv, network);
+      if (w) { for (const a of w.addrSet || []) mine.add(String(a)); for (const k of w.laneKeys || []) if (k.spkHex) mineSpk.add(String(k.spkHex).toLowerCase()); }
+    } catch {}
+    const pg = await kvPledgeStored();
+    if (pg && pg.destSpk) { mineSpk.add(String(pg.destSpk).toLowerCase()); if (pg.dest) mine.add(String(pg.dest)); }
+    const known = await kvKnownSends();
+    let lost = 0n, kept = 0n; const dests = new Set<string>();
+    let worst: { txId: string; time: number; kind: string } | undefined;
+    for (const a of bad) {
+      if (known.has(a.txId)) continue; // marked "This was me" since the scan
+      const t = txs.find((x: any) => String(x.transaction_id || '').toLowerCase() === a.txId);
+      if (!t) continue;
+      let txLost = 0n;
+      for (const o of t.outputs || []) {
+        const amt = BigInt(String(o.amount || '0'));
+        const oa = String(o.script_public_key_address || '');
+        const os = String(o.script_public_key || '').toLowerCase();
+        if (mine.has(oa) || mineSpk.has(os)) kept += amt;
+        else { txLost += amt; dests.add(oa || os.slice(0, 24)); }
+      }
+      if (txLost > 0n) { lost += txLost; if (!worst) worst = a; }
+    }
+    let still = 0n;
+    try { const u = await _canaryUtxos(id.addr, network); if (u) still = u.reduce((s, x) => s + x.amount, 0n); } catch {}
+    const base = { lostSompi: lost.toString(), keptSompi: kept.toString(), stillThereSompi: still.toString(), destinations: Array.from(dests).slice(0, 5) };
+    if (!worst) return { verdict: 'false-flag', why: 'The flagged move kept every coin inside your own wallet (your main address or your hidden homes). That looks like you, e.g. another app using this key - not a thief.', ...base, alarm: bad[0] };
+    return { verdict: 'broken', why: 'Coins left your control to an address that is not yours, without your seed link' + (pg && pg.txId ? ', against your published pledge' : '') + '.', alarm: worst, ...base };
+  } catch (e: any) { return { verdict: 'unknown', why: String(e?.message || e) }; }
+}

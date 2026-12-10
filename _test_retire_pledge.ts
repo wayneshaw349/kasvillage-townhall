@@ -166,6 +166,38 @@ const rid = () => bytesToHex((secp256k1 as any).utils.randomPrivateKey());
   ok('a later notice cannot push the break date forward (earliest wins)', IC.kvChainBroken(idPub)?.brokenT === t0 + 1000);
   ok('systemic counter sees it', IC.kvChainBrokenCount() >= 1);
 
+  console.log('7. KV_BREAK_CHECK - rule out the innocent explanations before announcing');
+  const pg7 = Date.now();
+  mem.set('kv_retire_pledge_v1', JSON.stringify({ record: rec.record, txId: 'f7'.repeat(32), dest: rec.record.d.dest, destSpk: rec.record.d.destSpk, destIndex: rec.destIndex, t: pg7 }));
+  const HL7 = require('./kv_home_lane');
+  const ownHome = await HL7.kvReserveChange('mainnet'); // one of this wallet's own hidden homes
+  const out = (spk: string, amt: bigint, addr = '') => ({ script_public_key: spk, amount: amt.toString(), script_public_key_address: addr });
+  const mv = (bt: number, outs: any[], payload = '') => ({ transaction_id: rid(), block_time: bt, payload, inputs: [{ previous_outpoint_address: idAddr, previous_outpoint_amount: '200000000' }], outputs: outs });
+  let feed7: any[] = [];
+  let left7 = utxoResp;
+  (globalThis as any).fetch = async (url: string) => {
+    if (/full-transactions/.test(String(url))) return { ok: true, json: async () => feed7 } as any;
+    if (/\/utxos$/.test(String(url))) return { ok: true, json: async () => left7 } as any;
+    return { ok: false, status: 404 } as any;
+  };
+  feed7 = [];
+  ok('quiet: nothing moved', (await RP.kvBreakCheck('mainnet')).verdict === 'quiet');
+  feed7 = [mv(pg7 + 1000, [out(rec.record.d.destSpk, 199_990_000n)])];
+  ok('only to the pledged home -> pledged-home, nothing announced', (await RP.kvBreakCheck('mainnet')).verdict === 'pledged-home');
+  feed7 = [mv(pg7 + 1000, [out(ownHome.spkHex, 199_990_000n, ownHome.address)])];
+  const ff = await RP.kvBreakCheck('mainnet');
+  ok('every coin stayed in your own wallet -> false flag', ff.verdict === 'false-flag' && ff.lostSompi === '0', JSON.stringify(ff));
+  const theft = mv(pg7 + 2000, [out('aa20' + '99'.repeat(32) + '87', 150_000_000n, 'kaspa:thief'), out(ownHome.spkHex, 49_990_000n, ownHome.address)]);
+  feed7 = [theft];
+  left7 = [];
+  const br = await RP.kvBreakCheck('mainnet');
+  ok('coins left to a stranger -> broken, with the amounts', br.verdict === 'broken' && br.lostSompi === '150000000' && br.keptSompi === '49990000' && br.stillThereSompi === '0' && br.alarm?.txId === theft.transaction_id, JSON.stringify(br));
+  ok('destination named', (br.destinations || []).includes('kaspa:thief'));
+  await RP.kvKnownSendAdd(theft.transaction_id);
+  ok('marked "This was me" -> no longer broken', (await RP.kvBreakCheck('mainnet')).verdict !== 'broken');
+  (globalThis as any).fetch = async () => ({ ok: false, status: 503 }) as any;
+  ok('chain unreachable -> unknown, nothing decided', (await RP.kvBreakCheck('mainnet')).verdict === 'unknown');
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);
 })();
