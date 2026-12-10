@@ -160,6 +160,7 @@ export async function kvPledgePublish(network: string): Promise<{ txId?: string;
     const AS = _as();
     await AS.setItem(K_PLEDGE, JSON.stringify({ record: r.record, txId: res.txId, dest: r.dest, destSpk: r.destSpk, destIndex: r.destIndex, t: Date.now() }));
   } catch {}
+  try { await require('./kv_evidence').kvEvidenceAdd('pledge', String(res.txId), r.record, r.payloadHex); } catch {}
   try { await kvKnownSendAdd(String(res.txId)); } catch {}
   return { txId: res.txId };
 }
@@ -226,8 +227,10 @@ export async function kvPledgeEvidence(): Promise<string | null> {
   const p = await kvPledgeStored();
   if (!p || !p.txId) return null;
   const s = await kvPreSpentStored();
+  let evidence: any = null; try { evidence = JSON.parse(await require('./kv_evidence').kvEvidenceExport()); } catch {}
   return JSON.stringify({ kind: 'KV_PLEDGE_EVIDENCE1', network: require('./kv_net').KV_NET, pledgeTx: p.txId, pledgedHome: p.dest, rule: p.record?.d?.note,
-    preSpent: s && s.tx ? { txId: s.txId, totalSompi: s.totalSompi, writtenAt: s.writtenAt, transaction: s.tx } : null });
+    preSpent: s && s.tx ? { txId: s.txId, totalSompi: s.totalSompi, writtenAt: s.writtenAt, transaction: s.tx } : null,
+    evidence });
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +285,7 @@ export async function kvPledgeStatus(network: string): Promise<{
   state: 'none' | 'live'; txId?: string; dest?: string; canaryKas?: string; preSpent?: boolean;
   tripwire?: { ok: boolean; alarms: KvTripAlarm[]; checked: number; mode: string; error?: string };
 }> {
+  try { await require('./kv_evidence').kvEvidenceTick(network); } catch {} // KV_EVIDENCE upkeep
   const tw = await kvTripwireCheck(network);
   const p = await kvPledgeStored();
   if (!p || !p.txId) return { state: 'none', tripwire: tw };
@@ -353,6 +357,7 @@ export async function kvBreakPublish(network: string, alarm: { txId: string; tim
   if (!res.success) return { error: res.error || 'send failed' };
   try { await kvKnownSendAdd(String(res.txId)); } catch {}
   try { await _as().setItem(K_BREAK, JSON.stringify({ txId: res.txId, at: Number(alarm.time || Date.now()) })); } catch {}
+  try { await require('./kv_evidence').kvEvidenceAdd('break', String(res.txId), r.record, r.payloadHex); } catch {}
   return { txId: res.txId };
 }
 

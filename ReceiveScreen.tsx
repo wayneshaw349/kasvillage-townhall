@@ -291,7 +291,10 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                       const j = await require('./kv_id_spv').kvIdProofExport();
                       if (!j) { require('react-native').Alert.alert('Proof', 'No proof bundle stored yet - tap Check first (while the anchor tx is fresh).'); return; }
                       const v = require('./kv_id_spv').kvIdProofVerify(JSON.parse(j));
-                      await Share.share({ message: 'KasVillage identity anchor proof (verifies offline forever' + (v.ok ? '' : ' - WARNING: a check failed, see checks') + '):\n' + j });
+                      // KV_EVIDENCE: the anchor plus every other identity record (pledge, retirement, notices) with their proofs
+                      let all = j; let n = 0;
+                      try { all = await require('./kv_evidence').kvEvidenceExport(); n = JSON.parse(all).records.length; } catch {}
+                      await Share.share({ message: 'KasVillage identity evidence (anchor' + (n ? ' + ' + n + ' record' + (n === 1 ? '' : 's') : '') + '; verifies without KasVillage' + (v.ok ? '' : ' - WARNING: a check failed, see checks') + '):\n' + all });
                     }}><Text style={styles.actionBtnText}>Export proof</Text></TouchableOpacity>
                   ) : null}
                   {idAnchor === 'committed' ? (

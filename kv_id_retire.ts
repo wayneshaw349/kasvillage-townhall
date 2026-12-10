@@ -150,6 +150,7 @@ export async function kvRetireToPqPublish(scheme: string, pqPublicKey: Uint8Arra
   if ('error' in rec) return { error: rec.error };
   const pub = await _selfPublish(rec.payloadHex, network);
   if (pub.error) return { error: pub.error };
+  try { await require('./kv_evidence').kvEvidenceAdd('migrate', String(pub.txId), rec.record, rec.payloadHex); } catch {}
   await RP.kvLockMain(String(pr.destSpk));
   try { await RP.kvPreSpentWrite(network); } catch {} // written intent over the canary - never broadcast
   return { txId: pub.txId, pledgeTx: pr.txId };
@@ -166,10 +167,11 @@ export async function kvRetirePublish(network: string): Promise<{ txId?: string;
   if (!rr.record.d.pl) return { error: 'The stored retirement predates the pledge - clear it and rebuild.' };
   const a = await _selfPublish(rr.payloadHex, network);
   if (a.error) return { error: a.error };
+  try { await require('./kv_evidence').kvEvidenceAdd('retire', String(a.txId), rr.record, rr.payloadHex); } catch {}
   let pqTx: string | undefined;
   try {
     const c = await kvRetirePqRecord(rr.record);
-    if (!('error' in c)) { const b = await _selfPublish(c.payloadHex, network); pqTx = b.txId; }
+    if (!('error' in c)) { const b = await _selfPublish(c.payloadHex, network); pqTx = b.txId; if (b.txId) { try { await require('./kv_evidence').kvEvidenceAdd('retirepq', String(b.txId), c.record, c.payloadHex); } catch {} } }
   } catch {}
   await RP.kvLockMain(String(pr.destSpk));
   try { await RP.kvPreSpentWrite(network); } catch {} // written intent over the canary - never broadcast
@@ -202,6 +204,7 @@ export async function kvWotsDeclare(): Promise<{ txId?: string; already?: boolea
   const res = await require('./kaspa_rest_tx').sendKaspaViaRest({ senderAddress: addr, recipientAddress: addr, amountSompi: 20_000_000n, privateKeyHex: priv, network: net, payload: rec.payloadHex });
   if (!res.success) return { error: res.error || 'send failed' };
   try { await require('@react-native-async-storage/async-storage').default.setItem('kv_wots_declared_tx', String(res.txId)); } catch {}
+  try { await require('./kv_evidence').kvEvidenceAdd('wots-declare', String(res.txId), rec.record, rec.payloadHex); } catch {}
   return { txId: res.txId };
 }
 

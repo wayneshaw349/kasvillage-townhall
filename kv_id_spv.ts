@@ -183,7 +183,7 @@ export function kvMerkleMatch(leaves: string[], wantRoot: string): { ok: boolean
 }
 
 /** Capture the bundle for a commitment tx (call while the tx is fresh). */
-export async function kvCaptureIdProof(txId: string, record: any, payloadHex: string, network: string): Promise<{ proof?: KvIdProof; error?: string; merkleMismatch?: boolean }> {
+export async function kvCaptureIdProof(txId: string, record: any, payloadHex: string, network: string, opts?: { store?: boolean }): Promise<{ proof?: KvIdProof; error?: string; merkleMismatch?: boolean }> {
   const base = network === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org';
   try {
     // light resolution: we need the INPUT VALUES to compute the storage-mass commitment
@@ -256,7 +256,8 @@ export async function kvCaptureIdProof(txId: string, record: any, payloadHex: st
     };
     // KV_BLOCK_POW: nodes prune old blocks (~30h), so grab the full header now.
     try { const fh = await kvFetchFullHeader(blockHash, network); if (fh) proof.fullHeader = fh; else console.warn('[IdSPV] full header unavailable - proof saved without the work check'); } catch {}
-    try { await (await _as()).setItem(PROOF_KEY, JSON.stringify(proof)); } catch {}
+    // KV_EVIDENCE: other records (pledge, retirement, break) capture without replacing the anchor's slot
+    if (!opts || opts.store !== false) { try { await (await _as()).setItem(PROOF_KEY, JSON.stringify(proof)); } catch {} }
     if (merkleOk) await _trailAdd(proof);
     return { proof, merkleMismatch: !merkleOk };
   } catch (e: any) { return { error: String(e?.message || e) }; }
@@ -331,7 +332,7 @@ export async function kvStoredIdProof(): Promise<KvIdProof | null> {
 }
 
 /** Offline verification of a bundle - every check reported by name, nothing glossed. */
-export function kvIdProofVerify(proof: any): { ok: boolean; checks: Record<string, boolean | string>; anchoredToWork?: boolean } {
+export function kvIdProofVerify(proof: any, opts?: { anyKind?: boolean }): { ok: boolean; checks: Record<string, boolean | string>; anchoredToWork?: boolean } {
   const P = require('./kaspa_payload');
   const checks: Record<string, boolean | string> = {};
   try {
@@ -375,7 +376,7 @@ export function kvIdProofVerify(proof: any): { ok: boolean; checks: Record<strin
       checks.bitcoinTimestamp = 'not stamped yet';
     }
   } catch (e: any) { checks.exception = String(e?.message || e); }
-  const ok = checks.recordSigned === true && checks.recordIsCommitment === true && checks.payloadMatchesRecord === true
+  const ok = checks.recordSigned === true && (checks.recordIsCommitment === true || (!!opts?.anyKind && !!proof?.record?.k)) && checks.payloadMatchesRecord === true
     && checks.payloadInTx === true && checks.txIdRecomputed === true && checks.txHashRecomputed === true
     && checks.txHashInBlock === true && checks.merkleRoot === true && typeof checks.when === 'string'
     // a captured full header must pass every work check - a bad one fails the bundle

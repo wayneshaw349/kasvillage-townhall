@@ -131,6 +131,8 @@ export async function kvIdCommitStatus(): Promise<{ state: 'none' | 'committed' 
           (st as any).proofRecaptured = true;
         }
       }
+      // KV_EVIDENCE: the other identity records get the same proof + stamp treatment
+      try { await require('./kv_evidence').kvEvidenceTick(require('./kv_net').KV_NET); } catch {}
       // KV_OTS: second, independent clock - stamp once, then upgrade to Bitcoin when ready
       try { const ot = await SPV.kvProofOtsTick(); if (ot.bitcoin && ot.bitcoin.length) (st as any).bitcoinBlock = ot.bitcoin[0]; else if (ot.pending) (st as any).otsPending = true; } catch {}
     } catch {}

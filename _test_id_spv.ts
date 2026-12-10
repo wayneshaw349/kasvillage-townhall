@@ -307,6 +307,32 @@ function rustMerkle(ids: string[]): string {
   ok('a different predecessor (one swapped out) breaks the link', SPV.kvProofTrailVerify([other, b2]).ok === false);
   ok('trail given only the later proof says a predecessor is missing', String(SPV.kvProofTrailVerify([b2]).links[0]).includes('not supplied'));
 
+  console.log('11. KV_EVIDENCE - other records get the same proof + Bitcoin stamp, kept on the phone');
+  const EV = require('./kv_evidence');
+  const anchorBefore = JSON.stringify(await SPV.kvStoredIdProof());
+  await EV.kvEvidenceAdd('pledge', txId, rec.record, rec.payloadHex);
+  await EV.kvEvidenceAdd('pledge', txId, rec.record, rec.payloadHex);
+  ok('added once (duplicates ignored)', (await EV.kvEvidenceList()).length === 1);
+  liarFirst = false;
+  const f11 = mkFetch(fullH);
+  (globalThis as any).fetch = async (url: string, o: any) => {
+    if (String(url).endsWith('/digest')) return { ok: true, arrayBuffer: async () => Uint8Array.from([0xf0, ...vbx(new Uint8Array(4).fill(7)), 0x08, ...pend(String(url).replace('/digest', ''))]).buffer } as any;
+    return f11(url);
+  };
+  const e1 = await EV.kvEvidenceTick('mainnet');
+  const ei = (await EV.kvEvidenceList())[0];
+  ok('tick captures the inclusion proof (tx, merkle, header) and the full header', e1.captured === 1 && !!ei.proof && !!ei.proof.fullHeader, JSON.stringify(e1));
+  ok('the anchor proof slot is NOT overwritten', JSON.stringify(await SPV.kvStoredIdProof()) === anchorBefore);
+  const e2 = await EV.kvEvidenceTick('mainnet');
+  ok('the same tick stamped it on the Bitcoin calendars; the next one leaves it alone', e1.stamped === 1 && e2.stamped === 0 && e2.captured === 0 && !!(await EV.kvEvidenceList())[0].proof.ots);
+  const ev1 = EV.kvEvidenceVerify((await EV.kvEvidenceList())[0]);
+  ok('verifies like the anchor: signature, tx, merkle, work, timestamp coverage', ev1.ok === true && /bits of work/.test(ev1.work) && /pending/.test(ev1.bitcoin), JSON.stringify(ev1.checks));
+  const ex1 = JSON.parse(await EV.kvEvidenceExport());
+  ok('export: one file with the anchor, every record and its proof, plus how to verify', ex1.kind === 'KV_EVIDENCE1' && ex1.records.length === 1 && !!ex1.records[0].proof && ex1.howToVerify.length === 5 && !!ex1.anchor);
+  const tmp1 = JSON.parse(JSON.stringify((await EV.kvEvidenceList())[0])); tmp1.proof.record.d.x = 1;
+  ok('an edited record fails verification', EV.kvEvidenceVerify(tmp1).ok === false);
+  ok('a not-yet-captured item reports why', EV.kvEvidenceVerify({ kind: 'break', txId: 'a'.repeat(64), record: {}, payloadHex: '', addedAt: 0, lastError: 'tx not in a block yet' }).checks.proof.includes('not in a block'));
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);
 })();
