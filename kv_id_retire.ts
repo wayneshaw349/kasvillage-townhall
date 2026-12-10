@@ -141,7 +141,7 @@ async function _selfPublish(payloadHex: string, network: string): Promise<{ txId
 }
 
 /** Migration day: retire to a post-quantum key. */
-export async function kvRetireToPqPublish(scheme: string, pqPublicKey: Uint8Array, network: string): Promise<{ txId?: string; pledgeTx?: string; sweepTx?: string; error?: string }> {
+export async function kvRetireToPqPublish(scheme: string, pqPublicKey: Uint8Array, network: string): Promise<{ txId?: string; pledgeTx?: string; error?: string }> {
   const RP = require('./kv_retire_pledge');
   if (await RP.kvMainRetired()) return { error: 'This identity is already retired on this phone.' };
   const pr = await RP.kvRetirementPledgeReady(network);
@@ -151,15 +151,12 @@ export async function kvRetireToPqPublish(scheme: string, pqPublicKey: Uint8Arra
   const pub = await _selfPublish(rec.payloadHex, network);
   if (pub.error) return { error: pub.error };
   await RP.kvLockMain(String(pr.destSpk));
-  // the pledge EXECUTES at retirement: sweep whatever sits at the old address now,
-  // while the key is still unbroken - nothing left behind means nothing to race for
-  let sweepTx: string | undefined;
-  try { const rb = await RP.kvSweepRebuild(network); if (rb && rb.txId) { const b = await RP.kvSweepBroadcast(network); sweepTx = b.txId; } } catch {}
-  return { txId: pub.txId, pledgeTx: pr.txId, sweepTx };
+  try { await RP.kvSweepRebuild(network); } catch {}
+  return { txId: pub.txId, pledgeTx: pr.txId };
 }
 
 /** Compromise before migration day: classic retirement (+ its hash-only companion). */
-export async function kvRetirePublish(network: string): Promise<{ txId?: string; pqTx?: string; pledgeTx?: string; sweepTx?: string; error?: string }> {
+export async function kvRetirePublish(network: string): Promise<{ txId?: string; pqTx?: string; pledgeTx?: string; error?: string }> {
   const RP = require('./kv_retire_pledge');
   if (await RP.kvMainRetired()) return { error: 'This identity is already retired on this phone.' };
   const pr = await RP.kvRetirementPledgeReady(network);
@@ -175,11 +172,8 @@ export async function kvRetirePublish(network: string): Promise<{ txId?: string;
     if (!('error' in c)) { const b = await _selfPublish(c.payloadHex, network); pqTx = b.txId; }
   } catch {}
   await RP.kvLockMain(String(pr.destSpk));
-  // the pledge EXECUTES at retirement: sweep whatever sits at the old address now,
-  // while the key is still unbroken - nothing left behind means nothing to race for
-  let sweepTx: string | undefined;
-  try { const rb = await RP.kvSweepRebuild(network); if (rb && rb.txId) { const b = await RP.kvSweepBroadcast(network); sweepTx = b.txId; } } catch {}
-  return { txId: a.txId, pqTx, pledgeTx: pr.txId, sweepTx };
+  try { await RP.kvSweepRebuild(network); } catch {}
+  return { txId: a.txId, pqTx, pledgeTx: pr.txId };
 }
 
 /** For identities anchored before the hash-only key existed: publish a stamped
