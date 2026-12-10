@@ -1,42 +1,34 @@
-// kv_retire_pledge.ts - KV_RETIRE_PLEDGE: retirement pledge + tripwire + pre-signed sweep.
+// kv_retire_pledge.ts - KV_RETIRE_PLEDGE: the retirement canary.
 //
-// The identity address's public key is exposed on chain the first time it spends.
-// A future machine that cracks that one key could spend the float and, worse,
-// act under this identity. This module takes the profit and the disguise away,
-// IN ADVANCE, with three pieces:
+// At retirement the coins at the main (identity) address are PLEDGED: they stay
+// there forever. A transaction that sends them to the owner's hidden home is
+// signed in advance and kept as written intent ("pre-spent") - it is NEVER
+// broadcast. The address is then locked hands-off in the wallet.
 //
-//  1. PLEDGE (on chain, signed, chain-stamped, linked to the proof trail):
-//     "any spend from my identity key that does not carry my seed's next hash
-//      link is not me; whatever sits there belongs at <dest> (my hidden home)".
-//     Published while the key is unquestionably still the owner's - a rule set
-//     before any dispute, timestamped by Kaspa (and the proof trail's Bitcoin
-//     stamps around it).
+// So after retirement there are only two possibilities:
+//   - the coins never move  -> the key was never cracked;
+//   - the coins move        -> the key was cracked or stolen, because the owner
+//     said publicly, in advance, that they never would. A move to anywhere other
+//     than the pledged home is plainly theft.
+// No sweeping, no racing: the canary's job is to PROVE, not to rescue.
 //
-//  2. TRIPWIRE (wallet-side): every owner spend of identity-address coins now
-//     carries a KVTW1 payload with the next hash-chain link (kaspa_rest_tx).
-//     Only the seed can produce that link. So a spend from the identity address
-//     WITHOUT a valid link or record is key-without-seed = a cracked/stolen key.
-//     kvTripwireCheck() scans the address and raises exactly that alarm.
+// Before retirement, an early warning: every owner spend of identity coins
+// carries the seed's next hash link (KVTW1 payload, kaspa_rest_tx). A spend
+// without one means someone holds the key but not the seed.
 //
-//  3. PRE-SIGNED SWEEP (committed exit): a transaction signed in advance that
-//     moves every identity-address coin to the pledged hidden home. It is kept
-//     as plain data - ANYONE can broadcast it with no key, so even after the
-//     key is cracked (or the phone is gone) the float returns to the owner.
-//     It goes stale when the address's coins change; kvSweepRebuild re-signs.
-//
-// Money safety: the tripwire payload is best-effort and NEVER blocks a send
-// (kaspa_rest_tx falls back to a plain tx). The sweep pays only to the pledged
-// hidden home derived from the owner's own seed.
+// Money safety: the early-warning payload is best-effort and NEVER blocks a
+// send (kaspa_rest_tx falls back to a plain tx).
 
 import { schnorr } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
 export const KV_TW_PREFIX = 'KVTW1|';
-export const KV_PLEDGE_RULE = 'KVRP1';
+export const KV_PLEDGE_RULE = 'KVRP2';
 const K_PLEDGE = 'kv_retire_pledge_v1';
-const K_SWEEP = 'kv_retire_sweep_v1';
+const K_PRESPENT = 'kv_retire_prespent_v1';
 const K_KNOWN = 'kv_known_sends_v1';
+const K_TW_ARMED = 'kv_tripwire_armed_v1';
 const SUBNETWORK_ID_NATIVE = '0000000000000000000000000000000000000000';
 
 // not async: awaiting a module object probes .then (a stubbed module would hang)
@@ -111,31 +103,28 @@ export function kvOwnerPayloadOk(payloadHex: string, ownerPub: string, chainTop:
     return false;
   } catch { return false; }
 }
-
 // ---------------------------------------------------------------------------
-// The pledge record
+// The pledge record (published at retirement)
 // ---------------------------------------------------------------------------
 export async function kvPledgeStored(): Promise<any | null> {
   try { const AS = _as(); const v = await AS.getItem(K_PLEDGE); return v ? JSON.parse(v) : null; } catch { return null; }
 }
 
-/** Build the signed pledge record. Reserves the sweep destination (a dedicated
- *  hidden home key from the seed) on first call. */
+/** Build the signed pledge record. The pledged home (where the pre-spent tx
+ *  points) is reserved ONCE from the seed and reused. */
 export async function kvPledgeRecord(network: string): Promise<{ record: any; payloadHex: string; dest: string; destSpk: string; destIndex: number } | { error: string }> {
   const id = await _identity();
   if (!id) return { error: 'No identity key on this phone.' };
   try {
     const HL = require('./kv_home_lane');
     if ((await HL.kvLaneSeedStatus()) !== 'active') return { error: 'Set up the money seed first (Receive -> Money seed) - the pledge rests on it.' };
-    // the destination is reserved ONCE and reused forever after (a draft that
-    // never publishes must not burn a fresh home index per preview)
     const AS = _as();
     const prevStored = (await kvPledgeStored()) || JSON.parse((await AS.getItem(K_PLEDGE + '_dest')) || 'null');
     let dest: string, destSpk: string, destIndex: number;
     if (prevStored && prevStored.dest && prevStored.destSpk) { dest = prevStored.dest; destSpk = prevStored.destSpk; destIndex = prevStored.destIndex; }
     else {
       const k = await HL.kvReserveChange(network);
-      if (!k) return { error: 'Could not reserve a hidden home for the sweep destination.' };
+      if (!k) return { error: 'Could not reserve the pledged home.' };
       dest = k.address; destSpk = k.spkHex; destIndex = k.index;
       try { await AS.setItem(K_PLEDGE + '_dest', JSON.stringify({ dest, destSpk, destIndex })); } catch {}
     }
@@ -143,16 +132,18 @@ export async function kvPledgeRecord(network: string): Promise<{ record: any; pa
     const IC = require('./kv_id_chain');
     let prev: string | null = null; try { prev = await require('./kv_id_spv').kvProofPrev(); } catch {}
     const body: any = {
-      k: 'pledge', v: 1, o: id.pub, t: Date.now(),
-      d: { rule: KV_PLEDGE_RULE, dest, destSpk, note: 'spends from this key without my seed link are not me; exposed coins belong at dest', ...(prev ? { prev } : {}) },
+      k: 'pledge', v: 2, o: id.pub, t: Date.now(),
+      d: { rule: KV_PLEDGE_RULE, dest, destSpk,
+        note: 'retired: the coins at this address stay here forever; the only move I ever authorized is to dest; any move means this key was cracked or stolen',
+        ...(prev ? { prev } : {}) },
     };
     const record = P.signRecord(await IC.kvChainStamp(body, id.pub), id.priv);
     return { record, payloadHex: P.buildPayloadHex(record), dest, destSpk, destIndex };
   } catch (e: any) { return { error: String(e?.message || e) }; }
 }
 
-/** Publish the pledge on chain (0.2 KAS self-send carrying the record), store it,
- *  and build the first sweep. */
+/** Publish the pledge (0.2 KAS self-send carrying the record). Called by the
+ *  retirement flow - the pledge belongs to retirement, not before it. */
 export async function kvPledgePublish(network: string): Promise<{ txId?: string; already?: boolean; error?: string }> {
   const have = await kvPledgeStored();
   if (have && have.txId) return { already: true };
@@ -170,251 +161,134 @@ export async function kvPledgePublish(network: string): Promise<{ txId?: string;
     await AS.setItem(K_PLEDGE, JSON.stringify({ record: r.record, txId: res.txId, dest: r.dest, destSpk: r.destSpk, destIndex: r.destIndex, t: Date.now() }));
   } catch {}
   try { await kvKnownSendAdd(String(res.txId)); } catch {}
-  try { await kvSweepRebuild(network); } catch {}
   return { txId: res.txId };
 }
 
 // ---------------------------------------------------------------------------
-// Pre-signed sweep - identity-address coins -> the pledged hidden home.
-// Stored as a ready-to-POST transaction: broadcasting needs NO key.
+// The pre-spent transaction - written intent, NEVER broadcast. Signed over the
+// canary coins, paying the pledged home. It shows what the owner authorized;
+// anything else that moves the canary is theft.
 // ---------------------------------------------------------------------------
-export async function kvSweepStored(): Promise<any | null> {
-  try { const AS = _as(); const v = await AS.getItem(K_SWEEP); return v ? JSON.parse(v) : null; } catch { return null; }
+export async function kvPreSpentStored(): Promise<any | null> {
+  try { const AS = _as(); const v = await AS.getItem(K_PRESPENT); return v ? JSON.parse(v) : null; } catch { return null; }
 }
 
-/** Build + sign the sweep from the given utxos (exposed for tests). */
-export function kvSweepBuild(utxos: Array<{ txId: string; index: number; amount: bigint; spkHex: string }>, destSpk: string, privHex: string): { tx: any; txId: string; totalSompi: string; fee: string } | { error: string } {
+/** Sign (do not send) a spend of the given coins to the pledged home. */
+export function kvPreSpentBuild(utxos: Array<{ txId: string; index: number; amount: bigint; spkHex: string }>, destSpk: string, privHex: string): { tx: any; txId: string; totalSompi: string; fee: string } | { error: string } {
   if (!utxos.length) return { error: 'nothing at the identity address' };
   const R = require('./kaspa_rest_tx');
-  const take = utxos.slice(0, 50); // one tx; a bigger float can sweep again
+  const take = utxos.slice(0, 50);
   let total = 0n; for (const u of take) total += u.amount;
   const fee = 10000n + 2000n * BigInt(take.length);
-  if (total <= fee + 2000n) return { error: 'exposed coins are below dust + fee - nothing worth sweeping' };
+  if (total <= fee + 2000n) return { error: 'the canary is below dust + fee' };
   const inputs = take.map((u) => ({ txId: hexToBytes(u.txId), index: u.index, sequence: 0n, sigOpCount: 1, scriptVersion: 0, scriptPubKey: hexToBytes(u.spkHex), value: u.amount }));
   const outputs = [{ value: total - fee, scriptVersion: 0, script: hexToBytes(destSpk) }];
   const subnet = hexToBytes(SUBNETWORK_ID_NATIVE);
   const priv = hexToBytes(privHex);
   const signed = inputs.map((_, i) => {
     const sh = R.computeSighash(0, inputs, outputs, i, subnet, 0n, 0n, true, new Uint8Array(0));
-    const sig = schnorr.sign(sh, priv);
-    return { previousOutpoint: { transactionId: take[i].txId, index: take[i].index }, signatureScript: '41' + bytesToHex(sig) + '01', sequence: '0', sigOpCount: 1 };
+    return { previousOutpoint: { transactionId: take[i].txId, index: take[i].index }, signatureScript: '41' + bytesToHex(schnorr.sign(sh, priv)) + '01', sequence: '0', sigOpCount: 1 };
   });
-  const tx = {
-    version: 0, inputs: signed,
-    outputs: [{ amount: (total - fee).toString(), scriptPublicKey: { version: 0, scriptPublicKey: destSpk } }],
-    lockTime: '0', subnetworkId: SUBNETWORK_ID_NATIVE, gas: '0', payload: '',
-  };
-  const txId = R.computeTxId({
-    version: 0,
-    inputs: take.map((u) => ({ prevTxId: u.txId, prevIndex: u.index, sequence: 0n })),
-    outputs: [{ amount: total - fee, scriptVersion: 0, scriptHex: destSpk }],
-    lockTime: 0n, subnetworkId: SUBNETWORK_ID_NATIVE, gas: 0n, payloadHex: '',
-  });
+  const tx = { version: 0, inputs: signed, outputs: [{ amount: (total - fee).toString(), scriptPublicKey: { version: 0, scriptPublicKey: destSpk } }], lockTime: '0', subnetworkId: SUBNETWORK_ID_NATIVE, gas: '0', payload: '' };
+  const txId = R.computeTxId({ version: 0, inputs: take.map((u) => ({ prevTxId: u.txId, prevIndex: u.index, sequence: 0n })), outputs: [{ amount: total - fee, scriptVersion: 0, scriptHex: destSpk }], lockTime: 0n, subnetworkId: SUBNETWORK_ID_NATIVE, gas: 0n, payloadHex: '' });
   return { tx, txId, totalSompi: total.toString(), fee: fee.toString() };
 }
 
-/** Re-sign the sweep against the address's CURRENT coins. Call after anything
- *  lands at or leaves the identity address. */
-export async function kvSweepRebuild(network: string): Promise<{ txId?: string; totalSompi?: string; empty?: boolean; unchanged?: boolean; error?: string }> {
+async function _canaryUtxos(addr: string, network: string): Promise<Array<{ txId: string; index: number; amount: bigint; spkHex: string }> | null> {
+  try {
+    const r = await fetch(_base(network) + '/addresses/' + encodeURIComponent(addr) + '/utxos');
+    if (!r.ok) return null;
+    const j: any[] = await r.json();
+    return (Array.isArray(j) ? j : []).map((u: any) => ({ txId: String(u.outpoint.transactionId), index: Number(u.outpoint.index), amount: BigInt(u.utxoEntry.amount), spkHex: String(u.utxoEntry.scriptPublicKey.scriptPublicKey) }))
+      .sort((a, b) => (b.amount > a.amount ? 1 : -1));
+  } catch { return null; }
+}
+
+/** Write (re-write) the pre-spent tx over the coins sitting there now. Signing
+ *  only - nothing is sent. */
+export async function kvPreSpentWrite(network: string): Promise<{ txId?: string; totalSompi?: string; empty?: boolean; error?: string }> {
   const id = await _identity();
   const pledge = await kvPledgeStored();
   if (!id) return { error: 'No identity key on this phone.' };
   if (!pledge || !pledge.destSpk) return { error: 'No pledge yet.' };
-  try {
-    const r = await fetch(_base(network) + '/addresses/' + encodeURIComponent(id.addr) + '/utxos');
-    if (!r.ok) return { error: 'utxo lookup failed (' + r.status + ')' };
-    const j: any[] = await r.json();
-    const utxos = (Array.isArray(j) ? j : []).map((u: any) => ({
-      txId: String(u.outpoint.transactionId), index: Number(u.outpoint.index),
-      amount: BigInt(u.utxoEntry.amount), spkHex: String(u.utxoEntry.scriptPublicKey.scriptPublicKey),
-    })).sort((a, b) => (b.amount > a.amount ? 1 : -1));
-    const AS = _as();
-    if (!utxos.length) { await AS.setItem(K_SWEEP, JSON.stringify({ empty: true, builtAt: Date.now(), keys: [] })); return { empty: true }; }
-    const keys = utxos.map((u) => u.txId + ':' + u.index);
-    const old = await kvSweepStored();
-    if (old && !old.empty && JSON.stringify(old.keys) === JSON.stringify(keys)) return { unchanged: true, txId: old.txId, totalSompi: old.totalSompi };
-    const b = kvSweepBuild(utxos, pledge.destSpk, id.priv);
-    if ('error' in b) { await AS.setItem(K_SWEEP, JSON.stringify({ empty: true, builtAt: Date.now(), keys, note: b.error })); return { empty: true }; }
-    await AS.setItem(K_SWEEP, JSON.stringify({ tx: b.tx, txId: b.txId, totalSompi: b.totalSompi, fee: b.fee, keys, builtAt: Date.now() }));
-    return { txId: b.txId, totalSompi: b.totalSompi };
-  } catch (e: any) { return { error: String(e?.message || e) }; }
+  const utxos = await _canaryUtxos(id.addr, network);
+  if (!utxos) return { error: 'utxo lookup failed' };
+  const AS = _as();
+  if (!utxos.length) { await AS.setItem(K_PRESPENT, JSON.stringify({ empty: true, writtenAt: Date.now() })); return { empty: true }; }
+  const b = kvPreSpentBuild(utxos, pledge.destSpk, id.priv);
+  if ('error' in b) { await AS.setItem(K_PRESPENT, JSON.stringify({ empty: true, writtenAt: Date.now(), note: b.error })); return { empty: true }; }
+  await AS.setItem(K_PRESPENT, JSON.stringify({ tx: b.tx, txId: b.txId, totalSompi: b.totalSompi, fee: b.fee, writtenAt: Date.now() }));
+  return { txId: b.txId, totalSompi: b.totalSompi };
 }
 
-/** Broadcast the stored sweep (needs no key - plain REST submit). */
-export async function kvSweepBroadcast(network: string): Promise<{ txId?: string; error?: string }> {
-  const s = await kvSweepStored();
-  if (!s || s.empty || !s.tx) return { error: 'No sweep is stored (or nothing is exposed).' };
-  try {
-    const resp = await fetch(_base(network) + '/transactions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ transaction: s.tx, allowOrphan: false }),
-    });
-    if (!resp.ok) return { error: 'submit failed (' + resp.status + '): ' + (await resp.text()).slice(0, 200) };
-    const j: any = await resp.json();
-    const txId = String(j.transactionId || j.txId || s.txId);
-    try { await kvKnownSendAdd(txId); } catch {}
-    return { txId };
-  } catch (e: any) { return { error: String(e?.message || e) }; }
-}
-
-/** The sweep as text, for printing or keeping off-phone (panic card: anyone can
- *  POST this to any Kaspa node's /transactions - no key involved). */
-export async function kvSweepExport(): Promise<string | null> {
-  const s = await kvSweepStored();
-  if (!s || s.empty || !s.tx) return null;
-  return JSON.stringify({ kind: 'KV_SWEEP1', network: require('./kv_net').KV_NET, txId: s.txId, totalSompi: s.totalSompi, builtAt: s.builtAt, transaction: s.tx });
+/** Evidence copy (text): the pledge and the pre-spent tx it authorized. */
+export async function kvPledgeEvidence(): Promise<string | null> {
+  const p = await kvPledgeStored();
+  if (!p || !p.txId) return null;
+  const s = await kvPreSpentStored();
+  return JSON.stringify({ kind: 'KV_PLEDGE_EVIDENCE1', network: require('./kv_net').KV_NET, pledgeTx: p.txId, pledgedHome: p.dest, rule: p.record?.d?.note,
+    preSpent: s && s.tx ? { txId: s.txId, totalSompi: s.totalSompi, writtenAt: s.writtenAt, transaction: s.tx } : null });
 }
 
 // ---------------------------------------------------------------------------
-// Tripwire check - scan identity-address spends; anything not sent by this
-// device and not carrying an owner payload is a key-without-seed alarm.
+// Tripwire. After the pledge: ANY spend of the address (not this phone's own
+// pledge/retirement publishes) is the alarm - 'stolen' when it pays anywhere
+// but the pledged home. Before the pledge (early warning): a spend without the
+// seed link, after the tripwire was armed on this phone.
 // ---------------------------------------------------------------------------
-export async function kvTripwireCheck(network: string): Promise<{ ok: boolean; alarms: Array<{ txId: string; time: number }>; checked: number; error?: string }> {
+export type KvTripAlarm = { txId: string; time: number; kind: 'stolen' | 'pre-spent-sent' | 'unlinked' };
+export async function kvTripwireCheck(network: string): Promise<{ ok: boolean; alarms: KvTripAlarm[]; checked: number; mode: 'canary' | 'early-warning'; error?: string }> {
   const id = await _identity();
-  if (!id) return { ok: true, alarms: [], checked: 0, error: 'no identity' };
+  if (!id) return { ok: true, alarms: [], checked: 0, mode: 'early-warning', error: 'no identity' };
+  const pg = await kvPledgeStored();
+  const mode: 'canary' | 'early-warning' = pg && pg.txId ? 'canary' : 'early-warning';
   try {
+    const AS = _as();
+    let armed = Number((await AS.getItem(K_TW_ARMED)) || 0);
+    if (!armed) { armed = Date.now(); await AS.setItem(K_TW_ARMED, String(armed)); }
+    const since = (mode === 'canary' ? Number(pg.t || 0) : armed) - 10 * 60_000; // older history predates the rule
     const r = await fetch(_base(network) + '/addresses/' + encodeURIComponent(id.addr) + '/full-transactions?limit=50&resolve_previous_outpoints=light');
-    if (!r.ok) return { ok: true, alarms: [], checked: 0, error: 'lookup failed (' + r.status + ')' };
+    if (!r.ok) return { ok: true, alarms: [], checked: 0, mode, error: 'lookup failed (' + r.status + ')' };
     const txs: any[] = await r.json();
     const known = await kvKnownSends();
-    // only spends AFTER the pledge went on chain are judged - older history predates
-    // the rule (and the known-sends list), so it can never be evidence of anything
-    const pg = await kvPledgeStored();
-    if (!pg || !pg.txId) return { ok: true, alarms: [], checked: 0 };
-    const since = Number(pg.t || 0) - 10 * 60_000; // small margin for clock skew
     let top: { top: string; n: number } | null = null;
     try { top = await require('./kv_id_chain').kvChainTop(); } catch {}
-    const alarms: Array<{ txId: string; time: number }> = [];
+    const home = mode === 'canary' ? String(pg.destSpk || '').toLowerCase() : '';
+    const alarms: KvTripAlarm[] = [];
     let checked = 0;
     for (const t of Array.isArray(txs) ? txs : []) {
       const txId = String(t.transaction_id || t.transactionId || '').toLowerCase();
-      const spendsMine = (t.inputs || []).some((i: any) => String(i.previous_outpoint_address || '') === id.addr);
-      if (!spendsMine) continue;
+      if (!(t.inputs || []).some((i: any) => String(i.previous_outpoint_address || '') === id.addr)) continue;
       const bt = Number(t.block_time || 0);
       if (bt && bt < since) continue;
-      if (txId === String(pg.txId).toLowerCase()) continue; // the pledge itself
+      if (mode === 'canary' && txId === String(pg.txId).toLowerCase()) continue; // the pledge itself
       checked++;
-      if (known.has(txId)) continue;
-      if (kvOwnerPayloadOk(String(t.payload || ''), id.pub, top)) continue;
-      alarms.push({ txId, time: Number(t.block_time || 0) });
+      if (known.has(txId)) continue; // this phone's own publishes (pledge, retirement)
+      if (mode === 'canary') {
+        const outs = (t.outputs || []).map((o: any) => String(o.script_public_key || o.scriptPublicKey || '').toLowerCase());
+        const allHome = outs.length > 0 && outs.every((x: string) => x === home);
+        alarms.push({ txId, time: bt, kind: allHome ? 'pre-spent-sent' : 'stolen' });
+      } else {
+        if (kvOwnerPayloadOk(String(t.payload || ''), id.pub, top)) continue;
+        alarms.push({ txId, time: bt, kind: 'unlinked' });
+      }
     }
-    return { ok: alarms.length === 0, alarms, checked };
-  } catch (e: any) { return { ok: true, alarms: [], checked: 0, error: String(e?.message || e) }; }
+    return { ok: !alarms.some((a) => a.kind !== 'pre-spent-sent'), alarms, checked, mode };
+  } catch (e: any) { return { ok: true, alarms: [], checked: 0, mode, error: String(e?.message || e) }; }
 }
 
-/** One call for the UI: pledge state, sweep state, tripwire result. */
+/** One call for the UI. */
 export async function kvPledgeStatus(network: string): Promise<{
-  state: 'none' | 'live'; txId?: string; dest?: string;
-  sweep?: { ready: boolean; totalKas?: string; txId?: string };
-  tripwire?: { ok: boolean; alarms: Array<{ txId: string; time: number }>; checked: number; error?: string };
+  state: 'none' | 'live'; txId?: string; dest?: string; canaryKas?: string; preSpent?: boolean;
+  tripwire?: { ok: boolean; alarms: KvTripAlarm[]; checked: number; mode: string; error?: string };
 }> {
-  const p = await kvPledgeStored();
-  if (!p || !p.txId) return { state: 'none' };
-  try { await kvSweepRebuild(network); } catch {}
-  const s = await kvSweepStored();
   const tw = await kvTripwireCheck(network);
-  return {
-    state: 'live', txId: p.txId, dest: p.dest,
-    sweep: s && !s.empty && s.tx ? { ready: true, totalKas: (Number(s.totalSompi) / 1e8).toFixed(4), txId: s.txId } : { ready: false },
-    tripwire: tw,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// KV_PANIC_CARD - the pre-signed sweep on paper.
-// 'KVSW1|net|amountSompi|destSpk|txid:idx:sig128,...' rebuilds the exact
-// signed transaction (sequence 0, sigOpCount 1, native subnet, no payload).
-// NOT a secret: the only thing it can do is move the exposed coins to the
-// owner's own hidden home. Safe to hand to a trusted friend.
-// ---------------------------------------------------------------------------
-export const KV_CARD_MAX_INPUTS = 6; // keeps the QR scannable at print size
-
-export function kvSweepCardEncode(s: any, network: string): string | null {
-  if (!s || s.empty || !s.tx) return null;
-  const ins = s.tx.inputs as any[];
-  if (!ins.length || ins.length > KV_CARD_MAX_INPUTS) return null;
-  const parts = ins.map((i) => {
-    const ss = String(i.signatureScript);
-    return i.previousOutpoint.transactionId + ':' + i.previousOutpoint.index + ':' + ss.slice(2, 130);
-  });
-  const o = s.tx.outputs[0];
-  return 'KVSW1|' + (network === 'mainnet' ? 'm' : 't') + '|' + o.amount + '|' + o.scriptPublicKey.scriptPublicKey + '|' + parts.join(',');
-}
-
-export function kvSweepCardDecode(text: string): { network: string; tx: any; txId: string; amountSompi: bigint; destSpk: string } | { error: string } {
-  try {
-    const p = String(text || '').trim().split('|');
-    if (p[0] !== 'KVSW1' || p.length !== 5) return { error: 'Not a KasVillage panic card.' };
-    const network = p[1] === 'm' ? 'mainnet' : p[1] === 't' ? 'testnet-10' : '';
-    if (!network) return { error: 'Unknown network on card.' };
-    if (!/^[0-9]+$/.test(p[2])) return { error: 'Bad amount on card.' };
-    const amount = BigInt(p[2]);
-    const destSpk = p[3].toLowerCase();
-    if (!/^aa20[0-9a-f]{64}87$/.test(destSpk)) return { error: 'Card does not pay a hidden home - refusing.' };
-    const ins = p[4].split(',').map((x) => x.split(':'));
-    if (!ins.length || ins.length > 50 || ins.some((x) => x.length !== 3 || !/^[0-9a-f]{64}$/i.test(x[0]) || !/^[0-9]+$/.test(x[1]) || !/^[0-9a-f]{128}$/i.test(x[2]))) return { error: 'Damaged card.' };
-    const tx = {
-      version: 0,
-      inputs: ins.map((x) => ({ previousOutpoint: { transactionId: x[0].toLowerCase(), index: Number(x[1]) }, signatureScript: '41' + x[2].toLowerCase() + '01', sequence: '0', sigOpCount: 1 })),
-      outputs: [{ amount: amount.toString(), scriptPublicKey: { version: 0, scriptPublicKey: destSpk } }],
-      lockTime: '0', subnetworkId: SUBNETWORK_ID_NATIVE, gas: '0', payload: '',
-    };
-    const R = require('./kaspa_rest_tx');
-    const txId = R.computeTxId({
-      version: 0,
-      inputs: ins.map((x) => ({ prevTxId: x[0].toLowerCase(), prevIndex: Number(x[1]), sequence: 0n })),
-      outputs: [{ amount, scriptVersion: 0, scriptHex: destSpk }],
-      lockTime: 0n, subnetworkId: SUBNETWORK_ID_NATIVE, gas: 0n, payloadHex: '',
-    });
-    return { network, tx, txId, amountSompi: amount, destSpk };
-  } catch (e: any) { return { error: String(e?.message || e) }; }
-}
-
-/** Broadcast a scanned card - works on ANY phone, no key, no wallet needed. */
-export async function kvSweepCardBroadcast(text: string): Promise<{ txId?: string; error?: string; spentAlready?: boolean }> {
-  const d = kvSweepCardDecode(text);
-  if ('error' in d) return { error: d.error };
-  try {
-    const resp = await fetch(_base(d.network) + '/transactions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ transaction: d.tx, allowOrphan: false }),
-    });
-    if (!resp.ok) {
-      const t = (await resp.text()).slice(0, 200);
-      const gone = /not found|already spent|missing|orphan|double/i.test(t);
-      return { error: gone ? 'The coins on this card already moved (spent or swept). The card is out of date.' : 'Submit failed (' + resp.status + '): ' + t, spentAlready: gone };
-    }
-    const j: any = await resp.json();
-    const txId = String(j.transactionId || j.txId || d.txId);
-    try { await kvKnownSendAdd(txId); } catch {}
-    return { txId };
-  } catch (e: any) { return { error: String(e?.message || e) }; }
-}
-
-/** Print HTML for the panic card (two copies). null if nothing is exposed or too many coins. */
-export async function kvPanicCardHtml(): Promise<{ html?: string; error?: string }> {
-  const s = await kvSweepStored();
-  if (!s || s.empty || !s.tx) return { error: 'Nothing is exposed at your identity address, so there is nothing to put on a card.' };
-  if (s.tx.inputs.length > KV_CARD_MAX_INPUTS) return { error: 'Your identity address holds ' + s.tx.inputs.length + ' separate coins - too many for one card. Send yourself a small amount first (it merges them), then print.' };
-  const net = require('./kv_net').KV_NET as string;
-  const code = kvSweepCardEncode(s, net);
-  if (!code) return { error: 'Could not encode the sweep.' };
-  const QR = require('qrcode');
-  const q = QR.create(code, { errorCorrectionLevel: 'L' }); const n = q.modules.size; const dm = q.modules.data; const mg = 2;
-  let path = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (dm[y * n + x]) path += 'M' + (x + mg) + ' ' + (y + mg) + 'h1v1h-1z';
-  const kas = (Number(s.totalSompi) / 1e8).toFixed(4);
-  const date = new Date().toISOString().slice(0, 10);
-  const card = '<div class="card"><h2>KasVillage panic card</h2>' +
-    '<svg viewBox="0 0 ' + (n + 2 * mg) + ' ' + (n + 2 * mg) + '" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="' + path + '" fill="#000"/></svg>' +
-    '<p>Printed ' + date + '. Moves ' + kas + ' KAS from your identity address to your own hidden home if your identity key is ever stolen.</p>' +
-    '<ul><li><b>Not a secret.</b> It can only send these coins to YOUR hidden home - safe to give a trusted friend.</li>' +
-    '<li>Anyone can use it, on any phone with KasVillage: Savings QR &rarr; Redeem &rarr; scan. No key needed.</li>' +
-    '<li>It covers the coins that sat there on ' + date + '. Reprint after money lands at or leaves your identity address.</li></ul></div>';
-  const html = '<html><head><meta name="viewport" content="width=device-width"/><style>body{margin:0.4in;font-family:Helvetica,Arial,sans-serif}' +
-    '.card{border:2px solid #7f1d1d;border-radius:10px;padding:0.3in;max-width:5in;margin:0 auto 0.3in;page-break-inside:avoid}' +
-    'h2{margin:0 0 0.2in;font-size:14pt}.card svg{width:3in;height:3in;display:block;margin:0 auto}' +
-    'p,li{font-size:9pt;color:#222;line-height:1.5}ul{padding-left:0.2in}</style></head><body>' + card + card + '</body></html>';
-  return { html };
+  const p = await kvPledgeStored();
+  if (!p || !p.txId) return { state: 'none', tripwire: tw };
+  let canaryKas: string | undefined;
+  try { const id = await _identity(); const u = id ? await _canaryUtxos(id.addr, network) : null; if (u) canaryKas = (Number(u.reduce((a, x) => a + x.amount, 0n)) / 1e8).toFixed(4); } catch {}
+  const s = await kvPreSpentStored();
+  return { state: 'live', txId: p.txId, dest: p.dest, canaryKas, preSpent: !!(s && s.tx), tripwire: tw };
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +302,7 @@ export async function kvLockMain(destSpk: string): Promise<void> {
   const AS = _as(); await AS.setItem(K_MAIN_RETIRED, JSON.stringify({ t: Date.now(), destSpk }));
 }
 
-/** Make sure the pledge is on chain and the sweep is signed - retirement needs both. */
+/** Make sure the pledge is on chain - retirement publishes it first. */
 export async function kvRetirementPledgeReady(network: string): Promise<{ txId?: string; destSpk?: string; error?: string }> {
   let p = await kvPledgeStored();
   if (!p || !p.txId) {
@@ -437,7 +311,6 @@ export async function kvRetirementPledgeReady(network: string): Promise<{ txId?:
     p = await kvPledgeStored();
   }
   if (!p || !p.destSpk) return { error: 'Pledge missing after publish.' };
-  try { await kvSweepRebuild(network); } catch {}
   return { txId: p.txId, destSpk: p.destSpk };
 }
 

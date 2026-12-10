@@ -151,7 +151,7 @@ export async function kvRetireToPqPublish(scheme: string, pqPublicKey: Uint8Arra
   const pub = await _selfPublish(rec.payloadHex, network);
   if (pub.error) return { error: pub.error };
   await RP.kvLockMain(String(pr.destSpk));
-  try { await RP.kvSweepRebuild(network); } catch {}
+  try { await RP.kvPreSpentWrite(network); } catch {} // written intent over the canary - never broadcast
   return { txId: pub.txId, pledgeTx: pr.txId };
 }
 
@@ -172,7 +172,7 @@ export async function kvRetirePublish(network: string): Promise<{ txId?: string;
     if (!('error' in c)) { const b = await _selfPublish(c.payloadHex, network); pqTx = b.txId; }
   } catch {}
   await RP.kvLockMain(String(pr.destSpk));
-  try { await RP.kvSweepRebuild(network); } catch {}
+  try { await RP.kvPreSpentWrite(network); } catch {} // written intent over the canary - never broadcast
   return { txId: a.txId, pqTx, pledgeTx: pr.txId };
 }
 
