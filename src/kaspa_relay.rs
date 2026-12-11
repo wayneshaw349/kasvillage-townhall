@@ -565,6 +565,53 @@ pub async fn blocks_page(q: web::Query<BlocksQ>) -> impl Responder {
     out
 }
 
+// ---------------------------------------------------------------------------
+// KV_BLOCK_HEADER - full block header (ALL parent levels) for proof bundles.
+// The public REST API returns only parent level 0, which cannot reproduce the
+// block hash. Trust model: none needed - the client recomputes the block hash
+// from these fields and rejects anything that does not match the hash it asked for.
+// ---------------------------------------------------------------------------
+#[derive(Deserialize)]
+pub struct HeaderQ { hash: String, #[serde(default)] network: Option<String> }
+
+pub async fn block_header(q: web::Query<HeaderQ>) -> impl Responder {
+    let __kv_m = is_mainnet(&q.network);
+    let want = match RpcHash::from_str(&q.hash) {
+        Ok(h) => h,
+        Err(_) => return HttpResponse::BadRequest().json(json!({ "error": "bad hash" })),
+    };
+    let client = match connect_client_net(__kv_m).await {
+        Ok(c) => c,
+        Err(e) => return HttpResponse::ServiceUnavailable().json(json!({ "error": e })),
+    };
+    let mut __kv_conn_err = false;
+    let out = match client.get_block(want, false).await {
+        Ok(b) => {
+            let h = &b.header;
+            let levels: Vec<Vec<String>> = h.parents_by_level.iter().map(|l| l.iter().map(|x| x.to_string()).collect()).collect();
+            HttpResponse::Ok().json(json!({
+                "hash": h.hash.to_string(),
+                "version": h.version,
+                "parentsByLevel": levels,
+                "hashMerkleRoot": h.hash_merkle_root.to_string(),
+                "acceptedIdMerkleRoot": h.accepted_id_merkle_root.to_string(),
+                "utxoCommitment": h.utxo_commitment.to_string(),
+                "timestamp": h.timestamp.to_string(),
+                "bits": h.bits,
+                "nonce": h.nonce.to_string(),
+                "daaScore": h.daa_score.to_string(),
+                "blueScore": h.blue_score.to_string(),
+                "blueWork": hex::encode(h.blue_work.to_be_bytes()),
+                "pruningPoint": h.pruning_point.to_string(),
+            }))
+        }
+        Err(e) => { __kv_conn_err = is_conn_error(&e.to_string()); HttpResponse::BadGateway().json(json!({ "error": format!("{}", e) })) }
+    };
+    release_client(client, __kv_m).await;
+    if __kv_m && __kv_conn_err { reset_mainnet_client().await; }
+    out
+}
+
 // Route registration (matches the .route() style used in configure_routes_v3)
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -633,10 +680,42 @@ pub async fn get_relay_records(path: web::Path<String>, q: web::Query<std::colle
     HttpResponse::Ok().json(out)
 }
 
+// ---------------------------------------------------------------------------
+// KV_TEXTURES: the pinned texture library. Files live in $KV_TEXTURE_DIR (default
+// ./textures) named <sha256>.<png|jpg|webp>. The URL is the file's own fingerprint and
+// the relay re-hashes the bytes before serving - a changed or corrupted file is never
+// sent. The phone checks the fingerprint again. Read-only; no uploads.
+// ---------------------------------------------------------------------------
+pub async fn get_texture(path: web::Path<String>) -> impl Responder {
+    use sha2::{Digest, Sha256};
+    let want = path.into_inner().to_ascii_lowercase();
+    if want.len() != 64 || !want.chars().all(|c| c.is_ascii_hexdigit()) {
+        return HttpResponse::BadRequest().json(json!({ "error": "bad texture id" }));
+    }
+    let dir = std::env::var("KV_TEXTURE_DIR").unwrap_or_else(|_| "./textures".to_string());
+    for (ext, mime) in [("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp")] {
+        let f = std::path::Path::new(&dir).join(format!("{}.{}", want, ext));
+        if let Ok(bytes) = std::fs::read(&f) {
+            if bytes.len() > 8 * 1024 * 1024 { return HttpResponse::PayloadTooLarge().finish(); }
+            let got = hex::encode(Sha256::digest(&bytes));
+            if got != want {
+                return HttpResponse::Conflict().json(json!({ "error": "texture on disk does not match its fingerprint" }));
+            }
+            return HttpResponse::Ok()
+                .insert_header(("Content-Type", mime))
+                .insert_header(("Cache-Control", "public, max-age=31536000, immutable"))
+                .body(bytes);
+        }
+    }
+    HttpResponse::NotFound().json(json!({ "error": "texture not found" }))
+}
+
 pub fn configure_kaspa_relay_routes(cfg: &mut web::ServiceConfig) {
+    cfg.route("/api/textures/{sha}", web::get().to(get_texture));
     cfg.route("/api/kaspa/relay-health", web::get().to(relay_health))
         .route("/api/kaspa/sink", web::get().to(sink_info))
         .route("/api/kaspa/blocks", web::get().to(blocks_page))
+        .route("/api/kaspa/block-header", web::get().to(block_header))
         .route("/api/kaspa/submit-tx", web::post().to(submit_tx))
         .route("/api/kaspa/records/{address}", web::get().to(get_relay_records));
 }

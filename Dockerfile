@@ -14,6 +14,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/target/release/kasvillage-townhall /app/townhall
+# KV_TEXTURES: the approved, fingerprint-pinned texture library (served at /api/textures/<sha256>)
+COPY textures/ /app/textures/
 RUN ldd /app/townhall || echo "Static or missing libs"
 ENV PORT=8080
 ENV KV_MODE=townhall
