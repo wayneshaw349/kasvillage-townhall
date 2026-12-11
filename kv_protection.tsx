@@ -59,6 +59,20 @@ export const ProtectionCard: React.FC = () => {
           ) : null}
         </TouchableOpacity>
       ))}
+      {/* KV_BALANCE_ASK: which games may see your balance */}
+      <TouchableOpacity onPress={async () => {
+        try {
+          const EH = require('./EngineHost'); const ch = await EH.kvBalanceChoices(); const ids = Object.keys(ch);
+          const { Alert } = require('react-native');
+          if (!ids.length) { Alert.alert('Games and your balance', 'No game has asked to see your balance yet. When one does, you choose: Deny, Rough amount only, or Exact. Games can only look - never move money.'); return; }
+          Alert.alert('Games and your balance', ids.map((k) => '• ' + k + ': ' + (ch[k] === 'exact' ? 'exact amount' : ch[k] === 'range' ? 'rough amount' : 'denied')).join('\n'), [
+            { text: 'OK', style: 'cancel' },
+            { text: 'Reset - ask me again', style: 'destructive', onPress: () => { EH.kvResetBalanceChoices(); } },
+          ]);
+        } catch {}
+      }} style={{ marginTop: 12, minHeight: 40, justifyContent: 'center' }}>
+        <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>🎮 Games that can see your balance ›</Text>
+      </TouchableOpacity>
       <TouchableOpacity onPress={load} style={{ marginTop: 10, alignSelf: 'flex-end', minHeight: 32, justifyContent: 'center' }}>
         <Text style={{ color: '#64748b', fontSize: 12 }}>↻ Recheck</Text>
       </TouchableOpacity>

@@ -42,6 +42,45 @@ import * as Crypto from 'expo-crypto';
 // AppNavigator; every one is optional -- a missing capability answers with an
 // error instead of hanging the engine (its call() would otherwise wait 8s).
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// KV_BALANCE_ASK: a game with the "balance" permission still has to ask the PLAYER.
+// Choices: Deny / Rough amount only (a range) / Exact. Remembered per game on this phone.
+// Seeing a balance can never move money - this is about privacy (not showing whales).
+// ---------------------------------------------------------------------------
+const K_BAL_ASK = 'kv_dapp_balance_choice_v1';
+export function kvBalanceRange(sompi: number): string {
+  const k = sompi / 1e8;
+  if (k < 10) return 'under 10 KAS';
+  if (k < 100) return '10-100 KAS';
+  if (k < 1000) return '100-1,000 KAS';
+  if (k < 10000) return '1,000-10,000 KAS';
+  return 'over 10,000 KAS';
+}
+export async function kvBalanceChoices(): Promise<Record<string, string>> {
+  try { return JSON.parse((await require('@react-native-async-storage/async-storage').default.getItem(K_BAL_ASK)) || '{}'); } catch { return {}; }
+}
+export async function kvResetBalanceChoices(): Promise<void> {
+  try { await require('@react-native-async-storage/async-storage').default.removeItem(K_BAL_ASK); } catch {}
+}
+async function kvAskBalance(gameId: string, name: string): Promise<'deny' | 'range' | 'exact'> {
+  const AS = require('@react-native-async-storage/async-storage').default;
+  let saved: Record<string, string> = {};
+  try { saved = JSON.parse((await AS.getItem(K_BAL_ASK)) || '{}'); } catch {}
+  if (saved[gameId] === 'deny' || saved[gameId] === 'range' || saved[gameId] === 'exact') return saved[gameId] as any;
+  const pick: 'deny' | 'range' | 'exact' = await new Promise((res) => {
+    Alert.alert('"' + name + '" wants to see your balance',
+      'It can only LOOK - it cannot move or spend anything.\n\nRough amount shows a range like "100-1,000 KAS". Your choice is remembered for this game - reset it any time in Profile → Your protection.',
+      [
+        { text: 'Deny', style: 'cancel', onPress: () => res('deny') },
+        { text: 'Rough amount only', onPress: () => res('range') },
+        { text: 'Exact', onPress: () => res('exact') },
+      ], { cancelable: true, onDismiss: () => res('deny') });
+  });
+  try { saved[gameId] = pick; await AS.setItem(K_BAL_ASK, JSON.stringify(saved)); } catch {}
+  return pick;
+}
+
 export interface EngineWalletBridge {
   getPubkey?: () => Promise<{ pubkey: string; alias?: string; verified?: boolean }>;
   getUserStats?: () => Promise<{ xp: number; reputation: number }>;
@@ -185,7 +224,11 @@ export const EngineHost: React.FC<EngineHostProps> = ({
         case 'getBalance': {
           if (!grants.has('balance')) { respond(id, { error: 'permission denied: balance' }); break; }
           if (!bridge?.getBalanceSompi) { respond(id, { error: 'balance unavailable' }); break; }
-          respond(id, { sompi: Number(await bridge.getBalanceSompi()) });
+          // KV_BALANCE_ASK: the player decides what a game may see of their balance - asked once per game
+          const choice = await kvAskBalance(gameId, title || gameId);
+          if (choice === 'deny') { respond(id, { error: 'player declined: balance' }); break; }
+          const sompi = Number(await bridge.getBalanceSompi());
+          respond(id, choice === 'exact' ? { sompi } : { range: kvBalanceRange(sompi), approximate: true });
           break;
         }
         case 'getState':
@@ -212,7 +255,7 @@ export const EngineHost: React.FC<EngineHostProps> = ({
     } catch (e: any) {
       respond(id, { error: String(e?.message || e) });
     }
-  }, [grants, bridge, gameId, onResult, onClose, respond, rateLimited]);
+  }, [grants, bridge, gameId, title, onResult, onClose, respond, rateLimited]);
 
   // ---- render --------------------------------------------------------------
   if (phase === 'hashing') {
