@@ -181,6 +181,16 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
           {require('./kv_tutorial').kvIsTutorial() ? (
             <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, padding: 8, marginBottom: 10 }}>
               <Text style={{ color: '#D4AF37', fontSize: 11, fontWeight: 'bold', textAlign: 'center' }}>🎓 TUTORIAL — practice only. Go Real on the Dashboard before sharing this address to get paid.</Text>
+              {/* KV_PRACTICE: watch a payment arrive */}
+              <Text style={{ color: '#e9dfc0', fontSize: 12, textAlign: 'center', marginTop: 6 }}>{'Practice: in real life you show this QR (or copy the address) and the other person pays it. Tap below and a pretend neighbor pays you.'}</Text>
+              <TouchableOpacity onPress={async () => {
+                const tu = require('./kv_tutorial');
+                require('react-native').Alert.alert('Waiting for payment…', 'A neighbor is scanning your QR. It arrives in a couple of seconds.');
+                const tx = await tu.kvPracticeIncoming();
+                require('react-native').Alert.alert('💰 Payment received', tx.who + ' paid you ' + tx.kas + ' KAS.\n\nPractice balance: ' + tu.kvPracticeBalance().toFixed(2) + ' KAS. It also shows in History.\n\nIn real mode it would land at a fresh hidden address, so payments can\'t be linked together.');
+              }} style={{ marginTop: 8, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}>
+                <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 13 }}>Simulate a neighbor paying me</Text>
+              </TouchableOpacity>
             </View>
           ) : null}
           {vaultAddr ? (

@@ -237,6 +237,8 @@ export const SendKAS: React.FC<SendKASProps> = ({
   
   useEffect(() => {
     const loadBalance = async () => {
+      // KV_PRACTICE: Tutorial spends the pretend balance, never the real one
+      if (require('./kv_tutorial').kvIsTutorial()) { setBalance(BigInt(Math.round(require('./kv_tutorial').kvPracticeBalance() * 1e8))); return; }
       const srcAddr = sendSource === 'vault' ? (vaultAddr || '') : myAddress;
       if (srcAddr) {
         try {
@@ -423,6 +425,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
       
       if (result.success && result.kaspaTxId) {
         try { require('./kv_send_check').kvPaidAdd(resolved.address); } catch {} // KV_SEND_CHECK: remember who was paid (look-alike check)
+        try { const _tu = require('./kv_tutorial'); if (_tu.kvIsTutorial()) { const _pa = _tu.kvPracticeAddress(resolved.address.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); _tu.kvPracticeRecord('send', sompiToKas(amountSompi), resolved.address === _pa ? 'Kofi the Baker' : resolved.address.slice(0, 18) + '…', memo || ''); } } catch {} // KV_PRACTICE
         setTxId(result.kaspaTxId);
         setStep('success');
         if (onSuccess) onSuccess(result.kaspaTxId);
@@ -496,6 +499,16 @@ export const SendKAS: React.FC<SendKASProps> = ({
           {/* Step: Input */}
           {step === 'input' && (
             <View style={styles.content}>
+              {/* KV_PRACTICE: Tutorial send - pretend coins, a pretend neighbor */}
+              {require('./kv_tutorial').kvIsTutorial() ? (
+                <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 10, padding: 12, marginBottom: 12 }}>
+                  <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>🎓 Practice send - pretend coins</Text>
+                  <Text style={{ color: '#e9dfc0', fontSize: 12, marginTop: 4, lineHeight: 17 }}>{'Pay Kofi the Baker for bread. 1) Fill in his address. 2) Enter 10. 3) Tap Preview and check the bold start and end. 4) Confirm & Send. Nothing real moves.'}</Text>
+                  <TouchableOpacity onPress={() => { const a = require('./kv_tutorial').kvPracticeAddress(myAddress && myAddress.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); if (a) setRecipientInput(a); if (!amountKas) setAmountKas('10'); }} style={{ marginTop: 8, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}>
+                    <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 13 }}>Fill in Kofi's address</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Send From</Text>
                 <View style={styles.sendToChips}>

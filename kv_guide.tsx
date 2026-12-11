@@ -12,7 +12,7 @@ import { View, Text, TouchableOpacity, Modal, ScrollView, TextInput, Alert } fro
 
 export interface KvGuideTopic { id: string; section: string; icon: string; title: string; what: string; why?: string; steps?: string[]; where?: string; tags?: string }
 
-export const KV_GUIDE_SECTIONS = ['Start here', 'Everyday money', 'Deals & IOUs', 'Stores', 'Safety & backups', 'Identity', 'Your record'];
+export const KV_GUIDE_SECTIONS = ['Start here', 'Practice', 'Everyday money', 'Deals & IOUs', 'Stores', 'Safety & backups', 'Identity', 'Your record'];
 
 export const KV_GUIDE_TOPICS: KvGuideTopic[] = [
   // ---- Start here
@@ -34,6 +34,24 @@ export const KV_GUIDE_TOPICS: KvGuideTopic[] = [
   { id: 'guide', section: 'Start here', icon: '❓', title: 'Using this guide',
     what: 'This is the wallet\'s manual. Search for what you want to do, read how, then go do it. It works in Tutorial and Real mode.',
     where: 'Dashboard → 📖 Guide (or the ❓ in the Tutorial banner)', tags: 'help manual index search' },
+
+  // ---- Practice scenarios (Tutorial mode, pretend coins and pretend neighbors)
+  { id: 'practice-receive', section: 'Practice', icon: '🎯', title: 'Practice 1: Get paid',
+    what: 'A pretend neighbor pays you, so you see exactly what happens when money arrives.',
+    steps: ['Tap Practice it now (switches to Tutorial if needed).', 'On Receive, look at your QR - this is what someone scans to pay you.', 'Tap "Simulate a neighbor paying me".', 'Watch your practice balance go up, then open History to see the payment.'],
+    tags: 'scenario practice receive tutorial' },
+  { id: 'practice-send', section: 'Practice', icon: '🎯', title: 'Practice 2: Pay someone',
+    what: 'Pay Kofi the Baker 10 pretend KAS for bread - the full send flow, safely.',
+    steps: ['Tap Practice it now.', 'Tap "Fill in Kofi\'s address" (enters his address and 10 KAS).', 'Tap Preview. Check the bold start and end of the address.', 'Tap Confirm & Send. Your practice balance drops and History shows it.'],
+    tags: 'scenario practice send pay tutorial' },
+  { id: 'practice-deal', section: 'Practice', icon: '🎯', title: 'Practice 3: A safe deal',
+    what: 'Buy a bike from a neighbor with an escrow both of you must approve. In Tutorial no money moves, so you can try the whole flow with a friend\'s phone - each of you in Tutorial mode, pasting the titled messages to each other.',
+    steps: ['Both phones: switch to Tutorial.', 'Buyer: Agreement → Trade → fill it in → send the proposal.', 'Follow the "Step N of 7" titles: paste each message in the box with the same colored mark.', 'Both approve the release.'],
+    tags: 'scenario practice deal agreement escrow' },
+  { id: 'practice-iou', section: 'Practice', icon: '🎯', title: 'Practice 4: An IOU',
+    what: 'Promise a friend 5 KAS and pay it later - with a friend\'s phone, both in Tutorial mode.',
+    steps: ['You: Village Tab → I owe someone → 5 KAS and your friend\'s public key → send.', 'Friend: Paste a message → Check → Accept → sends the acceptance back.', 'You: paste the acceptance → Pay & Settle.'],
+    tags: 'scenario practice iou promise' },
 
   // ---- Everyday money
   { id: 'receive', section: 'Everyday money', icon: '⬇️', title: 'Receive Kaspa',

@@ -99,6 +99,10 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
     setLoading(true);
     setError(null);
     try {
+      // KV_PRACTICE: in Tutorial, History shows the pretend wallet's moves
+      try { const _tu = require('./kv_tutorial'); if (_tu.kvIsTutorial()) {
+        const _p = _tu.kvPracticeState().txs.map((t: any) => ({ txId: t.id, timestamp: t.t, date: new Date(t.t).toLocaleString(), type: t.type, typeLabel: (t.type === 'receive' ? 'Practice: received from ' : 'Practice: paid ') + t.who, amount: t.type === 'receive' ? t.kas : -t.kas, amountSompi: BigInt(Math.round(t.kas * 1e8)), counterparty: t.who, fee: 0 }));
+        setTransactions(_p as any); setLoading(false); return; } } catch {}
       const addr = await SecureStore.getItemAsync('kaspa_address');
       if (!addr) { setError('No wallet address found'); setLoading(false); return; }
       setAddress(addr);
