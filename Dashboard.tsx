@@ -1102,6 +1102,15 @@ const WalletOverview: React.FC<{
   const { formattedPrice, usdPerKas, loading: priceLoading, isStale } = useKaspaPrice({ autoStart: true });
   console.log('[WalletUI] render balanceSompi:', balanceSompi.toString());
   const __kvTut = require('./kv_tutorial').kvIsTutorial(); // KV_TUTORIAL: practice coins on the dashboard
+  const __kvHi = { borderColor: '#D4AF37', borderWidth: 2, shadowColor: '#D4AF37', shadowOpacity: 0.6, shadowRadius: 6, shadowOffset: { width: 0, height: 0 } }; // KV_GUIDE: in Tutorial every action glows - tap it to learn it
+  // KV_GUIDE: the manual can "Practice it" / "Do it now" - it needs the real handlers and the mode switch
+  try { require('./kv_guide').kvRegisterGuideActions({
+    receive: onDeposit, send: onSend, paynearby: onPayNearby, profile: onNavigateProfile, store: onPayNearby,
+    history: () => onNavigateTxHistory?.(), agreement: onNavigateNeighbor, 'agreement-cancel': onNavigateNeighbor,
+    iou: () => onNavigateBalanceSheet?.(), phoneproof: () => onNavigatePhoneProof?.(),
+    bizstats: () => { (globalThis as any).__kvStatsOpen && (globalThis as any).__kvStatsOpen(); },
+    savings: onNavigateSavings, backup: onNavigateProfile, quantum: onNavigateProfile, retire: onNavigateProfile, anchor: onDeposit,
+  }, onSwitchMode); } catch {}
   const kasBalance = __kvTut ? require('./kv_tutorial').TUTORIAL_KAS : Number(balanceSompi) / 100_000_000;
   const usdValue = kasBalance * usdPerKas;
   const __sm = useStreamer();
@@ -1112,10 +1121,16 @@ const WalletOverview: React.FC<{
   return (
     <View style={walletStyles.container}>
       {showKvStats ? (() => { const P = require('./kv_stats_panel').default; return <P visible={showKvStats} onClose={() => setShowKvStats(false)} />; })() : null}
+      {(() => { const { KvGuideModal } = require('./kv_guide'); return <KvGuideModal />; })()}{/* KV_GUIDE: the manual, openable from anywhere */}
       {/* KV_ARWEAVE_RETIRED: the upload-queue meter tracked Arweave uploads only - retired with Arweave */}
       {__kvTut ? (
         <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, padding: 8, marginBottom: 8 }}>
-          <Text style={{ color: '#D4AF37', fontSize: 11, fontWeight: 'bold', textAlign: 'center' }}>🎓 TUTORIAL — practice coins. Send, receive and agreements are simulated; nothing touches the chain. Tap the toggle to Go Real.</Text>
+          <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: 'bold', textAlign: 'center' }}>🎓 TUTORIAL — practice coins. Nothing touches the chain.</Text>
+          <Text style={{ color: '#e9dfc0', fontSize: 11, textAlign: 'center', marginTop: 3 }}>Tap any button: it explains what it does before it runs. You don't have to finish anything - switch to Real Kaspa any time.</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 6, gap: 8 }}>
+            <TouchableOpacity onPress={() => require('./kv_guide').kvOpenGuide('concept')} style={{ backgroundColor: '#D4AF37', borderRadius: 6, paddingHorizontal: 10, paddingVertical: 5 }}><Text style={{ color: '#000', fontSize: 12, fontWeight: 'bold' }}>🏘 What is this wallet?</Text></TouchableOpacity>
+            <TouchableOpacity onPress={() => require('./kv_guide').kvOpenGuide()} style={{ borderColor: '#D4AF37', borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 5 }}><Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: 'bold' }}>📖 Guide</Text></TouchableOpacity>
+          </View>
         </View>
       ) : null}
       {/* Price Card */}
@@ -1152,7 +1167,7 @@ const WalletOverview: React.FC<{
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 4 }}>
     <View style={[walletStyles.actions, { paddingHorizontal: 4 }]}>
       {/* DASH_PUBKEY_BTN */}
-      <TouchableOpacity style={[walletStyles.actionBtn, { borderRadius: 8 }]} onPress={async () => {
+      <TouchableOpacity style={[walletStyles.actionBtn, { borderRadius: 8 }, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('pubkey', async () => {
         try {
           const myPub = (await SecureStore.getItemAsync('kv_public_key'))
             || (await SecureStore.getItemAsync('kaspa_pubkey'))
@@ -1164,7 +1179,7 @@ const WalletOverview: React.FC<{
             Alert.alert('Not available', 'Your pubkey is not ready yet.');
           }
         } catch (e) { console.warn('[Dashboard][Pubkey] failed:', e); }
-      }}>
+      })}>
         <Text style={walletStyles.actionIcon}>🔑</Text>
         <Text style={walletStyles.actionLabel}>My Pubkey</Text>
       </TouchableOpacity>
@@ -1183,38 +1198,42 @@ const WalletOverview: React.FC<{
       </TouchableOpacity>
       
       
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => { (globalThis as any).__kvStatsOpen && (globalThis as any).__kvStatsOpen(); }}>{/* KV_STATS */}
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('bizstats', () => { (globalThis as any).__kvStatsOpen && (globalThis as any).__kvStatsOpen(); })}>{/* KV_STATS */}
         <Text style={walletStyles.actionIcon}>📊</Text>
         <Text style={walletStyles.actionLabel}>Stats</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onDeposit}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvOpenGuide()}>{/* KV_GUIDE */}
+        <Text style={walletStyles.actionIcon}>📖</Text>
+        <Text style={walletStyles.actionLabel}>Guide</Text>
+      </TouchableOpacity>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('receive', onDeposit)}>
         <Text style={walletStyles.actionIcon}>⬇️</Text>
         <Text style={walletStyles.actionLabel}>Receive</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onSend}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('send', onSend)}>
         <Text style={walletStyles.actionIcon}>📤</Text>
         <Text style={walletStyles.actionLabel}>Send</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onPayNearby}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('paynearby', onPayNearby)}>
         <Text style={walletStyles.actionIcon}>📡</Text>
         <Text style={walletStyles.actionLabel}>Pay Nearby</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onNavigateProfile}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('profile', onNavigateProfile)}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Profile</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => onNavigateTxHistory?.()}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('history', () => onNavigateTxHistory?.())}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>History</Text>
       </TouchableOpacity>
       
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => {
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('buy', () => {
         require('react-native').Linking.openURL('https://www.kraken.com/prices/kaspa');
-      }}>
+      })}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Buy Kaspa</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => {
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => {
         require('react-native').Alert.alert(
           'Cash Out to USD',
           '1. Send KAS to your Kraken account\n2. Sell KAS for USD on Kraken\n3. Withdraw USD to your bank\n\nDa Village never holds your funds.',
@@ -1228,15 +1247,15 @@ const WalletOverview: React.FC<{
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Cash Out</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => { console.log('[PP] pressed', !!onNavigatePhoneProof); onNavigatePhoneProof?.(); }}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('phoneproof', () => { console.log('[PP] pressed', !!onNavigatePhoneProof); onNavigatePhoneProof?.(); })}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Phone Proof</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onNavigateNeighbor}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('agreement', onNavigateNeighbor)}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Agreement</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => onNavigateBalanceSheet?.()}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('iou', () => onNavigateBalanceSheet?.())}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Village Tab</Text>
       </TouchableOpacity>
