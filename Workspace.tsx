@@ -4592,7 +4592,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       <ScrollView style={wsStyles.container} contentContainerStyle={wsStyles.content}>
         {/* Header */}
         <View style={wsStyles.header}>
-          <Text style={wsStyles.headerTitle}>Storefront Workspace</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={wsStyles.headerTitle}>Storefront Workspace</Text>
+            <Text style={{ fontSize: rs.font(12), color: '#78716c', marginTop: 2 }}>Build your store, then publish it so the village can find you.</Text>
+          </View>
           <View style={wsStyles.xpBadge}>
             <Text style={wsStyles.xpBadgeText}>{userXp} XP</Text>
           </View>
@@ -4608,7 +4611,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           {['brand', 'layout', 'fonts', 'items', 'coupons', 'dapps', 'academic', 'preview'].map(view => ( /* KV_NO_PAGE_TAB: custom HTML page removed for launch - stores are wallet-drawn */
             <TabButton
               key={view}
-              label={view}
+              label={({ brand: '1 Brand', layout: '2 Layout', fonts: '3 Fonts', items: '4 Items', coupons: '5 Coupons', dapps: '🎮 Games & DApps', academic: '📚 Research', preview: '👁 Preview' } as any)[view] || view /* KV_WS_UI: numbered setup steps */}
               active={activeView === view}
               onPress={() => setActiveView(view)}
             />
@@ -4640,8 +4643,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           <Text style={{ color: '#8B7355', fontSize: rs.font(10), textAlign: 'center', marginTop: 4 }}>{pubStage}</Text>
         ) : null}
         </View>
-        <Text style={{ fontSize: rs.font(9), color: '#a8a29e', textAlign: 'center', marginBottom: rs.s(8) }}>Publish anchors your store on Kaspa L1 - 5 KAS pledge (yours, staked) + 1 KAS announce (burned) + ~0.2-1 KAS config data (yours, staked). More pledge = higher visibility.</Text>
-        <Text style={{ fontSize: rs.font(8), color: '#a8a29e', textAlign: 'center', marginTop: rs.s(4), lineHeight: rs.font(12) }}>KasVillage is a reputation-scored directory and non-custodial escrow tool. Listings are hosted on whitelisted social platforms. KasVillage does not facilitate, process, or intermediate any sale. SDK compliance scan does not constitute endorsement. Users assume all risk.</Text>
+        {/* KV_WS_UI: what each button does + what publishing costs, readable */}
+        <View style={{ backgroundColor: 'rgba(255,255,255,0.85)', borderRadius: rs.s(10), padding: rs.s(10), marginBottom: rs.s(8) }}>
+          <Text style={{ fontSize: rs.font(12), color: '#44403c', lineHeight: rs.font(17) }}>{'👁 Visit - opens your store link.   📣 Announce - tells the village your store is open (1 KAS).   💾 Publish - puts your store on the Kaspa chain.'}</Text>
+          <Text style={{ fontSize: rs.font(12), color: '#44403c', marginTop: rs.s(6), lineHeight: rs.font(17) }}>{'Publishing costs about 6-7 KAS: a 5 KAS pledge (still yours - locked, you get it back), 1 KAS to announce (spent), and 0.2-1 KAS for your store data (still yours). A bigger pledge = more visibility.'}</Text>
+        </View>
+        <Text style={{ fontSize: rs.font(10), color: '#78716c', textAlign: 'center', marginTop: rs.s(4), marginBottom: rs.s(8), lineHeight: rs.font(14) }}>KasVillage is a reputation-scored directory and non-custodial escrow tool. Listings are hosted on whitelisted social platforms. KasVillage does not facilitate, process, or intermediate any sale. SDK compliance scan does not constitute endorsement. Users assume all risk.</Text>
 
         {/* Brand Tab */}
         {activeView === 'brand' && (
