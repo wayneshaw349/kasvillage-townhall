@@ -264,41 +264,36 @@ export const QRPayNearby: React.FC<{ onClose: () => void; onNavigateSend?: (addr
         {/* Mode Selector */}
         {mode === 'choose' && (
           <View style={styles.modeContainer}>
-            <Text style={styles.modeTitle}>How would you like to connect?</Text>
+            {/* KV_PAY_NEARBY_UI: grouped by who you are right now - same buttons, same screens, plain one-line hints */}
+            {(() => {
+              const B = ({ icon, label, hint, color, onPress }: { icon: string; label: string; hint: string; color: string; onPress: () => void }) => (
+                <TouchableOpacity onPress={onPress} style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), paddingVertical: rs(14), paddingHorizontal: rs(14), borderWidth: 1, borderColor: color, flexDirection: 'row', alignItems: 'center' }}>
+                  <Text style={{ fontSize: rs(22), marginRight: rs(12) }}>{icon}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color, fontSize: rs(15), fontWeight: '700' }}>{label}</Text>
+                    <Text style={{ color: '#B8B8C8', fontSize: rs(12), marginTop: 2 }}>{hint}</Text>
+                  </View>
+                  <Text style={{ color, fontSize: rs(18) }}>›</Text>
+                </TouchableOpacity>
+              );
+              const H = ({ t }: { t: string }) => <Text style={{ color: '#8A8AA0', fontSize: rs(12), fontWeight: '700', letterSpacing: 1, marginTop: rs(16) }}>{t}</Text>;
+              return (
+                <View>
+                  <Text style={styles.modeTitle}>What are you doing?</Text>
+                  <H t="I'M GETTING PAID" />
+                  <B icon="📷" label="Show my QR" hint="The other person scans it and pays you." color="#4169E1" onPress={() => setMode('ble_receive')} />
+                  <H t="I'M PAYING AT A STORE" />
+                  <B icon="🛒" label="Shop here (scan items)" hint="Scan the store's item codes, then pay once at the end." color="#49d6aa" onPress={() => { setCart([]); setMode('shop'); }} />
+                  <B icon="⏱" label={activeTab ? 'My running tab' : 'Scan a tab'} hint={activeTab ? 'See what you owe so far, or pay and close it.' : 'Pay as you go - by the minute (laundry, parking, rentals).'} color="#9B59B6" onPress={() => setMode('tab_customer')} />
+                  <H t="I RUN THE STORE" />
+                  <B icon="🧮" label="Cash register" hint="Ring up items; the customer scans to pay." color="#49d6aa" onPress={() => setMode('tally')} />
+                  <B icon="⏱" label="Open a tab" hint="Charge a customer by the minute." color="#9B59B6" onPress={() => { setTabQR(''); setMode('tab_setup'); }} />
+                  <B icon="🔍" label="Check a receipt" hint="Scan a customer's receipt to confirm they really paid." color="#e74c3c" onPress={() => setMode('verify')} />
+                  <View style={{ height: rs(12) }} />
+                </View>
+              );
+            })()}
 
-            
-
-            
-
-            {/* KV_NO_BLE_PAY: QR receive (Bluetooth removed) */}
-            <TouchableOpacity
-              style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14), alignItems: 'center', borderWidth: 1, borderColor: '#4169E1' }}
-              onPress={() => setMode('ble_receive')}
-            >
-              <Text style={{ color: '#4169E1', fontSize: rs(13), fontWeight: '600' }}>📷 Receive (show my QR)</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14), alignItems: 'center', borderWidth: 1, borderColor: '#49d6aa' }} onPress={() => setMode('tally')}>
-                <Text style={{ color: '#49d6aa', fontSize: rs(13), fontWeight: '600' }}>🧮 Store Tally / Cash Register</Text>
-              </TouchableOpacity>
-
-            {/* KV_TAB_METER: tab / meter entry points */}
-            <View style={{ flexDirection: 'row', gap: rs(8), marginTop: rs(8) }}>
-              <TouchableOpacity style={{ flex: 1, backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14), alignItems: 'center', borderWidth: 1, borderColor: '#9B59B6' }} onPress={() => { setTabQR(''); setMode('tab_setup'); }}>
-                <Text style={{ color: '#9B59B6', fontSize: rs(13), fontWeight: '600' }}>⏱ Open a Tab (store)</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={{ flex: 1, backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14), alignItems: 'center', borderWidth: 1, borderColor: '#9B59B6' }} onPress={() => setMode('tab_customer')}>
-                <Text style={{ color: '#9B59B6', fontSize: rs(13), fontWeight: '600' }}>⏱ {activeTab ? 'My Running Tab' : 'Scan a Tab'}</Text>
-              </TouchableOpacity>
-            </View>
-            
-
-            <TouchableOpacity style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14), alignItems: 'center', borderWidth: 1, borderColor: '#49d6aa' }} onPress={() => { setCart([]); setMode('shop'); }}>
-                <Text style={{ color: '#49d6aa', fontSize: rs(13), fontWeight: '600' }}>Shop Here (scan items)</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14), alignItems: 'center', borderWidth: 1, borderColor: '#e74c3c' }} onPress={() => setMode('verify')}>
-                <Text style={{ color: '#e74c3c', fontSize: rs(13), fontWeight: '600' }}>🔍 Security Verify</Text>
-              </TouchableOpacity>
             {/* Hotspot Info */}
             <View style={styles.hotspotCard}>
               <Text style={styles.hotspotTitle}>📶 Works Offline!</Text>

@@ -52,6 +52,17 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
   const [costs, setCosts] = useState<Costs>(NO_COSTS); // KV_PNL
   const [rev30, setRev30] = useState(0);
   const [editCosts, setEditCosts] = useState(false);
+  // KV_STATS_FOLD: each section folds to one line with its key number; sales + profit start open
+  const [fold, setFold] = useState<Record<string, boolean>>({ projects: false, sales: true, profit: true, pp: false, circ: false });
+  const Fold = ({ id, title, summary, color, children }: { id: string; title: string; summary: string; color?: string; children: React.ReactNode }) => (
+    <View style={{ marginTop: 10 }}>
+      <TouchableOpacity onPress={() => setFold({ ...fold, [id]: !fold[id] })} style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#161b14', borderRadius: 8, paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: '#2c3428' }}>
+        <Text style={{ color: color || C.pink, fontWeight: 'bold', fontSize: 14, flex: 1 }}>{(fold[id] ? '▾ ' : '▸ ') + title}</Text>
+        {!fold[id] ? <Text style={{ color: '#cfc6b0', fontSize: 12, marginLeft: 8 }} numberOfLines={1}>{summary}</Text> : null}
+      </TouchableOpacity>
+      {fold[id] ? <View style={{ marginTop: 6 }}>{children}</View> : null}
+    </View>
+  );
   useEffect(() => { (async () => { try { const r = await AsyncStorage.getItem(PNL_KEY); if (r) setCosts({ ...NO_COSTS, ...JSON.parse(r) }); } catch {} })(); }, []);
   const saveCosts = async (c: Costs) => { setCosts(c); try { await AsyncStorage.setItem(PNL_KEY, JSON.stringify(c)); } catch {} };
 
@@ -228,7 +239,26 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
           {busy && <ActivityIndicator color={C.pink} style={{ marginVertical: 20 }} />}
           {err ? <Text style={{ color: '#e74c3c', fontSize: 12 }}>{err}</Text> : null}
 
-          <Text style={{ color: C.pink, fontWeight: 'bold', fontSize: 14, marginBottom: 6 }}>MY PROJECTS (on-chain)</Text>
+          {/* KV_STATS_FOLD: the answer first - four tiles, tap one to jump open its section */}
+          {(() => {
+            let usdPer = 0; try { const p: any = require('./kas_price_feed').getKasPrice(); usdPer = Number((p && (p.usd || p.price || p.usdPerKas)) || 0); } catch {}
+            const P = kvPnl(usdPer > 0 ? rev30 * usdPer : 0, costs);
+            const tile = (v: string, l: string, col: string, id: string) => (
+              <TouchableOpacity key={l} onPress={() => setFold({ ...fold, [id]: true })} style={{ flex: 1, backgroundColor: '#12100c', borderRadius: 10, borderWidth: 1, borderColor: '#4a3f2e', paddingVertical: 10, marginHorizontal: 3, alignItems: 'center' }}>
+                <Text style={{ color: col, fontSize: 17, fontWeight: 'bold' }} numberOfLines={1} adjustsFontSizeToFit>{v}</Text>
+                <Text style={{ color: '#b8ab92', fontSize: 11, marginTop: 2, textAlign: 'center' }} numberOfLines={2}>{l}</Text>
+              </TouchableOpacity>
+            );
+            return (
+              <View style={{ flexDirection: 'row', marginBottom: 4 }}>
+                {tile(sales ? String(sales.deals) : '-', 'Completed sales', '#4ade80', 'sales')}
+                {tile(sales ? (sm ? '•••' : kasTxt(sales.kasIn)) : '-', 'Received', '#4ade80', 'sales')}
+                {tile(P.state === 'green' ? 'Profit' : P.state === 'red' ? 'Loss' : 'Even', 'Profit health', P.state === 'green' ? '#4ade80' : P.state === 'red' ? '#ef4444' : '#e9e2d0', 'profit')}
+                {tile(circ && circ.n > 0 ? Math.round(circ.pct * 100) + '%' : '-', 'Stayed in village', C.pink, 'circ')}
+              </View>
+            );
+          })()}
+          <Fold id="projects" title="MY PROJECTS (on-chain)" summary={games ? games.length + ' project' + (games.length === 1 ? '' : 's') : ''}>
           {games && games.length === 0 && <Text style={{ color: C.mut, fontSize: 12 }}>No published games on this device.</Text>}
           {(games || []).map((p) => (
             <View key={p.id} style={{ backgroundColor: C.card, borderRadius: 10, padding: 12, marginBottom: 8 }}>
@@ -241,8 +271,9 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
               </Text>
             </View>
           ))}
+          </Fold>
 
-          <Text style={{ color: C.pink, fontWeight: 'bold', fontSize: 14, marginVertical: 8 }}>MY STORE SALES (dual-signed)</Text>
+          <Fold id="sales" title="MY STORE SALES (dual-signed)" summary={sales ? sales.deals + ' deal' + (sales.deals === 1 ? '' : 's') : ''}>
           {sales && (
             <View style={{ backgroundColor: '#12100c', borderRadius: 10, padding: 12, marginBottom: 8, borderWidth: 1, borderColor: '#4a3f2e' }}>{/* KV_TERM: earthy screen */}
               <Text style={{ color: C.pink, fontFamily: 'monospace', fontSize: 10, marginBottom: 6 }}>▮ KV·TERM — SALES</Text>
@@ -259,7 +290,9 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
               {sales.deals === 0 && <Text style={{ color: '#a39a86', fontSize: 12, marginTop: 4 }}>No completed sales on this device yet.</Text>}
             </View>
           )}
+          </Fold>
           {/* KV_PNL: profit health bar */}
+          <Fold id="profit" title="💹 PROFIT HEALTH (30-day)" summary="tap to open">
           {(() => {
             let usdPer = 0; try { const p: any = require('./kas_price_feed').getKasPrice(); usdPer = Number((p && (p.usd || p.price || p.usdPerKas)) || 0); } catch {}
             const revUsd = usdPer > 0 ? rev30 * usdPer : 0;
@@ -282,7 +315,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
                   <View style={{ width: Math.max(4, Math.min(100, P.ratio * 50)) + '%', height: '100%', backgroundColor: fill, borderRightWidth: P.state === 'black' ? 2 : 0, borderRightColor: '#1c1917' } as any} />
                   <View style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 2, backgroundColor: C.pink }} />{/* pink break-even line */}
                 </View>
-                <Text style={{ color: '#a39a86', fontSize: 10, marginTop: 3, textAlign: 'center' }}>red = loss · pink line = break-even · green = profit</Text>
+                <Text style={{ color: '#a39a86', fontSize: 11, marginTop: 3, textAlign: 'center' }}>red = loss · pink line = break-even · green = profit</Text>
                 {usdPer <= 0 ? <Text style={{ color: '#D4AF37', fontSize: 11, marginTop: 6 }}>KAS price not loaded yet - open the Dashboard once, then re-derive.</Text> : null}
                 <Text style={{ color: col, fontWeight: 'bold', fontSize: 15, marginTop: 8 }}>
                   {P.state === 'green' ? 'Profitable' : P.state === 'red' ? 'Running at a loss' : 'Break-even'}: {usd(P.expected)}/mo
@@ -291,7 +324,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
                 <Text style={{ color: P.recessionFloor >= 0 ? '#4ade80' : '#ef4444', fontSize: 12, marginTop: 2 }}>Recession floor (sales −15%, USD-priced goods): {usd(P.recessionFloor)}/mo</Text>
                 <Text style={{ color: P.winterFloor >= 0 ? '#4ade80' : '#ef4444', fontSize: 12, marginTop: 2, fontWeight: 'bold' }}>Crypto-winter floor (KAS −85% + sales −15%): {usd(P.winterFloor)}/mo ← standard case</Text>
                 <Text style={{ color: '#3d4a8a', fontSize: 12, marginTop: 2 }}>Bull ceiling (KAS ×3, sales +50%): {usd(P.bullCeiling)}/mo — possibility, not a plan</Text>
-                <Text style={{ color: C.mut, fontSize: 10, marginTop: 2 }}>Anchored to history: alt bears drop 85–90% from ATH; 2008–09 retail fell ~12%; mid-cycle bulls ran ~3–4×. Plan costs on the winter floor; let the bull surprise you.</Text>
+                <Text style={{ color: C.mut, fontSize: 11, marginTop: 2 }}>Anchored to history: alt bears drop 85–90% from ATH; 2008–09 retail fell ~12%; mid-cycle bulls ran ~3–4×. Plan costs on the winter floor; let the bull surprise you.</Text>
                 <Text style={{ color: '#a39a86', fontSize: 12, marginTop: 2 }}>Break-even needs {isFinite(P.breakEvenRev) ? usd(P.breakEvenRev) : '—'}/mo in sales</Text>
                 <TouchableOpacity onPress={() => setEditCosts(!editCosts)} style={{ marginTop: 8 }}>
                   <Text style={{ color: '#3d4a8a', fontSize: 12 }}>{editCosts ? '▼ Hide my costs' : '▶ Enter my costs (USD, stays on this phone)'}</Text>
@@ -304,13 +337,17 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
                     {field('rent', 'Rent / mortgage', '$/month')}
                     {field('publish', 'Publish & launch', 'one-time $')}
                     {field('audit', 'Audit', 'one-time $')}
-                    <Text style={{ color: '#a39a86', fontSize: 10, marginTop: 6 }}>One-time costs are spread over 12 months. Revenue is verified on-chain; costs are your own numbers - never shared.</Text>
+                    <Text style={{ color: '#a39a86', fontSize: 11, marginTop: 6 }}>One-time costs are spread over 12 months. Revenue is verified on-chain; costs are your own numbers - never shared.</Text>
                   </View>
                 ) : null}
               </View>
             );
           })()}
+          </Fold>
+          {/* KV_STATS_FOLD: the theory sections live under one heading so they don't crowd your real numbers */}
+          <Text style={{ color: '#a39a86', fontSize: 11, fontWeight: 'bold', letterSpacing: 1, marginTop: 16 }}>VILLAGE ECONOMICS · story theory, hypothetical</Text>
           {/* KV_KPP: purchasing power - the story's economic model, measured live */}
+          <Fold id="pp" title="🏛 KASPA PURCHASING POWER" color={C.indigo} summary="hypothetical">
           {(() => {
             const STORY_D = 0.20; // Act 8 baseline: "priced significantly less in Kaspa"
             const n = kpp ? kpp.n : 0;
@@ -324,7 +361,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
             return (
               <View style={{ backgroundColor: C.card, borderRadius: 10, padding: 12, marginTop: 10, borderWidth: 1, borderColor: '#4f46e5' }}>
                 <Text style={{ color: C.indigo, fontWeight: 'bold', fontSize: 14 }}>🏛 KASPA PURCHASING POWER — hypothetical</Text>
-                <Text style={{ color: C.mut, fontSize: 10, marginTop: 4 }}>Theory from the KasVillage story (Act 8 dual pricing). Hypothetical — not advice.</Text>
+                <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>Theory from the KasVillage story (Act 8 dual pricing). Hypothetical — not advice.</Text>
                 <Text style={{ color: C.text, fontSize: 12, marginTop: 8 }}>
                   {cn > 0 || gn > 0
                     ? (cn > 0
@@ -353,29 +390,31 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
                         + (vidx.perCat && vidx.perCat.length ? '\n' + vidx.perCat.slice(0, 5).map((c: any) => c.cat + ' ' + pct(c.med) + ' (' + c.n + ')').join(' · ') : '')
                         + (vidx.unverified ? '\n(' + vidx.unverified + ' more not yet verified this session)' : '')}
                     </Text>
-                    <Text style={{ color: '#6366f1', fontSize: 9, marginTop: 3 }}>Signed records on chain, median per currency, counted only from posters with a 10+ KAS pledge or a settled trade. Computed on this phone.</Text>
+                    <Text style={{ color: '#6366f1', fontSize: 11, marginTop: 3 }}>Signed records on chain, median per currency, counted only from posters with a 10+ KAS pledge or a settled trade. Computed on this phone.</Text>
                   </View>
                 ) : null}
                 {(() => { // KV_PP_CROSS: Big-Mac style - the same village items priced outside in different countries (USD terms)
                   // PRIVACY 2026-11-02: only this phone's own checks (never shared)
                   const x = cmp && (cmp as any).cross && (cmp as any).cross.crossItems > 0 ? { c: (cmp as any).cross.cross, n: (cmp as any).cross.crossItems, src: 'your checks, this phone only' } : null;
-                  if (!x) return <Text style={{ color: C.mut, fontSize: 10, marginTop: 6 }}>🍔 Cross-country view appears once you price-check the same village item in two or more currencies. It stays on this phone.</Text>;
+                  if (!x) return <Text style={{ color: C.mut, fontSize: 11, marginTop: 6 }}>🍔 Cross-country view appears once you price-check the same village item in two or more currencies. It stays on this phone.</Text>;
                   return (
                     <View style={{ backgroundColor: '#fef3c7', borderRadius: 6, padding: 8, marginTop: 8 }}>
                       <Text style={{ color: '#78350f', fontSize: 11, fontWeight: 'bold' }}>🍔 CROSS-COUNTRY (Big-Mac style · {x.src} · {x.n} shared item{x.n === 1 ? '' : 's'})</Text>
                       <Text style={{ color: '#78350f', fontSize: 11, marginTop: 3, fontFamily: 'monospace' }}>
                         {x.c.slice(0, 8).map((r: any) => r.ccy.padEnd(4) + ' ' + (r.level <= 1 ? Math.round((1 - r.level) * 100) + '% cheaper' : Math.round((r.level - 1) * 100) + '% dearer') + ' than the average country (' + r.items + ')').join('\n')}
                       </Text>
-                      <Text style={{ color: '#92400e', fontSize: 9, marginTop: 3 }}>Same item, best outside price converted to USD through the KAS price in each currency. Cheaper = that currency buys more there (it looks undervalued, Big-Mac style).</Text>
+                      <Text style={{ color: '#92400e', fontSize: 11, marginTop: 3 }}>Same item, best outside price converted to USD through the KAS price in each currency. Cheaper = that currency buys more there (it looks undervalued, Big-Mac style).</Text>
                     </View>
                   );
                 })()}
-                {cn === 0 ? <Text style={{ color: C.mut, fontSize: 10, marginTop: 4 }}>Tip: tap 🔎 Compare prices on any village item, then enter the best price you found - your checks replace the estimate (and can be shared with the village index).</Text> : null}
+                {cn === 0 ? <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>Tip: tap 🔎 Compare prices on any village item, then enter the best price you found - your checks replace the estimate (and can be shared with the village index).</Text> : null}
 
               </View>
             );
           })()}
+          </Fold>
           {/* KV_CIRC: the yin-yang gauge */}
+          <Fold id="circ" title="☯ CIRCULARITY (estimated)" summary={circ && circ.n > 0 ? Math.round(circ.pct * 100) + '% stayed' : 'no data yet'}>
           {circ && circ.n > 0 ? (
             <View style={{ backgroundColor: C.card, borderRadius: 10, padding: 12, marginTop: 10 }}>
               <Text style={{ color: C.pink, fontWeight: 'bold', fontSize: 14 }}>☯ CIRCULARITY (estimated)</Text>
@@ -385,11 +424,12 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
               <Text style={{ color: C.text, fontSize: 12, marginTop: 6 }}>
                 {Math.round(circ.pct * 100) + '% of the KAS you spent stayed in the village'}{sm ? '' : ' (₭' + circ.inKas.toFixed(1) + ' circular · ₭' + circ.outKas.toFixed(1) + ' exited)'}
               </Text>
-              <Text style={{ color: C.mut, fontSize: 10, marginTop: 4 }}>
+              <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>
                 ☯️ The heartbeat of a dual economy: KAS circulates inside, dollars pay the outside bills — a complement, not a competitor. An ode to the Swiss, whose WIR has flowed this way since 1934.{'\n'}(Escrows, stores, registries and known counterparties count as village.)
               </Text>
             </View>
-          ) : null}
+          ) : <Text style={{ color: C.mut, fontSize: 12 }}>Appears once you have spent KAS - it shows how much stayed inside the village.</Text>}
+          </Fold>
 
           <View style={{ height: 24 }} />
         </ScrollView>
