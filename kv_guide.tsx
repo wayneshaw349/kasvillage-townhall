@@ -73,10 +73,42 @@ export const KV_GUIDE_TOPICS: KvGuideTopic[] = [
     steps: ['The person who owes taps "I owe someone", enters the amount and the other person\'s public key, and sends the IOU message.', 'The other person pastes it and taps Accept - an acceptance message goes back.', 'The person who owes pastes the acceptance, then taps Pay & Settle (or Cancel to free the coins).'],
     where: 'Dashboard → Village Tab (needs 150 XP)', tags: 'promise owe debt tab ledger' },
 
+  { id: 'deal-collateral', section: 'Deals & IOUs', icon: '🤝', title: 'Start a Collateral Agreement',
+    what: 'Both of you lock the same deposit as a promise of good faith - for services, loans, rentals, freelance work. When the job is done you each get your own deposit back.',
+    steps: ['Enter what the agreement is for and the deposit.', 'Send the proposal to the other person in your DM.', 'Follow the colored steps until both deposits are in.'], tags: 'deposit good faith service loan rental' },
+  { id: 'deal-trade', section: 'Deals & IOUs', icon: '🛍', title: 'Start a Trade (buy / sell)',
+    what: 'The buyer locks the price, the seller locks a smaller commitment deposit. When both approve the release, the seller gets paid and their deposit back.',
+    steps: ['The buyer creates the deal and sends it to the seller in your DM.', 'Pass the colored messages back and forth (Step N of 7).', 'Both approve the release.'], tags: 'buy sell purchase goods' },
+  { id: 'deal-continue', section: 'Deals & IOUs', icon: '▶️', title: 'Continue a deal',
+    what: 'Fills the Resume Agreement box with the deal\'s original proposal. Tap "Resume from Proposal" and the app works out your role, the escrow and your step from the proposal and the chain.',
+    tags: 'resume pick up' },
+  { id: 'iou-owe', section: 'Deals & IOUs', icon: '✍️', title: 'Write an IOU (I owe someone)',
+    what: 'You promise to pay someone later. The amount is set aside from your free coins - not sent - so you can\'t spend it by accident.',
+    steps: ['Enter the amount and the other person\'s public key (they copy it from My Pubkey).', 'Tap Create - share the IOU message with them.', 'When they send back an acceptance, paste it here.'], tags: 'promise debt write' },
+  { id: 'iou-paste', section: 'Deals & IOUs', icon: '📋', title: 'Paste an IOU message',
+    what: 'Paste what you were sent. An IOU (someone owes you): check it and Accept. An acceptance (someone accepted your IOU): then Pay & Settle or Cancel.',
+    tags: 'accept acceptance verify' },
+  { id: 'iou-accept', section: 'Deals & IOUs', icon: '✅', title: 'Accept an IOU',
+    what: 'Signs that you accept their promise and sends them an acceptance message. No money moves now - they pay later with Pay & Settle.', tags: 'agree promise' },
+  { id: 'iou-pay', section: 'Deals & IOUs', icon: '💸', title: 'Pay & Settle an IOU',
+    what: 'Sends the promised KAS to the person who accepted your IOU and closes it. This is a real payment and can\'t be reversed.', tags: 'pay settle close' },
+  { id: 'send-confirm', section: 'Everyday money', icon: '✅', title: 'Confirm & Send',
+    what: 'Sends the payment. Check the amount and the bold start and end of the address first - sends can\'t be reversed.', tags: 'confirm send final' },
+
   // ---- Stores
   { id: 'store', section: 'Stores', icon: '🏪', title: 'Run a store',
     what: 'Add items with prices, show customers a QR to pay, open pay-by-the-minute tabs, and check customer receipts. Your sales are counted only from deals the buyer co-signed - nothing self-reported.',
     where: 'Pay Nearby → I run the store', tags: 'register catalog items sell shop' },
+  { id: 'pn-showqr', section: 'Stores', icon: '📷', title: 'Show my QR (get paid)',
+    what: 'Shows your payment QR. The other person scans it with their wallet and pays you.', tags: 'receive qr get paid' },
+  { id: 'pn-shop', section: 'Stores', icon: '🛒', title: 'Shop here (scan items)',
+    what: 'At a store: scan the item codes as you shop, then pay once at the end. You get a receipt the store can check.', tags: 'customer cart scan' },
+  { id: 'pn-tab', section: 'Stores', icon: '⏱', title: 'Pay-by-the-minute tab',
+    what: 'For things charged by time - laundry, parking, rentals. The store shows a tab QR, you scan it, and you pay for the minutes used when you stop.', tags: 'meter tab minute' },
+  { id: 'pn-register', section: 'Stores', icon: '🧮', title: 'Cash register (run a store)',
+    what: 'Ring up a customer\'s items. The customer scans your QR to pay. Add your items and prices first in Manage Items.', tags: 'register store sell' },
+  { id: 'pn-receipt', section: 'Stores', icon: '🔍', title: 'Check a receipt',
+    what: 'Scan a customer\'s receipt QR to confirm they really paid for what they are carrying out.', tags: 'verify security receipt' },
   { id: 'bizstats', section: 'Stores', icon: '📊', title: 'Project & Store Stats',
     what: 'Your sales, profit health, projects and village economics. Every number is re-derived from the Kaspa chain or dual-signed records. Your own costs stay on your phone.',
     where: 'Dashboard → Stats', tags: 'profit sales revenue business' },
@@ -137,10 +169,14 @@ export function kvOpenGuide(topicId?: string): void { try { g.__kvGuideOpen && g
 export const kvGuideTopic = (id: string) => KV_GUIDE_TOPICS.find((t) => t.id === id) || null;
 
 /** In Tutorial mode: explain first, then run. In Real mode: just run. */
-export function kvExplainThen(id: string, run?: () => void): void {
+export function kvExplainThen(id: string, run?: () => void, opts?: { once?: boolean }): void {
   let tut = false; try { tut = require('./kv_tutorial').kvIsTutorial(); } catch {}
   const t = kvGuideTopic(id);
   if (!tut || !t) { run && run(); return; }
+  // once: in-screen steps explain the first time per session, then just run (repeat taps stay quick)
+  const seen: Record<string, boolean> = (g.__kvGuideSeen = g.__kvGuideSeen || {});
+  if (opts && opts.once && seen[id]) { run && run(); return; }
+  if (opts && opts.once) seen[id] = true;
   const body = t.what + (t.steps && t.steps.length ? '\n\nHow:\n' + t.steps.map((s, i) => (i + 1) + '. ' + s).join('\n') : '');
   Alert.alert('🎓 ' + t.title, body, [
     { text: 'Cancel', style: 'cancel' },

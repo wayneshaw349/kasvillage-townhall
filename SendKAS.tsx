@@ -787,7 +787,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
                 
                 <TouchableOpacity
                   style={[styles.confirmBtn, resolved.type === 'stealth' && styles.confirmBtnStealth]}
-                  onPress={handleSend}
+                  onPress={() => require('./kv_guide').kvExplainThen('send-confirm', handleSend, { once: true })}
                 >
                   <Text style={styles.confirmBtnText}>Confirm & Send</Text>
                 </TouchableOpacity>

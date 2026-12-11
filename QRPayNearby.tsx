@@ -266,8 +266,8 @@ export const QRPayNearby: React.FC<{ onClose: () => void; onNavigateSend?: (addr
           <View style={styles.modeContainer}>
             {/* KV_PAY_NEARBY_UI: grouped by who you are right now - same buttons, same screens, plain one-line hints */}
             {(() => {
-              const B = ({ icon, label, hint, color, onPress }: { icon: string; label: string; hint: string; color: string; onPress: () => void }) => (
-                <TouchableOpacity onPress={onPress} style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), paddingVertical: rs(14), paddingHorizontal: rs(14), borderWidth: 1, borderColor: color, flexDirection: 'row', alignItems: 'center' }}>
+              const B = ({ icon, label, hint, color, onPress, topic }: { icon: string; label: string; hint: string; color: string; onPress: () => void; topic?: string }) => (
+                <TouchableOpacity onPress={() => (topic ? require('./kv_guide').kvExplainThen(topic, onPress, { once: true }) : onPress())} style={{ marginTop: rs(8), backgroundColor: '#1A1A2E', borderRadius: rs(12), paddingVertical: rs(14), paddingHorizontal: rs(14), borderWidth: 1, borderColor: color, flexDirection: 'row', alignItems: 'center' }}>
                   <Text style={{ fontSize: rs(22), marginRight: rs(12) }}>{icon}</Text>
                   <View style={{ flex: 1 }}>
                     <Text style={{ color, fontSize: rs(15), fontWeight: '700' }}>{label}</Text>
@@ -281,14 +281,14 @@ export const QRPayNearby: React.FC<{ onClose: () => void; onNavigateSend?: (addr
                 <View>
                   <Text style={styles.modeTitle}>What are you doing?</Text>
                   <H t="I'M GETTING PAID" />
-                  <B icon="📷" label="Show my QR" hint="The other person scans it and pays you." color="#4169E1" onPress={() => setMode('ble_receive')} />
+                  <B icon="📷" label="Show my QR" hint="The other person scans it and pays you." color="#4169E1" topic="pn-showqr" onPress={() => setMode('ble_receive')} />
                   <H t="I'M PAYING AT A STORE" />
-                  <B icon="🛒" label="Shop here (scan items)" hint="Scan the store's item codes, then pay once at the end." color="#49d6aa" onPress={() => { setCart([]); setMode('shop'); }} />
-                  <B icon="⏱" label={activeTab ? 'My running tab' : 'Scan a tab'} hint={activeTab ? 'See what you owe so far, or pay and close it.' : 'Pay as you go - by the minute (laundry, parking, rentals).'} color="#9B59B6" onPress={() => setMode('tab_customer')} />
+                  <B icon="🛒" label="Shop here (scan items)" hint="Scan the store's item codes, then pay once at the end." color="#49d6aa" topic="pn-shop" onPress={() => { setCart([]); setMode('shop'); }} />
+                  <B icon="⏱" label={activeTab ? 'My running tab' : 'Scan a tab'} hint={activeTab ? 'See what you owe so far, or pay and close it.' : 'Pay as you go - by the minute (laundry, parking, rentals).'} color="#9B59B6" topic="pn-tab" onPress={() => setMode('tab_customer')} />
                   <H t="I RUN THE STORE" />
-                  <B icon="🧮" label="Cash register" hint="Ring up items; the customer scans to pay." color="#49d6aa" onPress={() => setMode('tally')} />
-                  <B icon="⏱" label="Open a tab" hint="Charge a customer by the minute." color="#9B59B6" onPress={() => { setTabQR(''); setMode('tab_setup'); }} />
-                  <B icon="🔍" label="Check a receipt" hint="Scan a customer's receipt to confirm they really paid." color="#e74c3c" onPress={() => setMode('verify')} />
+                  <B icon="🧮" label="Cash register" hint="Ring up items; the customer scans to pay." color="#49d6aa" topic="pn-register" onPress={() => setMode('tally')} />
+                  <B icon="⏱" label="Open a tab" hint="Charge a customer by the minute." color="#9B59B6" topic="pn-tab" onPress={() => { setTabQR(''); setMode('tab_setup'); }} />
+                  <B icon="🔍" label="Check a receipt" hint="Scan a customer's receipt to confirm they really paid." color="#e74c3c" topic="pn-receipt" onPress={() => setMode('verify')} />
                   <View style={{ height: rs(12) }} />
                 </View>
               );
