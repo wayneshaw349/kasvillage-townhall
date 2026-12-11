@@ -986,6 +986,9 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
           </View>
         )}
 
+        {/* KV_PROTECTION: every shield in one place */}
+        {(() => { const { ProtectionCard } = require('./kv_protection'); return <ProtectionCard />; })()}
+        {(() => { const { KvGuideModal } = require('./kv_guide'); return <KvGuideModal />; })()}
         {/* KV_RECLAIM */}
         <MyPledgesCard hidden={__sm} />
         <RetirePledgeCard />

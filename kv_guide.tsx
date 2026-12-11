@@ -198,7 +198,7 @@ export const KvGuideModal: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [topic, setTopic] = useState('');
   const [q, setQ] = useState('');
-  useEffect(() => { g.__kvGuideOpen = (id: string) => { setTopic(id || ''); setQ(''); setOpen(true); }; return () => { if (g.__kvGuideOpen) g.__kvGuideOpen = undefined; }; }, []);
+  useEffect(() => { const fn = (id: string) => { setTopic(id || ''); setQ(''); setOpen(true); }; g.__kvGuideOpen = fn; return () => { if (g.__kvGuideOpen === fn) g.__kvGuideOpen = undefined; }; }, []); // the newest mounted screen owns it
   if (!open) return null;
   const t = topic ? kvGuideTopic(topic) : null;
   const list = kvGuideSearch(q);
