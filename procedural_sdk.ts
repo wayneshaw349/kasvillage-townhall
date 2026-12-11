@@ -1196,7 +1196,7 @@ export function scanDAppCode(code: string, registeredDomains: string[] = []): Sc
     }
 
     // eval() — always blocked
-    if (/[^a-zA-Z]eval\s*\(/.test(line) && !/\/\//.test(line.split('eval')[0])) {
+    if (/(^|[^a-zA-Z0-9_$])eval\s*\(/.test(line) && !/\/\//.test(line.split('eval')[0])) { // KV_SCAN_FIX: also catch eval( at the start of a line
       violations.push({ line: lineNum, pattern: 'eval', code: line, severity: 'critical' });
       continue;
     }

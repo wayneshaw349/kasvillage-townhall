@@ -1,0 +1,17 @@
+const Mod = require('module'); const _ol = Mod._load; Mod._load = function (r: string, ...a: any[]) { if (r === 'react-native') return { View: 'V', Text: 'T', TouchableOpacity: 'O', Alert: {} }; return _ol.call(this, r, ...a); };
+(globalThis as any).__DEV__ = false;
+const { kvScanSummary } = require('./kv_publish_checklist');
+const { scanDAppCode } = require('./procedural_sdk');
+let pass = 0, fail = 0; const ok = (c: any, m: string) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+ok(!kvScanSummary(null).ran, 'no scan yet');
+const good = kvScanSummary(scanDAppCode("import { kvFetch } from './procedural_sdk';\nconst x = 1;"));
+ok(good.ran && good.sdkImport && !good.rawFetch, 'walkthrough-style passes import check ' + JSON.stringify(good));
+const raw = kvScanSummary(scanDAppCode("import { kvFetch } from './procedural_sdk';\nfetch('https://x.com/a');"), true);
+ok(raw.rawFetch, 'raw fetch flagged as warning');
+const bad = kvScanSummary(scanDAppCode("const a = 1;\neval('2');"));
+ok(!bad.sdkImport && bad.critical >= 1 && !bad.passed, 'no import + eval fails ' + JSON.stringify(bad));
+const ev2 = kvScanSummary(scanDAppCode("import { kvFetch } from './procedural_sdk';\neval('2');"));
+ok(ev2.critical >= 1 && !ev2.passed, 'eval at line start now caught');
+const ok3 = kvScanSummary(scanDAppCode("import { kvFetch } from './procedural_sdk';\nconst evaluate = (x) => x;\nretrieval(1);"));
+ok(ok3.critical === 0, 'words containing eval not flagged ' + JSON.stringify(ok3));
+console.log(`publish checklist: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);

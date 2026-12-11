@@ -1655,6 +1655,8 @@ const QualityGateModal: React.FC<QualityGateModalProps> = ({ visible, onClose, o
       const customDomains = manifest.customDomains.split(',').map(d => d.trim()).filter(Boolean);
       const result = scanDAppCode(pastedCode, customDomains);
       setScanResult(result);
+      (globalThis as any).__kvLastScan = result; // KV_PUBLISH_CHECK: the checklist reads the latest scan
+      (globalThis as any).__kvLastRawFetch = /(^|[^a-zA-Z0-9_$.])fetch\s*\(/m.test(pastedCode.replace(/kvFetch\s*\(/g, '')); // raw fetch even when kvFetch is also imported
       console.log('[SDK-Scan]', result.passed ? 'PASSED' : 'FAILED', 
         'violations:', result.violations.length, 
         'warnings:', result.warnings.length,
@@ -5308,6 +5310,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         {/* DApps Tab */}
         {activeView === 'dapps' && (
           <SectionCard title="DApp & Game Management">
+            {(() => { const { KvPublishChecklist } = require('./kv_publish_checklist'); return <KvPublishChecklist />; })()}
             <KvChainGamePublish />
             <Text style={wsStyles.sectionSubtitle}>
               DApps are posted by YOU directly to Arweave. KasVillage verifies for display visibility only.
