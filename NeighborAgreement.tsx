@@ -1216,10 +1216,10 @@ const SHIP_CARRIER_URL: Record<string, string> = {
 
 const DOSSIER_EXPLAIN: Record<string, string> = {
   proposal: 'AN OFFER TO TRADE. Lists who is buying, who is selling, the amounts, and is signed by the proposer. Pasting it lets you review and accept. Accepting means you agree to lock your collateral. You are NOT sending money by pasting - only by funding later.',
-  templates: 'THE SELLER\'S REFUND + KILL TEMPLATES. The refund lets the seller reclaim their own collateral if the trade times out. The kill neutralises that refund once you fund. Co-signing these does NOT send your money - it lets the seller fund first. These transactions can only pay the funder or return money to escrow; they cannot pay a stranger, and the refund cannot fire before the agreed timeout.',
-  cosig: 'YOUR CO-SIGNATURES on the refund and kill. Sending these back lets the seller fund the escrow. You are NOT sending money at this step.',
+  templates: 'THE SELLER\'S REFUND + KILL TEMPLATES. The refund lets the seller reclaim their own collateral if the trade times out. The kill neutralises that refund once you fund. Co-signing these does NOT send your money - it lets the seller fund first. These transactions can only pay the funder or return money to lockbox; they cannot pay a stranger, and the refund cannot fire before the agreed timeout.',
+  cosig: 'YOUR CO-SIGNATURES on the refund and kill. Sending these back lets the seller fund the lockbox. You are NOT sending money at this step.',
   response: 'THE SELLER\'S SIGNATURE on the release. Combined with yours it completes the payout to the seller. This is the final signing step before funds move.',
-  kill: 'A TRANSACTION THAT ONLY MOVES ESCROW MONEY BACK TO ESCROW - it pays no one. It exists so the seller\'s refund is cancelled once you fund. Safe to hold; broadcasting it costs nothing and cannot take anyone\'s money.',
+  kill: 'A TRANSACTION THAT ONLY MOVES LOCKBOX MONEY BACK TO LOCKBOX - it pays no one. It exists so the seller\'s refund is cancelled once you fund. Safe to hold; broadcasting it costs nothing and cannot take anyone\'s money.',
 };
 // Note: these explain what each payload TYPE does. The app\'s guards (signature check,
 // template verification, kill-gate) verify the actual contents when you act.
@@ -1788,7 +1788,7 @@ function parseClipboard(raw: string): {
               const _kKillId = killTxIdOf(_k.txBody);
               if (_escrowTxId !== _k.predictedTxId && _escrowTxId !== _kKillId) {
                 console.warn('[Kill-Gate] Escrow is neither the kill input nor the kill output. This kill tx is not for this escrow. NOT funding.');
-                if (!cancelled) Alert.alert('Cancel Ticket Mismatch', 'The cancel ticket the seller sent does not correspond to the collateral sitting in escrow, so it cannot cancel their refund. Your payment has NOT been sent. Ask the seller to re-send it, and do not fund until this clears.');
+                if (!cancelled) Alert.alert('Cancel Ticket Mismatch', 'The cancel ticket the seller sent does not correspond to the collateral sitting in lockbox, so it cannot cancel their refund. Your payment has NOT been sent. Ask the seller to re-send it, and do not fund until this clears.');
                 return;
               }
               if (_escrowTxId === _k.predictedTxId) {
@@ -2584,7 +2584,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       if (_body) {
         setAgreementType(null); // the Resume Agreement box lives on the first screen
         setManualAgrId(_body);
-        Alert.alert('Ready to continue', 'The original proposal for "' + _d + '" is filled in the Resume Agreement box below.\n\nTap "Resume from Proposal" - it works out your role, the escrow and your step from the proposal and the chain.');
+        Alert.alert('Ready to continue', 'The original proposal for "' + _d + '" is filled in the Resume Agreement box below.\n\nTap "Resume from Proposal" - it works out your role, the lockbox and your step from the proposal and the chain.');
         return;
       }
       Alert.alert('Paste the proposal to continue', 'This phone did not keep the original proposal for "' + _d + '". Copy it from your DM with the other person (or from 📄 Payloads) and paste it in the Resume Agreement box, then tap "Resume from Proposal".');
@@ -2625,8 +2625,8 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
         if (_rb > 0) {
           console.warn('[RESUME-ROLE-GUARD] role unresolved but escrow FUNDED', _rb, '- blocking restart, must recover');
           Alert.alert(
-            'Do Not Start Over - Escrow Is Funded',
-            'This agreement holds ' + _rb.toFixed(2) + ' KAS in escrow, but your role could not be determined from the stored record. Do NOT create a new agreement - that would risk the funds. Recover by pasting the ORIGINAL proposal from your DM, which restores buyer/seller identity. If you cannot find it, ask the other party to resend it.',
+            'Do Not Start Over - Lockbox Is Funded',
+            'This agreement holds ' + _rb.toFixed(2) + ' KAS in lockbox, but your role could not be determined from the stored record. Do NOT create a new agreement - that would risk the funds. Recover by pasting the ORIGINAL proposal from your DM, which restores buyer/seller identity. If you cannot find it, ask the other party to resend it.',
             [{ text: 'OK' }]
           );
           return;
@@ -2634,7 +2634,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
         console.warn('[RESUME-ROLE-GUARD] role unresolved, escrow empty - safe to restart');
         Alert.alert(
           'Could Not Determine Your Role',
-          'This agreement could not be read as buyer or seller, and nothing is funded in escrow. It is safe to start over - re-paste the original proposal from your DM, or ask the other party to resend it.',
+          'This agreement could not be read as buyer or seller, and nothing is funded in lockbox. It is safe to start over - re-paste the original proposal from your DM, or ask the other party to resend it.',
           [{ text: 'OK' }]
         );
         return;
@@ -2642,13 +2642,13 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       if (row.route === 'release') {
         setContract({ agreementId: row.agrId, multisigAddress: row.frostAddress, frostData: { address: row.frostAddress, network: row.network, frostCounter: row.frostCounter }, itemPriceKas: row.buyerKas, sellerCommitmentKas: row.sellerKas, buyerPubkey: row.buyerPubkey || '', sellerPubkey: row.sellerPubkey || '' } as any);
         setRole(row.role); setStep(5);
-        Alert.alert('Resumed at Release', 'Escrow holds ' + (row.balanceKas || 0).toFixed(2) + ' KAS.');
+        Alert.alert('Resumed at Release', 'Lockbox holds ' + (row.balanceKas || 0).toFixed(2) + ' KAS.');
         return;
       }
-      if (row.route === 'done') { Alert.alert('Already Complete', 'This agreement is finished (escrow ' + (row.balanceKas || 0).toFixed(2) + ' KAS).'); return; }
+      if (row.route === 'done') { Alert.alert('Already Complete', 'This agreement is finished (lockbox ' + (row.balanceKas || 0).toFixed(2) + ' KAS).'); return; }
       setContract({ agreementId: row.agrId, multisigAddress: row.frostAddress, frostData: { address: row.frostAddress, network: row.network, frostCounter: row.frostCounter }, itemPriceKas: row.buyerKas, sellerCommitmentKas: row.sellerKas, buyerPubkey: row.buyerPubkey || '', sellerPubkey: row.sellerPubkey || '' } as any);
       setRole(row.role); setStep(row.route === 'poll' || row.route === 'inbox' ? 3 : 4); /* INBOX-ROUTE-FIX: paste/ceremony phases resume at step 3, never release */
-      Alert.alert('Resuming — ' + String(row.phase).replace('_', ' '), 'Escrow at ' + (row.balanceKas || 0).toFixed(2) + ' KAS. Funding continues automatically.');
+      Alert.alert('Resuming — ' + String(row.phase).replace('_', ' '), 'Lockbox at ' + (row.balanceKas || 0).toFixed(2) + ' KAS. Funding continues automatically.');
     } catch (e) { console.warn('[LocalList] resume failed:', e); Alert.alert('Error', e instanceof Error ? e.message : 'Resume failed'); }
   };
 
@@ -2695,13 +2695,13 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
           _usdOwed = require('./kv_usd_deal').usdToSompi(_usdT.usd, _usdPx) + BigInt(Math.round((contract.sellerCommitmentKas || 0) * 1e8));
           console.log('[USD-Deal] buyer price check: $' + _usdT.usd.toFixed(2) + ' agreed, KAS now $' + _usdPx.toFixed(6) + ' (start $' + _usdT.rate + ', buffer ' + _usdT.buf + '%) -> seller owed ' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. deposit');
           const _go = await new Promise<boolean>((res) => Alert.alert('USD-priced release',
-            'Agreed price: $' + _usdT.usd.toFixed(2) + '\nKAS price now: $' + _usdPx.toFixed(6) + '\n\nSeller receives $' + _usdT.usd.toFixed(2) + ' worth (' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. their deposit). Whatever is left in escrow comes back to you.\n\nIf KAS fell further than the buffer, the seller receives the whole escrow.',
+            'Agreed price: $' + _usdT.usd.toFixed(2) + '\nKAS price now: $' + _usdPx.toFixed(6) + '\n\nSeller receives $' + _usdT.usd.toFixed(2) + ' worth (' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. their deposit). Whatever is left in lockbox comes back to you.\n\nIf KAS fell further than the buffer, the seller receives the whole lockbox.',
             [{ text: 'Cancel', style: 'cancel', onPress: () => res(false) }, { text: 'Build release', onPress: () => res(true) }], { cancelable: false }));
           if (!_go) { setIsLoading(false); return; }
         }
       }
       if (releaseMode === 'cancel' || releaseMode === 'split' || _usdT) {
-        if (!(contract.buyerPubkey || '').trim() || !(contract.sellerPubkey || '').trim()) { Alert.alert('Missing Party Keys', 'This resumed agreement lacks the party pubkeys, so a release template cannot be built safely. Re-paste the ORIGINAL proposal from your DM to restore them - the escrow is untouched.'); setIsLoading(false); return; }
+        if (!(contract.buyerPubkey || '').trim() || !(contract.sellerPubkey || '').trim()) { Alert.alert('Missing Party Keys', 'This resumed agreement lacks the party pubkeys, so a release template cannot be built safely. Re-paste the ORIGINAL proposal from your DM to restore them - the lockbox is untouched.'); setIsLoading(false); return; }
       const _bx = (contract.buyerPubkey || '').length === 66 ? (contract.buyerPubkey || '').slice(2) : (contract.buyerPubkey || '');
         const _sx = (contract.sellerPubkey || '').length === 66 ? (contract.sellerPubkey || '').slice(2) : (contract.sellerPubkey || '');
 // nonces are generated inside buildReleaseTemplate, after the UTXO sort.
@@ -3064,7 +3064,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
         case 'cosigned': return seller ? 'Co-signature received - your collateral is funding now.' : 'Waiting for the seller to lock their deposit. Their cancel ticket arrives next - paste it in your PURPLE box.';
         case 'seller_funded': return seller ? 'Your deposit is locked. Send the cancel ticket to the buyer (their PURPLE box) so they can pay.' : 'Seller locked their deposit. Paste their cancel ticket into your PURPLE box - your payment sends automatically after.';
         case 'kill_dead': return seller ? 'Refund is dead - waiting for the buyer to fund.' : 'Refund is dead - your payment sends on the next poll automatically.';
-        case 'fully_funded': return 'Escrow is fully funded. Proceed to Release.';
+        case 'fully_funded': return 'Lockbox is fully funded. Proceed to Release.';
         default: return 'Continuing where the agreement is.';
       }
     };
@@ -3083,7 +3083,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const _snl = require('./snail_rule').trustFromStats({ successes: _sc.settled, deadlocks: _sc.deadlocked }); // KV_SNAIL_BADGE
           _line = _sc.total > 0
             ? (_snl.snail ? '🐌 SLOW LANE - only ' + Math.round(_snl.pComplete * 100) + '% of their deals finished. Be careful.\n\n' : '') + _sc.settled + ' settled\n' + (_sc.deadlocked + _sc.open) + ' unresolved\n' + _sc.total + (_sc.truncated ? '+' : '') + ' escrows total\n\nTraded with ' + _sc.distinctCounterparties + ' distinct part' + (_sc.distinctCounterparties === 1 ? 'y' : 'ies') + '\n\nRead from Kaspa consensus. Unresolved means the trade did not settle - it does not say who walked away.'
-            : 'No escrow history found on-chain for this key.';
+            : 'No lockbox history found on-chain for this key.';
         }
       } catch (_qe) { console.warn('[Scan] accept-gate lookup failed:', _qe); _line = 'On-chain history unavailable right now.'; }
       // KV_DEAL_UI: what accepting means, in plain words, above the history
@@ -3118,7 +3118,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               const _arb = Number(_exPh.balanceKas || 0);
               if (_arb > 0) {
                 console.warn('[RESUME-ROLE-GUARD] accept-resume: role unresolved but FUNDED', _arb, '- blocking restart');
-                Alert.alert('Do Not Start Over - Escrow Is Funded', 'This agreement holds ' + _arb.toFixed(2) + ' KAS in escrow, but your role could not be determined. Do NOT create a new agreement. Recover by pasting the ORIGINAL proposal from your DM. If you cannot find it, ask the other party to resend it.', [{ text: 'OK' }]);
+                Alert.alert('Do Not Start Over - Lockbox Is Funded', 'This agreement holds ' + _arb.toFixed(2) + ' KAS in lockbox, but your role could not be determined. Do NOT create a new agreement. Recover by pasting the ORIGINAL proposal from your DM. If you cannot find it, ask the other party to resend it.', [{ text: 'OK' }]);
                 return;
               }
               console.warn('[RESUME-ROLE-GUARD] accept-resume: role unresolved, escrow empty - safe to restart');
@@ -3126,7 +3126,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               return;
             }
           }
-          if (_exRoute === 'release') { setContract({ agreementId: _agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: _exRec.network || 'testnet-10', frostCounter: _exRec.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert('Resumed at Release', 'Escrow holds ' + _exPh.balanceKas.toFixed(2) + ' KAS.'); return; }
+          if (_exRoute === 'release') { setContract({ agreementId: _agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: _exRec.network || 'testnet-10', frostCounter: _exRec.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert('Resumed at Release', 'Lockbox holds ' + _exPh.balanceKas.toFixed(2) + ' KAS.'); return; }
           if (_exRoute === 'done') { Alert.alert('Already Complete', 'This agreement is finished.'); return; }
           setStep(_exRoute === 'inbox' || _exRoute === 'poll' ? 3 : 4); /* INBOX-ROUTE-FIX */ Alert.alert('Resuming - ' + _exPh.phase.replace('_',' '), nextActionMsg(_exPh.phase, (_exRec.origin === 'mine' ? 'buyer' : (_exRec.role || 'seller'))) /* ROLE-BY-PUBKEY: origin 'mine'=I authored=buyer; else stored role */); return;
         }
@@ -3134,7 +3134,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
     }
       laStep(_agrId, 'agreed').catch(() => {});
     setAcceptingId(_agrId);
-    kvBusyMsg.current = 'Accepting the deal and setting up the shared escrow…'; setIsLoading(true);
+    kvBusyMsg.current = 'Accepting the deal and setting up the shared lockbox…'; setIsLoading(true);
     try {
       const isFromArweave = !!agreement.arweave_tx_id;
       const wallet = await loadMainWallet();
@@ -3344,7 +3344,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const frostNetwork = wallet.network || 'testnet-10';
           if (myPubkey && proposerPubkey && String(myPubkey).toLowerCase() === String(proposerPubkey).toLowerCase()) {
             console.error('[FROST-GUARD] ABORT: counterparty pubkey equals my own -', String(myPubkey).slice(0, 16));
-            Alert.alert('Cannot Derive Escrow', 'The counterparty key is identical to yours. A 2-of-2 escrow needs two distinct keys - re-check the pasted proposal or the saved contact.');
+            Alert.alert('Cannot Derive Lockbox', 'The counterparty key is identical to yours. A 2-of-2 lockbox needs two distinct keys - re-check the pasted proposal or the saved contact.');
             return;
           }
           console.log('[FROST-DEBUG] pubkeyA:', myPubkey?.slice(0,16), 'pubkeyB:', proposerPubkey?.slice(0,16), 'network:', frostNetwork, 'agrId:', agrId);
@@ -3492,11 +3492,11 @@ const nextActionMsg = (ph: string, rl: string): string => {
             setSellerLocked(true);
             setContract(prev => ({ ...prev, sellerLockTxId: String(_rgPp.predictedTxId || '') }));
             if (_rgKill) { try { await Clipboard.setStringAsync(kvTitled('kill', agrId, JSON.stringify(_rgKill))); } catch {} }
-            Alert.alert('Already Funded', 'Your collateral is already in escrow on-chain (the earlier funding went through). Nothing was rebuilt or re-sent.' + (_rgKill ? '\n\nThe cancel ticket is on your clipboard again - send it to the buyer (their PURPLE box).' : ''));
+            Alert.alert('Already Funded', 'Your collateral is already in lockbox on-chain (the earlier funding went through). Nothing was rebuilt or re-sent.' + (_rgKill ? '\n\nThe cancel ticket is on your clipboard again - send it to the buyer (their PURPLE box).' : ''));
             setIsLoading(false); setAcceptingId(null); return;
           }
           if (_rgFs === 'unknown') {
-            Alert.alert('Cannot Verify Funding', 'Could not confirm on-chain whether your earlier funding landed, so nothing was rebuilt (a rebuild could fund twice). Wait a minute and tap Accept again. If the escrow stays empty, use Abort Pending Agreement.');
+            Alert.alert('Cannot Verify Funding', 'Could not confirm on-chain whether your earlier funding landed, so nothing was rebuilt (a rebuild could fund twice). Wait a minute and tap Accept again. If the lockbox stays empty, use Abort Pending Agreement.');
             setIsLoading(false); setAcceptingId(null); return;
           }
           console.log('[KV_NONCE_ONCE] Frozen templates have consumed nonces - rebuilding with fresh nonces.');
@@ -3717,7 +3717,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
   };
 
   const handleLock = async () => {
-    kvBusyMsg.current = 'Locking your deposit into the escrow…'; setIsLoading(true);
+    kvBusyMsg.current = 'Locking your deposit into the lockbox…'; setIsLoading(true);
     try {
       const wallet = await loadMainWallet();
       if (!wallet) { Alert.alert('Error', 'Wallet not initialized'); setIsLoading(false); return; }
@@ -3996,7 +3996,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af', marginLeft: 6 }}>{String(r.role || '').toUpperCase()}</Text>
                             </View>
                             <Text style={{ fontSize: rs.font(11), color: _st.mine ? '#15803d' : '#64748b', marginTop: 4, fontWeight: _st.mine ? 'bold' : 'normal' }}>{'Step ' + _st.stepNum + ' of ' + _st.total + ' · ' + (_st.mine ? 'YOUR TURN: ' : 'Waiting on them: ') + _st.label}</Text>
-                            <Text style={{ fontSize: rs.font(10), color: '#78716c', marginTop: 2 }}>{(r.balanceKas || 0).toFixed(2) + ' KAS in escrow · tap to continue' + (!(r.balanceKas > 0) ? ' · swipe left to cancel' : '')}</Text>
+                            <Text style={{ fontSize: rs.font(10), color: '#78716c', marginTop: 2 }}>{(r.balanceKas || 0).toFixed(2) + ' KAS in lockbox · tap to continue' + (!(r.balanceKas > 0) ? ' · swipe left to cancel' : '')}</Text>
                           </TouchableOpacity>
                           </KvSwipeCard>
                         );
@@ -4409,7 +4409,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                 const _exPh = await _laMod.derivePhase(parsed.agrId);
                                 const _exRoute = _laMod.routeForPhase(_exPh.phase);
                                 console.log("[Paste-Resume] existing agreement", parsed.agrId, "step:", _exRec.step, "phase:", _exPh.phase, "route:", _exRoute);
-                                if (_exRoute === "release") { setContract({ agreementId: parsed.agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: parsed.network || "testnet-10", frostCounter: parsed.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert("Resumed at Release", "You already hold this agreement. Escrow: " + _exPh.balanceKas.toFixed(2) + " KAS."); return; }
+                                if (_exRoute === "release") { setContract({ agreementId: parsed.agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: parsed.network || "testnet-10", frostCounter: parsed.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert("Resumed at Release", "You already hold this agreement. Lockbox: " + _exPh.balanceKas.toFixed(2) + " KAS."); return; }
                                 if (_exRoute === "done") { Alert.alert("Already Complete", "This agreement is finished."); return; }
                                 setStep(_exRoute === 'inbox' || _exRoute === 'poll' ? 3 : 4); /* INBOX-ROUTE-FIX */ Alert.alert('Resuming - ' + _exPh.phase.replace('_',' '), nextActionMsg(_exPh.phase, (_exRec.origin === 'mine' ? 'buyer' : (_exRec.role || 'seller'))) /* ROLE-BY-PUBKEY: origin 'mine'=I authored=buyer; else stored role */); return;
                               }
@@ -4651,7 +4651,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               ? 'KAS now $' + _usdLive.toFixed(6) + ' \u00b7 buffer ' + _usdBufEff + '% (suggested for this timeout) \u00b7 you lock ' + (_usdLockKas || '\u2014') + ' KAS'
                               : 'Waiting for a live KAS price\u2026'}
                           </Text>
-                          <Text style={[styles.inputNote, { marginTop: 4 }]}>At release the seller gets exactly this dollar amount in KAS, and the rest of the buffer comes back to you. If KAS drops more than the buffer, the seller gets the whole escrow. Max timeout 14 days.</Text>
+                          <Text style={[styles.inputNote, { marginTop: 4 }]}>At release the seller gets exactly this dollar amount in KAS, and the rest of the buffer comes back to you. If KAS drops more than the buffer, the seller gets the whole lockbox. Max timeout 14 days.</Text>
                         </View>
                       ) : null}
                     </View>
@@ -4708,7 +4708,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     const terms = { usd: Math.round(_usdNum * 100) / 100, rate: _usdLive, buf: _usdBufEff };
                     const lock = U.kasToLock(terms.usd, terms.rate, terms.buf);
                     Alert.alert('USD-priced deal',
-                      'Item: ' + base + '\nPrice: $' + terms.usd.toFixed(2) + '\nYou lock: ' + lock + ' KAS (price + ' + terms.buf + '% buffer at $' + terms.rate.toFixed(6) + ')\n\nAt release the seller receives $' + terms.usd.toFixed(2) + ' worth of KAS and the rest comes back to you.\n\nIf KAS falls more than ' + terms.buf + '% before release, the seller receives the whole escrow - which may be worth less than $' + terms.usd.toFixed(2) + '.\n\nThis is a payment term for this item only.',
+                      'Item: ' + base + '\nPrice: $' + terms.usd.toFixed(2) + '\nYou lock: ' + lock + ' KAS (price + ' + terms.buf + '% buffer at $' + terms.rate.toFixed(6) + ')\n\nAt release the seller receives $' + terms.usd.toFixed(2) + ' worth of KAS and the rest comes back to you.\n\nIf KAS falls more than ' + terms.buf + '% before release, the seller receives the whole lockbox - which may be worth less than $' + terms.usd.toFixed(2) + '.\n\nThis is a payment term for this item only.',
                       [{ text: 'Cancel', style: 'cancel' }, { text: 'Continue', onPress: () => {
                         setContract(p => ({ ...p, itemDescription: base + ' ' + U.formatUsdTag(terms), itemPriceKas: lock }));
                         setRole('buyer'); setStep(3);
@@ -5049,7 +5049,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               try { await SecureStore.setItemAsync('kv_paste_cosign_' + (contract.agreementId || ''), v); } catch {} // CAPTURE seller templates
                               console.log('[Refund-Cosign] Signed. lockTime =', _tmpl.lt, 'now =', String(_now), 'N =', String(_N));
                               console.log('[Kill-Cosign] Signed. kills utxo', (_killT.u[0]?.t || '').slice(0, 16) + ':0');
-                              Alert.alert('Both Approved', 'Signatures copied. Send them back to the seller — they will fund the escrow, then send you the cancel ticket.');
+                              Alert.alert('Both Approved', 'Signatures copied. Send them back to the seller — they will fund the lockbox, then send you the cancel ticket.');
                             } catch (e) {
                               console.error('[Refund-Cosign] Error:', e);
                               Alert.alert('Error', e instanceof Error ? e.message : 'Approval failed');
@@ -5083,12 +5083,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _in = _kt?.transaction?.inputs?.[0];
                               const _out = _kt?.transaction?.outputs?.[0];
                               const _pred = _in?.previousOutpoint?.transactionId || '';
-                              if (!_pred || _in?.previousOutpoint?.index !== 0) { Alert.alert('Invalid', 'Cancel ticket does not spend an escrow output at index 0.'); return; }
+                              if (!_pred || _in?.previousOutpoint?.index !== 0) { Alert.alert('Invalid', 'Cancel ticket does not spend a lockbox output at index 0.'); return; }
                               if ((_kt.transaction.inputs || []).length !== 1 || (_kt.transaction.outputs || []).length !== 1) { Alert.alert('Invalid', 'Cancel ticket must have exactly 1 input and 1 output.'); return; }
                               // It must pay back into the escrow, never to a person.
                               const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return escrowScriptForAddress(_pkA.length === 66 ? _pkA.slice(2) : _pkA, contract.multisigAddress || ''); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
                               const _outScript = _out?.scriptPublicKey?.scriptPublicKey || _out?.scriptPublicKey || '';
-                              if (String(_outScript) !== _esc) { Alert.alert('Rejected', 'The cancel ticket does not return the collateral to the escrow. Do not fund.'); return; }
+                              if (String(_outScript) !== _esc) { Alert.alert('Rejected', 'The cancel ticket does not return the collateral to the lockbox. Do not fund.'); return; }
                               if (Number(_kt.transaction.lockTime || 0) !== 0) { Alert.alert('Rejected', 'The cancel ticket has a lockTime — it must be broadcastable immediately.'); return; }
                               await SecureStore.setItemAsync('kv_kill_' + (contract.agreementId || ''), JSON.stringify({ txBody: _kt, predictedTxId: _pred, createdAt: Date.now() }));
                               console.log('[Kill] Stored. Kills utxo', _pred.slice(0, 16) + ':0');
@@ -5132,7 +5132,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           <TouchableOpacity onPress={async () => { if (kvSignFundLockRef.current) { console.log('[KV_INFLIGHT_LOCK] Sign & Fund already running - ignored'); return; } kvSignFundLockRef.current = true; const v = stagedSig; setStagedSig('');
                             const _agrId = contract.agreementId || '';
                             try {
-                              kvBusyMsg.current = 'Signing and funding the escrow…'; setIsLoading(true);
+                              kvBusyMsg.current = 'Signing and funding the lockbox…'; setIsLoading(true);
                               const _pj = await SecureStore.getItemAsync('kv_refund_pending_' + _agrId);
                               if (!_pj) { Alert.alert('No Pending Refund', 'Nothing is frozen for this agreement. Re-accept it to start over.'); setIsLoading(false); return; }
                               const _p = JSON.parse(_pj);
@@ -5341,11 +5341,11 @@ nonces: _killNonces,
                             const _uResp = await fetch(_api + '/addresses/' + _r.frostAddr + '/utxos');
                             const _u = _uResp.ok ? await _uResp.json() : [];
                             if (Array.isArray(_u) && _u.length > 1) {
-                              Alert.alert('Buyer Has Funded', 'The buyer also funded the escrow, so this is a live trade. Reclaiming now would strand their deposit. Use release or mutual cancel instead.');
+                              Alert.alert('Buyer Has Funded', 'The buyer also funded the lockbox, so this is a live trade. Reclaiming now would strand their deposit. Use release or mutual cancel instead.');
                               return;
                             }
                             if (Array.isArray(_u) && _u.length === 0) {
-                              Alert.alert('Nothing to Reclaim', 'The escrow is empty — the collateral has already moved.');
+                              Alert.alert('Nothing to Reclaim', 'The lockbox is empty — the collateral has already moved.');
                               return;
                             }
                             Alert.alert('Reclaim Collateral?', 'Broadcast the timelocked refund for ' + (Number(_r.amountSompi) / 1e8) + ' KAS back to your wallet?', [
@@ -5398,12 +5398,12 @@ nonces: _killNonces,
                             const _net = String(_pp.network || 'testnet-10');
                             const _api = _net.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                             const _fr = _pp.frostAddr || contract.multisigAddress || '';
-                            if (!_fr || _fr.length < 20) { Alert.alert('Error', 'Pending record has no escrow address - cannot verify safety. Not touching anything.'); return; }
+                            if (!_fr || _fr.length < 20) { Alert.alert('Error', 'Pending record has no lockbox address - cannot verify safety. Not touching anything.'); return; }
                             const _ur = await fetch(_api + '/addresses/' + _fr + '/utxos');
-                            if (!_ur.ok) { Alert.alert('Error', 'Could not check the escrow on L1. Not touching anything - try again.'); return; }
+                            if (!_ur.ok) { Alert.alert('Error', 'Could not check the lockbox on L1. Not touching anything - try again.'); return; }
                             const _uu = await _ur.json();
                             if (Array.isArray(_uu) && _uu.length > 0) {
-                              Alert.alert('Cannot Abort', 'The escrow already holds funds on-chain, so this is a live agreement. Aborting now would strand real collateral. Use Reclaim (after the timeout) or a mutual release instead.');
+                              Alert.alert('Cannot Abort', 'The lockbox already holds funds on-chain, so this is a live agreement. Aborting now would strand real collateral. Use Reclaim (after the timeout) or a mutual release instead.');
                               return;
                             }
                             Alert.alert('Abort Pending Agreement?', 'The buyer never returned their approval and nothing was sent on-chain. This frees your reserved ' + (Number(_pp.amountSompi || 0) / 1e8) + ' KAS and deletes the frozen (unsigned) refund. The agreement cannot be resumed after this.', [

@@ -195,7 +195,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
       L.push('');
       L.push('== VERIFIED ON-CHAIN (anyone can re-derive these from Kaspa L1) ==');
       if (sales) {
-        L.push('Sales (dual-signed escrow deals): ' + sales.deals + ' completed · ' + sales.buyers + ' distinct buyers · ' + sales.kasIn.toFixed(2) + ' KAS received' + (usdPer > 0 ? ' (~' + usd(sales.kasIn * usdPer) + ')' : ''));
+        L.push('Sales (dual-signed lockbox deals): ' + sales.deals + ' completed · ' + sales.buyers + ' distinct buyers · ' + sales.kasIn.toFixed(2) + ' KAS received' + (usdPer > 0 ? ' (~' + usd(sales.kasIn * usdPer) + ')' : ''));
         sales.top.forEach((it, i) => L.push('  ' + (i + 1) + '. ' + it.label + ' — ' + it.n + '× · ' + it.kas.toFixed(2) + ' KAS'));
       }
       L.push('30-day revenue run-rate: ' + rev30.toFixed(2) + ' KAS' + (usdPer > 0 ? ' (~' + usd(rev30 * usdPer) + '/mo)' : ''));

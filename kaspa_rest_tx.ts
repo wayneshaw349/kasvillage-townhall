@@ -588,7 +588,7 @@ export async function sendKaspaViaRest(params: {
     let _refilled = 0n;
     if (_pub) {
       // KV_RETIRE_LOCK: never move money ONTO a retired main address
-      try { if (await require('./kv_retire_pledge').kvMainRetired()) return { success: false, error: 'Your main address is retired, so it can no longer fund public proofs (pledges, escrow). Use your new identity.' }; } catch {}
+      try { if (await require('./kv_retire_pledge').kvMainRetired()) return { success: false, error: 'Your main address is retired, so it can no longer fund public proofs (pledges, lockbox). Use your new identity.' }; } catch {}
       const _rf = await _kvRefillIdentity(params);
       if (_rf && !_rf.ok) return { success: false, error: _rf.error };
       if (_rf && _rf.moved) _refilled = _rf.moved;
