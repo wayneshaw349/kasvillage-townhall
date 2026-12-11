@@ -106,7 +106,7 @@ interface EngineHostProps {
 
 // Permissions the engine's schema knows. The descriptor's declared list is the
 // grant set; anything else is denied regardless of what the running game asks.
-const KNOWN_PERMS = ['identity', 'stats', 'balance', 'persist'] as const;
+const KNOWN_PERMS = ['identity', 'stats', 'balance', 'persist', 'textures'] as const;
 
 // per-session cap so a hostile descriptor cannot hammer the bridge
 const MAX_CALLS_PER_MINUTE = 120;
@@ -229,6 +229,14 @@ export const EngineHost: React.FC<EngineHostProps> = ({
           if (choice === 'deny') { respond(id, { error: 'player declined: balance' }); break; }
           const sompi = Number(await bridge.getBalanceSompi());
           respond(id, choice === 'exact' ? { sompi } : { range: kvBalanceRange(sompi), approximate: true });
+          break;
+        }
+        case 'getTexture': {
+          // KV_TEXTURES: approved, fingerprint-pinned material textures only (rock, grass, bark...)
+          if (!grants.has('textures')) { respond(id, { error: 'permission denied: textures' }); break; }
+          const tid = String((params && params.id) || '');
+          try { respond(id, { dataUri: await require('./kv_textures').kvTexture(tid) }); }
+          catch (e: any) { respond(id, { error: String(e?.message || e) }); }
           break;
         }
         case 'getState':

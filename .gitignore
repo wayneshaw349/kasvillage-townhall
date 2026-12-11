@@ -46,3 +46,5 @@ modkey_qr.png
 
 # Dev/test browser copies of KasCity - never publish (standing rule)
 dev_*_browser.html
+textures/*
+!textures/.gitkeep
