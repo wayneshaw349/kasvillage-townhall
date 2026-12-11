@@ -231,3 +231,34 @@ export const KvSwipeCard: React.FC<{ onCancel: () => void; children: React.React
     </View>
   );
 };
+
+// ---------------------------------------------------------------------------
+// KV_BUSY: a "please wait" card while a deal step builds/signs/checks, so nobody
+// taps again or leaves before the copy window pops up. Seconds tick so it never looks frozen.
+// ---------------------------------------------------------------------------
+export const KvBusyOverlay: React.FC<{ visible: boolean; msg?: string }> = ({ visible, msg }) => {
+  const [sec, setSec] = useState(0);
+  const [hid, setHid] = useState(false); // after 30s the card can be hidden, so a stuck step never blocks the screen
+  React.useEffect(() => {
+    setHid(false);
+    if (!visible) { setSec(0); return; }
+    const t0 = Date.now(); const id = setInterval(() => setSec(Math.floor((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, [visible]);
+  if (!visible || hid) return null;
+  return (
+    <View pointerEvents="auto" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000, elevation: 20, backgroundColor: 'rgba(15,23,42,0.55)', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      <View style={{ backgroundColor: '#fff', borderRadius: 14, padding: 20, width: '100%', maxWidth: 360, alignItems: 'center', borderWidth: 2, borderColor: '#4f46e5' }}>
+        <Text style={{ fontSize: 30 }}>⏳</Text>
+        <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#1e1b4b', marginTop: 6, textAlign: 'center' }}>{msg || 'Working on your deal…'}</Text>
+        <Text style={{ fontSize: 13, color: '#475569', marginTop: 8, textAlign: 'center', lineHeight: 19 }}>Please wait. If there is a message to send, a window to copy it pops up when it's ready. Don't leave this screen.</Text>
+        <Text style={{ fontSize: 12, color: '#6366f1', marginTop: 10, fontWeight: 'bold' }}>{sec + 's'}{sec >= 20 ? ' · still working - the network can be slow' : ''}</Text>
+        {sec >= 30 ? (
+          <TouchableOpacity onPress={() => setHid(true)} style={{ marginTop: 12, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#cbd5e1' }}>
+            <Text style={{ color: '#475569', fontSize: 13 }}>Hide this (keep waiting in the background)</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+};

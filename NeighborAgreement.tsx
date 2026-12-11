@@ -130,7 +130,7 @@ import { getUserStats } from './wallet_registration_v2';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { upsertAgreement as laUpsert, advanceStep as laStep, abortAgreement as laAbort, recordArweaveTx as laArTx, listActiveAgreements, derivePhase, routeForPhase, recordPayload } from './local_agreements';
 import * as Clipboard from 'expo-clipboard';
-import { kvDropTitle, kvTitled, DealTracker, PlainReceipt, kvReceiptText, KvPasteBtn, KvSwipeCard } from './kv_deal_ui'; // KV_DEAL_UI (display only)
+import { kvDropTitle, kvTitled, DealTracker, PlainReceipt, kvReceiptText, KvPasteBtn, KvSwipeCard, KvBusyOverlay } from './kv_deal_ui'; // KV_DEAL_UI (display only)
 
 import {
   STEPS,
@@ -1317,6 +1317,7 @@ function parseClipboard(raw: string): {
   const [sellerRequestedRelease, setSellerRequestedRelease] = useState(false);
   const [proposedSplit, setProposedSplit] = useState({ buyerGets: 0, sellerGets: 0 });
   const [isLoading, setIsLoading] = useState(false);
+  const kvBusyMsg = React.useRef(''); // KV_BUSY: what the wait card says
   const [sellerResponseB64, setSellerResponseB64] = useState('');
   const [sellerTrackingNum, setSellerTrackingNum] = useState('');
   const [templateBuilt, setTemplateBuilt] = useState(false);
@@ -2653,7 +2654,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
 
   // === TX TEMPLATE + DELAYED R FLOW ===
   const buildReleaseTemplate = async () => {
-    setIsLoading(true);
+    kvBusyMsg.current = 'Building the release template…'; setIsLoading(true);
     try {
       const wallet = await loadMainWallet();
       if (!wallet?.privKeyHex || !contract.frostData || !contract.agreementId) {
@@ -3133,7 +3134,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
     }
       laStep(_agrId, 'agreed').catch(() => {});
     setAcceptingId(_agrId);
-    setIsLoading(true);
+    kvBusyMsg.current = 'Accepting the deal and setting up the shared escrow…'; setIsLoading(true);
     try {
       const isFromArweave = !!agreement.arweave_tx_id;
       const wallet = await loadMainWallet();
@@ -3716,7 +3717,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
   };
 
   const handleLock = async () => {
-    setIsLoading(true);
+    kvBusyMsg.current = 'Locking your deposit into the escrow…'; setIsLoading(true);
     try {
       const wallet = await loadMainWallet();
       if (!wallet) { Alert.alert('Error', 'Wallet not initialized'); setIsLoading(false); return; }
@@ -3918,6 +3919,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
     <Modal visible={visible} animationType="slide" transparent>
       <View style={styles.overlay}>
         <View style={styles.modal}>
+          <KvBusyOverlay visible={isLoading} msg={kvBusyMsg.current} />{/* KV_BUSY */}
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
               <Text style={{ fontSize: 20, marginRight: 8 }}>🏠</Text>
@@ -4019,7 +4021,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       const _raw = (manualAgrId || '').trim();
                       const _kvStart = _raw.indexOf('KV|');
                       if (_kvStart < 0) { Alert.alert('Invalid', 'Paste the full KV proposal, not just the AGR ID.'); return; }
-                      setIsLoading(true);
+                      kvBusyMsg.current = 'Reading the proposal and checking the chain…'; setIsLoading(true);
                       try {
                         const _wallet = await loadMainWallet();
                         if (!_wallet?.privKeyHex) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
@@ -4944,7 +4946,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         {stagedCosign.length >= 20 && (
                           <TouchableOpacity onPress={async () => { const v = stagedCosign; setStagedCosign('');
                             try {
-                              setIsLoading(true);
+                              kvBusyMsg.current = 'Checking and signing the approval…'; setIsLoading(true);
                               const _w = await loadMainWallet();
                               if (!_w?.privKeyHex) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
                               const _ppLines = v.trim().split(/\r?\n/).filter(x => x.trim()); const _ppPayload = _ppLines.length ? _ppLines[_ppLines.length - 1] : v; /* PASTE-SANITIZE: instruction headers ride above the payload */ const _pp = _ppPayload.split('|');
@@ -5123,7 +5125,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           <TouchableOpacity onPress={async () => { if (kvSignFundLockRef.current) { console.log('[KV_INFLIGHT_LOCK] Sign & Fund already running - ignored'); return; } kvSignFundLockRef.current = true; const v = stagedSig; setStagedSig('');
                             const _agrId = contract.agreementId || '';
                             try {
-                              setIsLoading(true);
+                              kvBusyMsg.current = 'Signing and funding the escrow…'; setIsLoading(true);
                               const _pj = await SecureStore.getItemAsync('kv_refund_pending_' + _agrId);
                               if (!_pj) { Alert.alert('No Pending Refund', 'Nothing is frozen for this agreement. Re-accept it to start over.'); setIsLoading(false); return; }
                               const _p = JSON.parse(_pj);
@@ -5343,7 +5345,7 @@ nonces: _killNonces,
                               { text: 'Cancel', style: 'cancel' },
                               { text: 'Reclaim', onPress: async () => {
                                 try {
-                                  setIsLoading(true);
+                                  kvBusyMsg.current = 'Reclaiming your deposit…'; setIsLoading(true);
                                   const _resp = await fetch(_api + '/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(_r.txBody) });
                                   if (!_resp.ok) {
                                     const _t = await _resp.text();
@@ -5401,7 +5403,7 @@ nonces: _killNonces,
                               { text: 'Keep Waiting', style: 'cancel' },
                               { text: 'Abort & Free Funds', style: 'destructive', onPress: async () => {
                                 try {
-                                  setIsLoading(true);
+                                  kvBusyMsg.current = 'Freeing your funds…'; setIsLoading(true);
                                   try { await releaseCommitment(_agrId); console.log('[Abort] Released UTXO tags for', _agrId); } catch (e) { console.warn('[Abort] releaseCommitment failed:', e); }
       laAbort(_agrId, 'abort').catch(() => {});
                                   await SecureStore.deleteItemAsync('kv_refund_pending_' + _agrId).catch(() => {});
@@ -5691,7 +5693,7 @@ nonces: _killNonces,
                           const v = kvDropTitle(txt).trim();
                           if (v.length < 20) return;
                           try {
-                            setIsLoading(true);
+                            kvBusyMsg.current = 'Signing the release…'; setIsLoading(true);
                             const wallet = await loadMainWallet();
                             if (!wallet) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
                             const tmpl = parseTemplate(stripKvHeader(v));

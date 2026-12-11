@@ -275,6 +275,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                 <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain, and the proof bundle on this phone outlives pruning. Export it now and keep a copy off-phone. Your records also carry one-time hash links from the seed (identity = signature + seed), so a cracked key alone cannot forge them.'
                   : idAnchor === 'foreign' ? '⚠ A DIFFERENT identity commitment exists on chain. Investigate before trusting this identity.'
                   : idAnchor === 'none' ? 'Identity anchor: not yet published. One small tx commits the hash of your NEXT identity key (derived from the seed) - a thief who someday cracks your public key still cannot claim your name.'
+                  : idAnchor === 'busy' ? '⏳ Working… reading the Kaspa chain, building your proof and asking Bitcoin timestamp servers. This can take up to 15 seconds - please wait.'
                   : 'Identity anchor: tap Check to read the chain.'}</Text>
                 <View style={{ flexDirection: 'row', gap: rs.s(10), marginTop: rs.s(8) }}>
                   {idAnchor !== 'committed' ? (
