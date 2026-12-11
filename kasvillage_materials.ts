@@ -204,7 +204,7 @@ const PATTERNS: Record<string, Pattern> = {
   plaster: (u, v, P, s, w) => {
     const big = kvFbm(u, v, 3, 4, s), fine = kvFbm(u, v, 48, 4, s + 5);
     const C = kvWorley(u, v, P.crackCells ?? 6, s + 9, 1), crack = smooth(0.035, 0, C.f2 - C.f1) * (kvFbm(u, v, 6, 3, s + 12) > 0.62 - w * 0.25 ? 1 : 0);
-    const flake = smooth(0.62 - w * 0.2, 0.68 - w * 0.2, kvFbm(u, v, 8, 5, s + 15));     // plaster fallen off
+    const flake = smooth(0.7 - w * 0.12, 0.74 - w * 0.12, kvFbm(u, v, 5, 5, s + 15));   // plaster fallen off (rare patches)
     const h = clamp01(0.6 + (big - 0.5) * 0.25 + fine * 0.12 - crack * 0.35 - flake * 0.3);
     return { h, id: big, face: 1 - crack, tone: fine, gap: Math.max(crack, flake) };
   },
@@ -290,7 +290,7 @@ export const KV_MATERIAL_PRESETS: Record<string, KvMaterialRecipe> = {
   // houses
   red_brick:       { type: 'bricks', palette: ['#6e2f22', '#8f4630', '#a85a3c'], mortarColor: '#b9ae9c', grime: 0.4, wear: 0.3 },
   old_brick:       { type: 'bricks', palette: ['#5a3328', '#7d4a37', '#97644a'], mortarColor: '#8e8676', grime: 0.7, wear: 0.7, moss: 0.25 },
-  plaster_wall:    { type: 'plaster', palette: ['#c9bea8', '#ddd3bf', '#ece5d6'], grime: 0.45, wear: 0.35 },
+  plaster_wall:    { type: 'plaster', palette: ['#c9bea8', '#ddd3bf', '#ece5d6'], mortarColor: '#9c8b76', grime: 0.45, wear: 0.35 },
   timber_wall:     { type: 'planks', palette: ['#4a3522', '#6b4d31', '#86633f'], params: { rows: 10, length: 1 }, grime: 0.35, wear: 0.4 },
   roof_clay:       { type: 'roof_tiles', palette: ['#7a2e1c', '#a1452a', '#bc5a36'], mortarColor: '#2a1a12', grime: 0.5, moss: 0.2 },
   roof_slate:      { type: 'slate', palette: ['#2c3036', '#3d434a', '#535a62'], mortarColor: '#16181b', grime: 0.3, wear: 0.3 },
