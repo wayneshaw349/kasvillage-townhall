@@ -130,7 +130,7 @@ import { getUserStats } from './wallet_registration_v2';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { upsertAgreement as laUpsert, advanceStep as laStep, abortAgreement as laAbort, recordArweaveTx as laArTx, listActiveAgreements, derivePhase, routeForPhase, recordPayload } from './local_agreements';
 import * as Clipboard from 'expo-clipboard';
-import { kvDropTitle, kvTitled, DealTracker, PlainReceipt, kvReceiptText, KvPasteBtn } from './kv_deal_ui'; // KV_DEAL_UI (display only)
+import { kvDropTitle, kvTitled, DealTracker, PlainReceipt, kvReceiptText, KvPasteBtn, KvSwipeCard } from './kv_deal_ui'; // KV_DEAL_UI (display only)
 
 import {
   STEPS,
@@ -2452,14 +2452,16 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       for (const _a of _all) {
         if (!_a || !_a.agrId) continue;
         if (_a.step === 'aborted') continue;
-        let _phase = '', _bal = 0, _route = '', _b = 0, _se = 0, _frost = '';
+        let _phase = '', _bal = 0, _route = '', _b = 0, _se = 0, _frost = '', _l1 = false;
         try {
           const _ph = await _mod.derivePhase(_a.agrId);
           _phase = _ph.phase; _bal = _ph.balanceKas; _b = _ph.buyerKas; _se = _ph.sellerKas; _frost = _ph.frostAddress;
-          _route = _mod.routeForPhase(_ph.phase);
+          _route = _mod.routeForPhase(_ph.phase); _l1 = !!_ph.l1Ok;
+          // KV_DEAL_SWIPE: a finished deal falls off the list for good
+          if (_ph.phase === 'complete') { try { if (_a.step !== 'complete') await _mod.advanceStep(_a.agrId, 'complete'); } catch {} continue; }
         } catch (e) { console.warn('[LocalList] derivePhase failed', _a.agrId, e); _b = Number(_a.buyerAmountSompi || 0) / 1e8; _se = Number(_a.sellerAmountSompi || 0) / 1e8; }
         const _role = _a.role || (_a.origin === 'mine' ? 'buyer' : 'seller'); /* ROLE-LABEL-FIX: stored role wins; origin fallback only */
-        _rows.push({ agrId: _a.agrId, role: _role, phase: _phase || _a.step || 'proposed', route: _route, balanceKas: _bal, buyerKas: _b, sellerKas: _se, frostAddress: _frost, network: _a.network || 'testnet-10', frostCounter: _a.frostCounter, buyerPubkey: _a.buyerPubkey || '', sellerPubkey: _a.sellerPubkey || '', description: _a.description || _a.agrId /* RESUME-PUBKEY-FIX */, updatedAt: _a.updatedAt || _a.createdAt || 0 });
+        _rows.push({ agrId: _a.agrId, role: _role, phase: _phase || _a.step || 'proposed', route: _route, balanceKas: _bal, buyerKas: _b, sellerKas: _se, frostAddress: _frost, network: _a.network || 'testnet-10', frostCounter: _a.frostCounter, buyerPubkey: _a.buyerPubkey || '', sellerPubkey: _a.sellerPubkey || '', description: _a.description || _a.agrId /* RESUME-PUBKEY-FIX */, l1Ok: _l1, updatedAt: _a.updatedAt || _a.createdAt || 0 });
       }
       _rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       setLocalList(_rows);
@@ -2586,6 +2588,17 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       }
       Alert.alert('Paste the proposal to continue', 'This phone did not keep the original proposal for "' + _d + '". Copy it from your DM with the other person (or from 📄 Payloads) and paste it in the Resume Agreement box, then tap "Resume from Proposal".');
     } catch { setAgreementType(null); Alert.alert('Paste the proposal to continue', 'Copy the original proposal from your DM (or 📄 Payloads) into the Resume Agreement box, then tap "Resume from Proposal".'); }
+  };
+  // KV_DEAL_SWIPE: drop a deal from this phone - only when no money has moved
+  const kvCancelDeal = async (r: any) => {
+    const _d = String((r && (r.description || r.agrId)) || '').slice(0, 40);
+    let _rec: any = null; try { _rec = await require('./local_agreements').getAgreement(r.agrId); } catch {}
+    const _why = require('./kv_deal_ui').kvCancelBlock(r, _rec);
+    if (_why) { Alert.alert("Can't cancel here", _why); return; }
+    Alert.alert('Cancel "' + _d + '"?', 'No money has moved, so nothing is lost. This removes the deal from your list.\n\nThe other person is NOT told - send them a message in your DM.', [
+      { text: 'Keep it', style: 'cancel' },
+      { text: 'Cancel deal', style: 'destructive', onPress: async () => { try { await require('./local_agreements').abortAgreement(r.agrId, 'cancelled before funding'); } catch {} try { await loadLocalList(); } catch {} } },
+    ]);
   };
   const kvGuardNew = (go: () => void) => {
     const _ip = kvInProgress();
@@ -3967,14 +3980,16 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       {_ip.map((r: any, i: number) => {
                         const _st = ceremonyStatus(String(r.phase || ''), r.role === 'buyer' || r.role === 'seller' ? r.role : null);
                         return (
-                          <TouchableOpacity key={r.agrId + i} onPress={() => kvContinueDeal(r)} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12, marginBottom: 8 }}>
+                          <KvSwipeCard key={r.agrId + i} onCancel={() => kvCancelDeal(r)}>
+                          <TouchableOpacity onPress={() => kvContinueDeal(r)} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12 }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                               <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#1e293b', flex: 1 }} numberOfLines={1}>{r.description || r.agrId}</Text>
                               <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af', marginLeft: 6 }}>{String(r.role || '').toUpperCase()}</Text>
                             </View>
                             <Text style={{ fontSize: rs.font(11), color: _st.mine ? '#15803d' : '#64748b', marginTop: 4, fontWeight: _st.mine ? 'bold' : 'normal' }}>{'Step ' + _st.stepNum + ' of ' + _st.total + ' · ' + (_st.mine ? 'YOUR TURN: ' : 'Waiting on them: ') + _st.label}</Text>
-                            <Text style={{ fontSize: rs.font(10), color: '#78716c', marginTop: 2 }}>{(r.balanceKas || 0).toFixed(2) + ' KAS in escrow · tap to continue'}</Text>
+                            <Text style={{ fontSize: rs.font(10), color: '#78716c', marginTop: 2 }}>{(r.balanceKas || 0).toFixed(2) + ' KAS in escrow · tap to continue' + (!(r.balanceKas > 0) ? ' · swipe left to cancel' : '')}</Text>
                           </TouchableOpacity>
+                          </KvSwipeCard>
                         );
                       })}
                     </View>

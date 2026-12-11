@@ -83,3 +83,16 @@ function bannerRoute(txt: string): { kind: string; agr: string; body: string } |
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   if (fail) process.exit(1);
 })();
+
+// KV_DEAL_SWIPE
+{
+  const { kvCancelBlock } = require('./kv_deal_ui');
+  let p2 = 0, f2 = 0; const ok2 = (c: any, m: string) => { if (c) p2++; else { f2++; console.log('FAIL', m); } };
+  ok2(kvCancelBlock({ l1Ok: true, balanceKas: 0, phase: 'proposed' }, {}) === null, 'fresh deal cancellable');
+  ok2(kvCancelBlock({ l1Ok: true, balanceKas: 0, phase: 'cosigned' }, {}) === null, 'cosigned, unfunded cancellable');
+  ok2(!!kvCancelBlock({ l1Ok: false, balanceKas: 0, phase: 'proposed' }, {}), 'offline blocked');
+  ok2(!!kvCancelBlock({ l1Ok: true, balanceKas: 5, phase: 'proposed' }, {}), 'money in escrow blocked');
+  ok2(!!kvCancelBlock({ l1Ok: true, balanceKas: 0, phase: 'seller_funded' }, {}), 'funding phase blocked');
+  ok2(!!kvCancelBlock({ l1Ok: true, balanceKas: 0, phase: 'agreed' }, { escrowTxId: 'ab' }), 'sent tx blocked');
+  console.log(`deal swipe: ${p2} passed, ${f2} failed`); if (f2) process.exit(1);
+}
