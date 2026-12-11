@@ -14,4 +14,9 @@ const ev2 = kvScanSummary(scanDAppCode("import { kvFetch } from './procedural_sd
 ok(ev2.critical >= 1 && !ev2.passed, 'eval at line start now caught');
 const ok3 = kvScanSummary(scanDAppCode("import { kvFetch } from './procedural_sdk';\nconst evaluate = (x) => x;\nretrieval(1);"));
 ok(ok3.critical === 0, 'words containing eval not flagged ' + JSON.stringify(ok3));
+const b64 = 'iVBORw0KGgo' + 'A'.repeat(400);
+const img = scanDAppCode("import { kvFetch } from './procedural_sdk';\nconst t = 'data:image/png;base64," + b64 + "';\n");
+ok(!img.passed && img.violations.some((v: any) => v.pattern === 'embedded_image_data'), 'embedded base64 picture caught');
+const tiny = scanDAppCode("import { kvFetch } from './procedural_sdk';\nconst c = canvas.toDataURL('image/png');\nconst svg = 'data:image/svg+xml;utf8,<svg></svg>';");
+ok(!tiny.violations.some((v: any) => v.pattern === 'embedded_image_data'), 'canvas.toDataURL and plain SVG still fine');
 console.log(`publish checklist: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);

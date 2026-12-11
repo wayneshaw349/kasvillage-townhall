@@ -1195,6 +1195,12 @@ export function scanDAppCode(code: string, registeredDomains: string[] = []): Sc
       continue;
     }
 
+    // KV_SCAN_FIX: pictures smuggled in as embedded data (data:image/png;base64,...) - a raster image is a raster image
+    if (/data:image\/(png|jpe?g|webp|gif|bmp|avif)[^,'"`]{0,40};base64,[A-Za-z0-9+\/]{200}/i.test(line) || /data:image\/svg\+xml[^'"`]{0,4000}base64,[A-Za-z0-9+\/]{200}/i.test(line)) {
+      violations.push({ line: lineNum, pattern: 'embedded_image_data', code: line.slice(0, 120), severity: 'critical' });
+      continue;
+    }
+
     // eval() — always blocked
     if (/(^|[^a-zA-Z0-9_$])eval\s*\(/.test(line) && !/\/\//.test(line.split('eval')[0])) { // KV_SCAN_FIX: also catch eval( at the start of a line
       violations.push({ line: lineNum, pattern: 'eval', code: line, severity: 'critical' });
