@@ -209,15 +209,24 @@ export function kvCancelBlock(r: any, rec?: any): string | null {
   return null;
 }
 
-export const KvSwipeCard: React.FC<{ onCancel: () => void; children: React.ReactNode }> = ({ onCancel, children }) => {
+export const KvSwipeCard: React.FC<{ onCancel: () => void; children: React.ReactNode }> = ({ onCancel, children }) => { // also: long-press the card (wired by the caller)
   const x = useRef(new Animated.Value(0)).current;
   const open = useRef(false);
   const W = 96;
   const snap = (to: number) => { open.current = to !== 0; Animated.spring(x, { toValue: to, useNativeDriver: true, bounciness: 4 }).start(); };
+  // KV_DEAL_SWIPE: capture phase so the card's own tap handler and the page scroll can't steal a sideways drag;
+  // a short, quick flick is enough (distance OR speed), and once dragging we keep the gesture.
+  const horiz = (g: any) => Math.abs(g.dx) > 6 && Math.abs(g.dx) > Math.abs(g.dy);
   const pan = useRef(PanResponder.create({
-    onMoveShouldSetPanResponder: (_e, g) => Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
-    onPanResponderMove: (_e, g) => { const base = open.current ? -W : 0; x.setValue(Math.max(-W - 20, Math.min(0, base + g.dx))); },
-    onPanResponderRelease: (_e, g) => { const base = open.current ? -W : 0; snap(base + g.dx < -W / 2 ? -W : 0); },
+    onMoveShouldSetPanResponderCapture: (_e, g) => horiz(g),
+    onMoveShouldSetPanResponder: (_e, g) => horiz(g),
+    onPanResponderTerminationRequest: () => false,
+    onShouldBlockNativeResponder: () => true,
+    onPanResponderMove: (_e, g) => { const base = open.current ? -W : 0; x.setValue(Math.max(-W - 30, Math.min(0, base + g.dx))); },
+    onPanResponderRelease: (_e, g) => {
+      const base = open.current ? -W : 0; const pos = base + g.dx;
+      if (g.vx < -0.25 || pos < -W * 0.3) snap(-W); else if (g.vx > 0.25 || pos > -W * 0.7) snap(0); else snap(open.current ? -W : 0);
+    },
     onPanResponderTerminate: () => snap(open.current ? -W : 0),
   })).current;
   return (

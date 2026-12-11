@@ -3983,7 +3983,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         const _st = ceremonyStatus(String(r.phase || ''), r.role === 'buyer' || r.role === 'seller' ? r.role : null);
                         return (
                           <KvSwipeCard key={r.agrId + i} onCancel={() => kvCancelDeal(r)}>
-                          <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('deal-continue', () => kvContinueDeal(r), { once: true })} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12 }}>
+                          <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('deal-continue', () => kvContinueDeal(r), { once: true })} onLongPress={() => kvCancelDeal(r)} delayLongPress={450} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12 }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                               <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#1e293b', flex: 1 }} numberOfLines={1}>{r.description || r.agrId}</Text>
                               <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af', marginLeft: 6 }}>{String(r.role || '').toUpperCase()}</Text>
