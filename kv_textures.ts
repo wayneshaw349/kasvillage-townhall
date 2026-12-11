@@ -28,7 +28,7 @@ function _sha(bytes: Uint8Array): string { const { sha256 } = require('@noble/ha
 function _b64(bytes: Uint8Array): string {
   let s = ''; const CH = 0x8000;
   for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + CH)) as any);
-  return (globalThis as any).btoa ? (globalThis as any).btoa(s) : Buffer.from(bytes).toString('base64');
+  return (globalThis as any).btoa ? (globalThis as any).btoa(s) : (globalThis as any).Buffer.from(bytes).toString('base64');
 }
 
 /** Pure: is this download exactly the approved file? */
