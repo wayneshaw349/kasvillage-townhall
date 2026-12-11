@@ -177,12 +177,20 @@ const PATTERNS: Record<string, Pattern> = {
     return { h, id, face: inTile * smooth(0, 0.08, Math.min(fx, 1 - fx)), tone: curve, gap: 1 - inTile };
   },
   cobble: (u, v, P, s, w) => {
-    const W = kvWorley(u, v, P.cells ?? 9, s, 0.85);
-    const edge = W.f2 - W.f1;
-    const face = smooth(P.gap ?? 0.06, (P.gap ?? 0.06) + 0.16, edge);
-    const dome = Math.sqrt(clamp01(1 - W.f1 * 1.1));
-    const h = face * (0.45 + dome * 0.45) + kvFbm(u, v, 48, 4, s + 3) * 0.1 - w * kvFbm(u, v, 20, 3, s + 8) * 0.1;
-    return { h: clamp01(h), id: W.id, face, tone: dome, gap: 1 - face };
+    // rounded, worn stones bedded in sand: pillow-shaped tops, narrow packed gaps, each stone its own colour
+    const wu = mod(u + (kvFbm(u, v, 4, 2, s + 41) - 0.5) * 0.04, 1), wv = mod(v + (kvFbm(u, v, 4, 2, s + 43) - 0.5) * 0.04, 1);
+    const W = kvWorley(wu, wv, P.cells ?? 7, s, 0.8);
+    const edge = W.f2 - W.f1, g = P.gap ?? 0.035;
+    // round the corners off: a stone is its cell, trimmed to a rounded blob around its centre
+    const rad = 0.64 + (kvHash2((W.id * 7919) | 0, 3, s + 11) - 0.5) * 0.12;
+    const round = rad - W.f1;                                                  // >0 inside the blob
+    const shape = Math.min(edge * 0.9, round + edge * 0.35);
+    const face = smooth(g, g + 0.05, shape);
+    const pillow = Math.sqrt(smooth(g, g + 0.3, shape));                       // round shoulders, flatter worn top
+    const tilt = (kvHash2((W.id * 9973) | 0, 1, s + 5) - 0.5) * 0.18 * (W.cx - u + W.cy - v) * 7;
+    const pits = kvFbm(u, v, 90, 3, s + 3) * 0.08, sandH = kvFbm(u, v, 120, 2, s + 6) * 0.12;
+    const h = face * (0.42 + pillow * 0.48 + tilt * 0.1 + pits) + (1 - face) * sandH - w * kvFbm(u, v, 18, 3, s + 8) * 0.08 * face;
+    return { h: clamp01(h), id: W.id, face, tone: pillow * 0.6 + kvFbm(u, v, 24, 3, s + 9) * 0.4, gap: 1 - face };
   },
   planks: (u, v, P, s, w) => {
     const rows = P.rows ?? 6, ry = v * rows, row = Math.floor(ry), fy = ry - row;
@@ -283,7 +291,7 @@ const PATTERNS: Record<string, Pattern> = {
 // ---------------------------------------------------------------------------
 export const KV_MATERIAL_PRESETS: Record<string, KvMaterialRecipe> = {
   // streets
-  cobble_street:   { type: 'cobble', palette: ['#4b4741', '#6d675e', '#8b8477'], mortarColor: '#2e2a25', params: { cells: 9 }, grime: 0.6, wear: 0.4 },
+  cobble_street:   { type: 'cobble', palette: ['#3d3934', '#58534b', '#77705f', '#8f8676'], mortarColor: '#4a4033', params: { cells: 7 }, grime: 0.55, wear: 0.4, roughness: 0.72 },
   asphalt_street:  { type: 'asphalt', palette: ['#232325', '#38383b', '#4c4b4c'], grime: 0.3, wear: 0.4, roughness: 0.92 },
   sidewalk:        { type: 'tiles', palette: ['#8d8a83', '#a7a39a'], mortarColor: '#5f5b54', params: { rows: 3, cols: 3 }, grime: 0.5, wear: 0.3 },
   dirt_road:       { type: 'dirt', palette: ['#5a4632', '#7a6146', '#9a805e'], grime: 0.2 },
@@ -368,7 +376,7 @@ export function kvMaterial(recipeOrPreset: KvMaterialRecipe | string, overrides:
     if (wet > 0) c = [c[0] * (1 - wet * 0.35), c[1] * (1 - wet * 0.35), c[2] * (1 - wet * 0.35)];
     // ambient occlusion and roughness
     const ao = clamp01(1 - cav * 0.75 - GAP[i] * 0.25);
-    let rough = clamp01(baseRough + (1 - FACE[i]) * 0.08 + g * 0.1 - (TONE[i] - 0.5) * 0.08);
+    let rough = clamp01(baseRough + (1 - FACE[i]) * 0.08 + g * 0.1 - (TONE[i] - 0.5) * 0.08 - (R.type === 'cobble' ? H[i] * 0.25 : 0));
     if (wet > 0) rough = clamp01(rough * (1 - wet * 0.7 * (1 - cav * 0.3)));
     if (R.type === 'metal') rough = clamp01(0.35 + GAP[i] * 0.55);
     const j = i * 4;
