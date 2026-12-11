@@ -403,7 +403,8 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
         iousOwedSompi, iousOwedToYouSompi, agreementReturnsSompi,
         totalSentSompi, totalReceivedSompi, sendCount, receiveCount,
         storefronts: 0,
-        isSnailPoison: xp < 0,
+        // KV_STATS_UI: Slow mode uses the SAME rule that actually slows screens (snail_rule), not XP
+        isSnailPoison: (() => { try { return require('./snail_rule').trustFromStats({ xp, successes: agreementsCompleted, deadlocks }).snail; } catch { return false; } })(),
         bayesianScore, bayesianConfidence, townhallRiskRating, townhallOnline,
         townhallVolumeSompi, townhallAvgCompletionMs, townhallSuccesses, townhallDeadlocks,
         enhancedFactors,
@@ -798,9 +799,9 @@ const SnailModeBanner: React.FC<{ threshold: number }> = ({ threshold }) => {
       <View style={bannerStyles.bannerContent}>
         <Text style={bannerStyles.bannerEmoji}>🐌</Text>
         <View>
-          <Text style={bannerStyles.bannerTitle}>SNAIL POISON ACTIVE</Text>
+          <Text style={bannerStyles.bannerTitle}>SLOW MODE (Snail Poison)</Text>
           <Text style={bannerStyles.bannerText}>
-            Your XP is below {threshold}. App is throttled. Complete successful transactions to recover.
+            {(() => { try { const r = require('./snail_rule').getTrust().reason; if (r) return r + ' '; } catch {} return 'Fewer than half your deals finished. '; })()}Some screens make you wait. Your money is never slowed.
           </Text>
         </View>
         <Text style={bannerStyles.bannerEmoji}>🐌</Text>
@@ -972,7 +973,8 @@ const BayesianGauge: React.FC<{
   riskRating: string;
   online: boolean;
   loading?: boolean;
-}> = ({ score, confidence, riskRating, online, loading }) => {
+  deals?: number;
+}> = ({ score, confidence, riskRating, online, loading, deals }) => {
   const size = rs.s(160);
   const sw = rs.s(14);
   const r = (size - sw) / 2;
@@ -990,7 +992,7 @@ const BayesianGauge: React.FC<{
   const fx = cx + r * Math.cos(fillAngle);
   const fy = cy - r * Math.sin(fillAngle);
 
-  const largeArc = clampedScore > 0.5 ? 1 : 0;
+  const largeArc = 0; // KV_STATS_UI: the fill is at most 180 degrees - never the large arc (1 drew it the long way round, clipped)
 
   // Color based on score
   const gc = clampedScore >= 0.85 ? '#22c55e'
@@ -1035,19 +1037,20 @@ const BayesianGauge: React.FC<{
         {/* Center text overlay (RN Text, not SVG Text — avoids import conflict) */}
         <View style={{ position: 'absolute', top: rs.s(20), left: 0, right: 0, alignItems: 'center' }}>
           <Text style={{ fontSize: rs.font(32), fontWeight: '900', color: gc }}>{pctText}</Text>
-          <Text style={{ fontSize: rs.font(9), color: '#78716c', marginTop: rs.s(2) }}>Bayesian Trust</Text>
+          <Text style={{ fontSize: rs.font(11), color: '#78716c', marginTop: rs.s(2) }}>Trust score</Text>
         </View>
       </View>
       <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: gc, marginTop: -rs.s(4) }}>
         {riskLabels[riskRating] || riskRating}
       </Text>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: rs.s(8), marginTop: rs.s(4) }}>
-        <Text style={{ fontSize: rs.font(9), color: '#a8a29e' }}>
-          Confidence: {(confidence * 100).toFixed(0)}%
+        <Text style={{ fontSize: rs.font(11), color: '#78716c' }}>
+          {/* KV_STATS_UI: plain words instead of "Confidence %" */}
+          {(deals || 0) < 3 ? 'Starting score - firms up after 3 deals' : 'Based on ' + (deals || 0) + ' deals'}
         </Text>
         <View style={{ width: rs.s(6), height: rs.s(6), borderRadius: rs.s(3), backgroundColor: online ? '#22c55e' : '#ef4444' }} />
         <Text style={{ fontSize: rs.font(9), color: online ? '#22c55e' : '#a8a29e' }}>
-          {online ? 'TownHall' : 'Offline'}
+          {online ? 'Village online' : 'Offline'}
         </Text>
       </View>
     </View>
@@ -1345,6 +1348,7 @@ const WalletOverview: React.FC<{
         riskRating={ds.townhallRiskRating}
         online={ds.townhallOnline}
         loading={ds.loading}
+        deals={(ds.agreementsCompleted || 0) + (ds.deadlocks || 0)}
       />
       {/* Enhanced Bayesian factor badges */}
       {ds.enhancedFactors && !ds.loading && (
@@ -1369,62 +1373,50 @@ const WalletOverview: React.FC<{
           )}
         </View>
       )}
-      <View style={walletStyles.statsRow}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.xp >= 2000 ? "Archon" : ds.xp >= 1000 ? "Sentinel" : ds.xp >= 500 ? "Custodian" : ds.xp >= 200 ? "Verified" : "Base"}</Text>
-          <Text style={walletStyles.statLabel}>Tier</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.xp}</Text>
-          <Text style={walletStyles.statLabel}>XP</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.agreementsCompleted > 0 ? (ds.pComplete >= 0.9 ? "Low" : ds.pComplete >= 0.7 ? "Med" : "High") : "Unknown"}</Text>
-          <Text style={walletStyles.statLabel}>Risk Rating</Text>
-        </View>
-      </View>
-      <View style={[walletStyles.statsRow, { marginTop: 8 }]}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.agreementsCompleted}</Text>
-          <Text style={walletStyles.statLabel}>Completed</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.deadlocks}</Text>
-          <Text style={walletStyles.statLabel}>Deadlocks</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.agreementsCompleted > 0 ? (ds.pComplete * 100).toFixed(1) + '%' : 'N/A'}</Text>
-          <Text style={walletStyles.statLabel}>P(Complete)</Text>
-        </View>
-      </View>
-      <View style={[walletStyles.statsRow, { marginTop: 8 }]}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.storefronts}</Text>
-          <Text style={walletStyles.statLabel}>Storefronts</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{(ds.totalVolumeSompi / 1e8).toFixed(2)}</Text>
-          <Text style={walletStyles.statLabel}>Volume (KAS)</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={[walletStyles.statValue, ds.isSnailPoison ? { color: COLORS.red600 } : {}]}>{ds.isSnailPoison ? "Yes" : "No"}</Text>
-          <Text style={walletStyles.statLabel}>Snail Poison</Text>
-        </View>
-      </View>
-      <View style={[walletStyles.statsRow, { marginTop: 8 }]}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.sendCount}</Text>
-          <Text style={walletStyles.statLabel}>Sends</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.receiveCount}</Text>
-          <Text style={walletStyles.statLabel}>Receives</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.sendCount + ds.receiveCount}</Text>
-          <Text style={walletStyles.statLabel}>Total TXs</Text>
-        </View>
-      </View>
+      {/* KV_STATS_UI: one plain sentence, then what others see, then your activity. Tap any number for what it means. */}
+      {!ds.loading && (() => {
+        const _deals = (ds.agreementsCompleted || 0) + (ds.deadlocks || 0);
+        const _rate = _deals > 0 ? Math.round(ds.pComplete * 100) + '%' : '-';
+        const _risk = ds.agreementsCompleted > 0 ? (ds.pComplete >= 0.9 ? 'Low' : ds.pComplete >= 0.7 ? 'Medium' : 'High') : 'Unknown';
+        const _level = ds.xp >= 2000 ? 'Archon' : ds.xp >= 1000 ? 'Sentinel' : ds.xp >= 500 ? 'Custodian' : ds.xp >= 200 ? 'Verified' : 'Base';
+        const _next = ds.xp >= 2000 ? '' : ds.xp >= 1000 ? 'Archon at 2000 XP' : ds.xp >= 500 ? 'Sentinel at 1000 XP' : ds.xp >= 200 ? 'Custodian at 500 XP' : 'Verified at 200 XP';
+        const _head = _deals === 0 ? 'No deals yet. Your first finished deal starts your record.'
+          : ds.isSnailPoison ? 'Fewer than half your deals finished - slow mode is on.'
+          : (ds.agreementsCompleted + ' deal' + (ds.agreementsCompleted === 1 ? '' : 's') + ' finished' + (ds.deadlocks ? ', ' + ds.deadlocks + ' unresolved.' : ', none unresolved.') + (_deals < 3 ? ' Your score firms up after 3 deals.' : ''));
+        const _info = (t: string, m: string) => Alert.alert(t, m);
+        const Tile = ({ v, l, info, color }: { v: string; l: string; info: string; color?: string }) => (
+          <TouchableOpacity style={walletStyles.statItem} onPress={() => _info(l, info)}>
+            <Text style={[walletStyles.statValue, color ? { color } : {}]} numberOfLines={1} adjustsFontSizeToFit>{v}</Text>
+            <Text style={[walletStyles.statLabel, { fontSize: rs.font(11), textAlign: 'center' }]} numberOfLines={2}>{l + ' ⓘ'}</Text>
+          </TouchableOpacity>
+        );
+        return (
+          <View>
+            <Text style={{ fontSize: rs.font(13), color: '#1c1917', textAlign: 'center', marginBottom: rs.s(10), fontWeight: '600' }}>{_head}</Text>
+            {ds.isSnailPoison ? (
+              <TouchableOpacity onPress={() => _info('Slow mode (Snail Poison)', 'Slow mode protects the village from people who start deals and walk away.\n\nWhat causes it: after 3 or more deals, fewer than half finished.\n\nWhat it does: opening the Mailbox, Workspace, games, apps, Town Hall or a NEW agreement makes you wait first - 1 minute plus 1 per unresolved deal, up to 10. Each screen then stays open for 30 minutes.\n\nYour money is never slowed: balance, send, receive, existing deals and vaults always open instantly.\n\nHow it ends: finish deals cleanly. It lifts by itself once over half your deals finish.')}
+                style={{ backgroundColor: '#fef2f2', borderColor: '#dc2626', borderWidth: 1, borderRadius: 10, padding: rs.s(10), marginBottom: rs.s(10) }}>
+                <Text style={{ color: '#991b1b', fontWeight: 'bold', fontSize: rs.font(13) }}>🐌 Slow mode is on ⓘ</Text>
+                <Text style={{ color: '#991b1b', fontSize: rs.font(12), marginTop: 2 }}>{(() => { try { return require('./snail_rule').trustFromStats({ xp: ds.xp, successes: ds.agreementsCompleted, deadlocks: ds.deadlocks }).reason; } catch { return ''; } })()}</Text>
+              </TouchableOpacity>
+            ) : null}
+            <Text style={{ fontSize: rs.font(11), fontWeight: 'bold', color: '#15803d', letterSpacing: 1, marginBottom: 4 }}>WHAT OTHERS SEE</Text>
+            <View style={walletStyles.statsRow}>
+              <Tile v={String(ds.agreementsCompleted)} l="Finished" info="Deals you completed and paid out." />
+              <Tile v={String(ds.deadlocks)} l="Unresolved" color={ds.deadlocks ? COLORS.red600 : undefined} info="Deals where the money stayed locked because the two sides never both approved a release. Fewer is better." />
+              <Tile v={_rate} l="Finish rate" info="Your finished deals out of all your deals, adjusted so one lucky deal can't read as 100%: (finished + 1) / (all deals + 2). That's why 4 of 4 shows 83%." />
+              <Tile v={_risk} l="Risk" color={_risk === 'High' ? COLORS.red600 : undefined} info="Low = 90%+ finish rate. Medium = 70-90%. High = under 70%. Unknown until your first finished deal." />
+            </View>
+            <Text style={{ fontSize: rs.font(11), fontWeight: 'bold', color: '#15803d', letterSpacing: 1, marginTop: rs.s(12), marginBottom: 4 }}>YOUR ACTIVITY</Text>
+            <View style={walletStyles.statsRow}>
+              <Tile v={(ds.totalVolumeSompi / 1e8).toFixed(2)} l="Volume (KAS)" info="Total KAS that went through your deals." />
+              <Tile v={String(ds.xp)} l="XP" info="Experience points from finished deals and village activity." />
+              <Tile v={_level} l="Level" info={'Levels: Base, Verified (200 XP), Custodian (500), Sentinel (1000), Archon (2000).' + (_next ? '\n\nNext: ' + _next + '.' : '')} />
+              <Tile v={String(ds.storefronts)} l="Stores" info="Storefronts you run in the village." />
+            </View>
+          </View>
+        );
+      })()}
     </Card>
     </View>
   );
@@ -1529,6 +1521,7 @@ const walletStyles = StyleSheet.create({
   },
   statItem: {
     alignItems: 'center',
+    flex: 1, // KV_STATS_UI: even columns
   },
   statValue: {
     fontSize: rs.font(18),
