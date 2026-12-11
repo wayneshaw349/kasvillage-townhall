@@ -29,7 +29,9 @@
 export type KvMatType =
   | 'bricks' | 'blocks' | 'cobble' | 'tiles' | 'planks' | 'roof_tiles' | 'slate'
   | 'plaster' | 'concrete' | 'asphalt' | 'marble' | 'rock' | 'dirt' | 'grass'
-  | 'sand' | 'bark' | 'water' | 'metal';
+  | 'sand' | 'bark' | 'water' | 'metal'
+  | 'curb' | 'gutter' | 'drain' | 'step' | 'glass' | 'shutters' | 'studded_door'
+  | 'ceiling' | 'rug' | 'fabric' | 'wallpaper';
 
 export interface KvMaterialRecipe {
   type: KvMatType;
@@ -45,6 +47,11 @@ export interface KvMaterialRecipe {
   normalStrength?: number;          // bump strength (default 1)
   roughness?: number;               // base roughness 0..1
   metalness?: number;               // 0..1 (metal types only)
+  age?: number;                     // 0..1 one knob: sets wear, grime, moss and weeds together (new -> ancient)
+  puddles?: number;                 // 0..1 rain water pooling in the low spots (use with wet)
+  weeds?: number;                   // 0..1 grass and weeds growing out of the gaps
+  stains?: number;                  // 0..1 dark drip streaks running down
+  soot?: number;                    // 0..1 smoke blackening (torches, fires, chimneys)
 }
 
 export interface KvMaterialMaps {
@@ -108,6 +115,32 @@ export function kvWorley(u: number, v: number, cells: number, seed: number, jitt
   return { f1, f2, id, cx, cy };
 }
 
+/** Perlin noise with separate periods across and down (for stretched grain: wood, bark, rain streaks). */
+export function kvPerlinXY(x: number, y: number, px: number, py: number, seed: number): number {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const g = (ix: number, iy: number, dx: number, dy: number) => { const k = (kvHash2(mod(ix, px), mod(iy, py), seed) * 16) | 0; return GX[k] * dx + GY[k] * dy; };
+  const u = fade(xf), v = fade(yf);
+  return lerp(lerp(g(xi, yi, xf, yf), g(xi + 1, yi, xf - 1, yf), u), lerp(g(xi, yi + 1, xf, yf - 1), g(xi + 1, yi + 1, xf - 1, yf - 1), u), v) * 1.41;
+}
+/** Stretched fractal noise 0..1: fx cells across, fy cells down (both integers so it tiles). */
+export function kvFbmXY(u: number, v: number, fx: number, fy: number, oct: number, seed: number): number {
+  let sum = 0, amp = 0.5, norm = 0, a = fx, b = fy;
+  for (let o = 0; o < oct; o++) { sum += kvPerlinXY(u * a, v * b, a, b, seed + o * 131) * amp; norm += amp; amp *= 0.5; a *= 2; b *= 2; }
+  return clamp01(sum / norm * 0.5 + 0.5);
+}
+/** Cellular noise with different cell counts across and down (tall bark plates, long setts). */
+export function kvWorleyXY(u: number, v: number, cx: number, cy: number, seed: number, jitter = 1): { f1: number; f2: number; id: number } {
+  const x = u * cx, y = v * cy, xi = Math.floor(x), yi = Math.floor(y);
+  let f1 = 9, f2 = 9, id = 0;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const gx = xi + i, gy = yi + j, wx = mod(gx, cx), wy = mod(gy, cy);
+    const px = gx + 0.5 + (kvHash2(wx, wy, seed) - 0.5) * jitter, py = gy + 0.5 + (kvHash2(wx, wy, seed + 7) - 0.5) * jitter;
+    const d = Math.hypot(px - x, py - y);
+    if (d < f1) { f2 = f1; f1 = d; id = kvHash2(wx, wy, seed + 13); } else if (d < f2) f2 = d;
+  }
+  return { f1, f2, id };
+}
+
 // ---------------------------------------------------------------------------
 // COLOUR
 // ---------------------------------------------------------------------------
@@ -129,7 +162,7 @@ function ramp(pal: RGB[], t: number): RGB {
 // PATTERN RULES - each returns per-pixel height (0..1), a cell id, and how close
 // the pixel is to a gap (0 = in the gap/mortar, 1 = face centre).
 // ---------------------------------------------------------------------------
-interface Px { h: number; id: number; face: number; tone: number; gap: number }
+interface Px { h: number; id: number; face: number; tone: number; gap: number; metal?: number; glass?: number; paint?: number }
 type Pattern = (u: number, v: number, P: Record<string, number>, seed: number, wear: number) => Px;
 
 /** Bricks / blocks / tiles share one running-bond rule. */
@@ -193,20 +226,25 @@ const PATTERNS: Record<string, Pattern> = {
     return { h: clamp01(h), id: W.id, face, tone: pillow * 0.6 + kvFbm(u, v, 24, 3, s + 9) * 0.4, gap: 1 - face };
   },
   planks: (u, v, P, s, w) => {
+    // flat-sawn boards: cathedral arches along the length, open pores, knots that bend the grain
     const rows = P.rows ?? 6, ry = v * rows, row = Math.floor(ry), fy = ry - row;
-    const len = P.length ?? 1.0;                                            // board length in tiles
-    const shift = kvHash2(mod(row, rows), 0, s) * len;
-    const bx = (u + shift) / (len / Math.max(1, Math.round(1 / len))), bi = Math.floor(bx * 1), fx = bx - bi;
-    const id = kvHash2(mod(bi, 64), mod(row, rows), s + 1);
-    const gapY = smooth(0, 0.06, Math.min(fy, 1 - fy)), gapX = smooth(0, 0.012, Math.min(fx, 1 - fx));
-    const face = Math.min(gapY, gapX);
-    // grain: stretched, warped stripes + knots
-    const warp = kvFbm(u, v * 4, 6, 3, s + 11 + row) * 3;
-    const rings = 0.5 + 0.5 * Math.sin((fy * 7 + warp + id * 9) * Math.PI * 2);
-    const fine = kvFbm(u * 0.25, v * 8, 64, 3, s + 17);
-    const K = kvWorley(u, v, 7, s + 19, 0.9), knot = smooth(0.18, 0, K.f1) * (K.id > 0.75 ? 1 : 0);
-    const tone = clamp01(rings * 0.55 + fine * 0.45 - knot * 0.6);
-    const h = face * (0.75 + tone * 0.15 - knot * 0.15) - w * kvFbm(u, v, 16, 3, s + 23) * 0.15 * face;
+    const segs = Math.max(1, Math.round(1 / (P.length ?? 1)));
+    const shift = kvHash2(mod(row, rows), 0, s);
+    const bx = mod(u + shift, 1) * segs, bi = Math.floor(bx), fx = bx - bi;
+    const id = kvHash2(mod(bi, segs), mod(row, rows), s + 1);
+    const ey = Math.min(fy, 1 - fy), ex = Math.min(fx, 1 - fx) / Math.max(1, rows / segs);
+    const face = Math.min(smooth(0, 0.045, ey), smooth(0, 0.012, ex));
+    const bevel = Math.min(smooth(0, 0.16, ey), smooth(0, 0.05, ex));
+    const wobble = (kvFbmXY(u, v, 2 * segs, rows, 3, s + 11) - 0.5) * 0.5;
+    const K = kvWorleyXY(u, v, 10 * segs, rows * 2, s + 19, 0.8), isKnot = K.id > 0.86 ? 1 : 0;
+    const knotPull = isKnot * smooth(0.55, 0, K.f1);
+    const across = Math.abs(fy - 0.5 + wobble * 0.3 + (id - 0.5) * 0.25);
+    const arch = across * (5 + id * 6) - fx * (id > 0.5 ? 1.6 : -1.6) + knotPull * 3;
+    const rings = Math.pow(0.5 + 0.5 * Math.sin(arch * Math.PI * 2), 2.2);           // sharp late-wood lines
+    const pores = kvFbmXY(u, v, 6 * segs * 32, rows * 4, 2, s + 17);
+    const knot = isKnot * smooth(0.22, 0.05, K.f1);
+    const tone = clamp01(rings * 0.5 + pores * 0.25 + id * 0.35 - knot * 0.7);
+    const h = face * (0.62 + bevel * 0.18 + (1 - rings) * 0.06 - pores * 0.05 - knot * 0.1) - w * kvFbm(u, v, 16, 3, s + 23) * 0.12 * face;
     return { h: clamp01(h), id, face, tone, gap: 1 - face };
   },
   plaster: (u, v, P, s, w) => {
@@ -267,18 +305,112 @@ const PATTERNS: Record<string, Pattern> = {
     return { h: clamp01(ripples * 0.4 + grain * 0.25 + kvFbm(u, v, 5, 4, s + 2) * 0.35), id: grain, face: 1, tone: ripples, gap: 0 };
   },
   bark: (u, v, P, s, w) => {
-    // deep vertical furrows that split and rejoin, plates between them
-    const warp = kvFbm(u * 1, v * 0.3, 4, 4, s + 1);
-    const W = kvWorley(mod(u + warp * 0.15, 1), v, P.plates ?? 7, s, 0.9);
-    const stretch = kvWorley(mod(u + warp * 0.1, 1), mod(v * 0.33, 1), P.plates ?? 7, s + 5, 0.9);
-    const furrow = smooth(0.0, 0.22, Math.min(W.f2 - W.f1, (stretch.f2 - stretch.f1) * 1.4));
-    const fibres = kvFbm(u * 0.15, v * 2, 64, 3, s + 7);
-    const h = clamp01(furrow * 0.8 + fibres * 0.2 + kvFbm(u, v, 24, 3, s + 9) * 0.1);
-    return { h, id: W.id, face: furrow, tone: fibres, gap: 1 - furrow };
+    // tall corky plates split by deep, branching furrows; vertical fibres; plates crack across
+    const plates = P.plates ?? 6, tall = Math.max(1, Math.round(plates / 3));
+    const wu = mod(u + (kvFbmXY(u, v, 3, 2, 3, s + 1) - 0.5) * 0.16, 1);
+    const W = kvWorleyXY(wu, v, plates, tall, s, 0.95), W2 = kvWorleyXY(wu, v, plates * 2, tall * 2, s + 3, 0.95);
+    const furrow = Math.min(smooth(0.0, 0.22, W.f2 - W.f1), 0.35 + 0.65 * smooth(0.0, 0.16, W2.f2 - W2.f1));
+    const fibres = kvFbmXY(u, v, 48, 6, 3, s + 7);
+    const lumps = kvFbm(u, v, 12, 4, s + 9);
+    const cross = Math.pow(Math.abs(Math.sin((v * tall * 9 + lumps * 2) * Math.PI)), 18) * smooth(0.3, 0.6, furrow) * 0.35;
+    const h = clamp01(Math.pow(furrow, 0.75) * (0.6 + lumps * 0.25) + fibres * 0.12 - cross);
+    return { h, id: W.id, face: furrow, tone: clamp01(fibres * 0.55 + lumps * 0.45), gap: 1 - furrow };
   },
   water: (u, v, P, s, w) => {
     const a = kvFbm(u, v, 4, 5, s), b = kvFbm(mod(u + 0.37, 1), v, 9, 4, s + 3);
     return { h: clamp01(a * 0.6 + b * 0.4), id: a, face: 1, tone: b, gap: 0 };
+  },
+  curb: (u, v, P, s, w) => {
+    // long granite blocks; top edge chamfered; salt-and-pepper speckle
+    const px = bond(u, v, { rows: P.rows ?? 2, cols: P.cols ?? 2, mortar: 0.008, bevel: 0.03, offset: 0.37 }, s, w, 0.4);
+    const sp = kvWorley(u, v, 180, s + 5, 1), speck = sp.f1 < 0.3 ? sp.id : 0.5;
+    return { ...px, tone: clamp01(px.tone * 0.4 + speck * 0.6) };
+  },
+  gutter: (u, v, P, s, w) => {
+    const across = (v - 0.5) * 2, channel = across * across;                          // U-shaped trough down the middle
+    const grain = kvFbm(u, v, 64, 3, s + 1), seams = smooth(0.004, 0, Math.abs(mod(u * (P.sections ?? 2), 1) - 0.5) - 0.496);
+    const h = clamp01(0.25 + channel * 0.6 + grain * 0.08 - seams * 0.2);
+    return { h, id: grain, face: 1 - seams, tone: grain, gap: seams };
+  },
+  drain: (u, v, P, s, w) => {
+    // cast-iron grate: frame, slots, raised pattern; one cover per tile
+    const slots = P.slots ?? 9, fx = mod(u * slots, 1), inX = fx > 0.18 && fx < 0.82, inY = v > 0.14 && v < 0.86;
+    const frame = u < 0.06 || u > 0.94 || v < 0.06 || v > 0.94;
+    const hole = inX && inY && !frame ? 1 : 0;
+    const dots = smooth(0.25, 0.1, kvWorley(u, v, 30, s + 2, 0.2).f1) * (1 - hole);
+    const h = hole ? 0.05 : clamp01(0.75 + dots * 0.08 + (frame ? 0.1 : 0) + kvFbm(u, v, 48, 3, s) * 0.05);
+    return { h, id: 0.5, face: 1 - hole, tone: kvFbm(u, v, 20, 3, s + 4), gap: hole, metal: 1 - hole };
+  },
+  step: (u, v, P, s, w) => {
+    // worn stone step: centuries of feet have dished the middle
+    const dish = Math.exp(-Math.pow((u - 0.5) / 0.22, 2)) * Math.exp(-Math.pow((v - 0.45) / 0.3, 2)) * (0.15 + w * 0.25);
+    const edge = smooth(0, 0.08, Math.min(u, 1 - u, v, 1 - v));
+    const grain = kvFbm(u, v, 40, 4, s + 1);
+    return { h: clamp01(edge * (0.85 - dish) + grain * 0.08), id: grain, face: edge, tone: grain * 0.6 + dish * 2, gap: 1 - edge };
+  },
+  glass: (u, v, P, s, w) => {
+    // window: wooden frame + muntins dividing panes of slightly wavy old glass
+    const cols = P.cols ?? 2, rows = P.rows ?? 3, m = P.muntin ?? 0.035;
+    const fx = mod(u * cols, 1), fy = mod(v * rows, 1);
+    const bar = Math.min(Math.min(fx, 1 - fx) / rows * cols, Math.min(fy, 1 - fy));
+    const outer = Math.min(u, 1 - u, v, 1 - v);
+    const pane = smooth(m * 0.5, m * 0.5 + 0.006, Math.min(bar, outer - m)) ;
+    const wavy = kvFbm(u, v, 6, 3, s + 1);
+    const h = clamp01(pane * (0.4 + wavy * 0.03) + (1 - pane) * (0.8 + kvFbm(u, v, 32, 3, s + 2) * 0.1));
+    return { h, id: 0.5, face: 1 - pane, tone: kvFbmXY(u, v, 2, 24, 3, s + 3), gap: 0, glass: pane };
+  },
+  shutters: (u, v, P, s, w) => {
+    // louvred shutter: angled slats inside a frame; painted wood, paint peeling with age
+    const slats = P.slats ?? 14, fy = mod(v * slats, 1);
+    const frame = Math.min(u, 1 - u) < 0.08 || Math.min(v, 1 - v) < 0.06 || Math.abs(u - 0.5) < 0.02;
+    const slope = frame ? 0.8 : 0.35 + fy * 0.5 - smooth(0.9, 1, fy) * 0.5;
+    const grain = kvFbmXY(u, v, 4, 64, 3, s + 1), peel = smooth(0.74 - w * 0.12, 0.77 - w * 0.12, kvFbm(u, v, 10, 5, s + 2));
+    return { h: clamp01(slope + grain * 0.05 - peel * 0.05), id: 0.5, face: 1, tone: grain, gap: 0, paint: 1 - peel };
+  },
+  studded_door: (u, v, P, s, w) => {
+    // heavy plank door: vertical boards, two iron straps, rows of round studs
+    const boards = P.boards ?? 5, fx = mod(u * boards, 1), bi = Math.floor(u * boards);
+    const id = kvHash2(mod(bi, boards), 3, s);
+    const seam = smooth(0, 0.04, Math.min(fx, 1 - fx));
+    const strap = (Math.abs(v - 0.2) < 0.05 || Math.abs(v - 0.8) < 0.05) ? 1 : 0;
+    const sv = Math.abs(v - 0.2) < 0.05 ? 0.2 : 0.8, stud = strap ? smooth(0.022, 0.012, Math.hypot(mod(u * boards * 2, 1) - 0.5, (v - sv) * boards * 2)) : 0;
+    const grain = kvFbmXY(u, v, boards * 3, 40, 3, s + 1);
+    const h = clamp01(seam * (0.6 + grain * 0.08) + strap * 0.12 + stud * 0.15);
+    return { h, id, face: seam, tone: grain, gap: 1 - seam, metal: Math.max(strap, stud) };
+  },
+  ceiling: (u, v, P, s, w) => {
+    const trowel = kvFbm(u, v, 5, 4, s), swirl = 0.5 + 0.5 * Math.sin((u * 7 + trowel * 3) * Math.PI * 2) * Math.sin((v * 5 + trowel * 2) * Math.PI * 2);
+    return { h: clamp01(0.7 + (trowel - 0.5) * 0.1 + swirl * 0.03 + kvFbm(u, v, 96, 2, s + 1) * 0.04), id: trowel, face: 1, tone: swirl * 0.3 + trowel * 0.7, gap: 0 };
+  },
+  rug: (u, v, P, s, w) => {
+    // hand-knotted rug: field, two border bands, a central medallion, woven texture
+    const d = Math.min(u, 1 - u, v, 1 - v), dia = Math.abs(u - 0.5) + Math.abs(v - 0.5);
+    let band = 0.15;
+    if (d < 0.05) band = 0.95; else if (d < 0.09) band = 0.55; else if (d < 0.12) band = 0.95; else if (dia < 0.22) band = 0.75; else if (dia < 0.26) band = 0.95;
+    const motif = 0.5 + 0.5 * Math.sin(u * 40 * Math.PI) * Math.sin(v * 40 * Math.PI);
+    const knots = kvFbm(u, v, 160, 2, s + 1), weave = 0.5 + 0.5 * Math.sin(u * 400 * Math.PI) * Math.sin(v * 400 * Math.PI);
+    return { h: clamp01(0.6 + knots * 0.2 + weave * 0.05), id: band, face: 1, tone: clamp01(motif * 0.3 + knots * 0.2 + band * 0.5), gap: 0 };
+  },
+  fabric: (u, v, P, s, w) => {
+    const n = P.threads ?? 96, tx = mod(u * n, 1), ty = mod(v * n, 1), over = ((Math.floor(u * n) + Math.floor(v * n)) & 1);
+    const thread = over ? Math.sin(tx * Math.PI) : Math.sin(ty * Math.PI);
+    const slub = kvFbmXY(u, v, n / 4, 4, 2, s + 1);
+    return { h: clamp01(0.4 + thread * 0.4 + slub * 0.1), id: slub, face: 1, tone: clamp01(thread * 0.4 + slub * 0.6), gap: 0 };
+  },
+  wallpaper: (u, v, P, s, w) => {
+    // printed paper: damask flowers (or stripes), paper fibre, edges yellowed and lifting with age
+    const rep = P.repeat ?? 3, fx = mod(u * rep, 1) - 0.5, fy = mod(v * rep, 1) - 0.5;
+    let print = 0;
+    if (P.stripes) { const sx = mod(u * rep * 4, 1); print = sx < 0.42 ? 1 : (Math.abs(sx - 0.71) < 0.02 ? 1 : 0); }
+    else {
+      const r = Math.hypot(fx, fy * 0.8), a = Math.atan2(fy, fx);
+      const petal = 0.18 + 0.1 * Math.cos(a * 6) + 0.04 * Math.cos(a * 12);
+      const stem = Math.abs(fx) < 0.012 && Math.abs(fy) > 0.25 ? 1 : 0;
+      const leaf = Math.hypot(Math.abs(fx) - 0.2, fy - 0.3) < 0.07 || Math.hypot(Math.abs(fx) - 0.2, fy + 0.3) < 0.07 ? 1 : 0;
+      print = (r < petal && r > 0.05) || stem || leaf ? 1 : 0;
+    }
+    const fibre = kvFbm(u, v, 128, 2, s + 1), seam = smooth(0.003, 0, Math.abs(mod(u * (P.seams ?? 2), 1) - 0.5) - 0.497);
+    return { h: clamp01(0.6 + print * 0.03 + fibre * 0.05 - seam * 0.2), id: print, face: 1 - seam, tone: fibre, gap: seam, paint: print };
   },
   metal: (u, v, P, s, w) => {
     const brushed = kvFbm(u * 0.05, v * 4, 128, 2, s), rust = smooth(0.55 - w * 0.3, 0.7 - w * 0.3, kvFbm(u, v, 6, 6, s + 2));
@@ -306,8 +438,8 @@ export const KV_MATERIAL_PRESETS: Record<string, KvMaterialRecipe> = {
   castle_stone:    { type: 'blocks', palette: ['#5e5a52', '#7b766b', '#968f82'], mortarColor: '#3e3a34', grime: 0.7, wear: 0.65, moss: 0.35 },
   castle_floor:    { type: 'blocks', palette: ['#555049', '#6c665c', '#857e71'], mortarColor: '#35312c', params: { rows: 4, cols: 4, offset: 0.5 }, grime: 0.6, wear: 0.5 },
   // rooms
-  wood_floor:      { type: 'planks', palette: ['#6b4423', '#8a5a30', '#a8743f'], params: { rows: 8, length: 0.5 }, grime: 0.2, wear: 0.2, roughness: 0.55 },
-  dark_wood_floor: { type: 'planks', palette: ['#2e1d12', '#47301d', '#5e4128'], params: { rows: 7, length: 0.5 }, grime: 0.15, wear: 0.25, roughness: 0.45 },
+  wood_floor:      { type: 'planks', palette: ['#5a3a20', '#7a5230', '#94683f'], params: { rows: 6, length: 1 }, grime: 0.2, wear: 0.2, roughness: 0.55 },
+  dark_wood_floor: { type: 'planks', palette: ['#2e1d12', '#47301d', '#5e4128'], params: { rows: 6, length: 1 }, grime: 0.15, wear: 0.25, roughness: 0.45 },
   tile_floor:      { type: 'tiles', palette: ['#b9b1a1', '#cfc8b8'], mortarColor: '#6e675c', params: { rows: 6, cols: 6 }, grime: 0.35, roughness: 0.35 },
   marble_floor:    { type: 'marble', palette: ['#d9d6cf', '#eeebe4', '#8c8a86'], params: { tiles: 2 }, roughness: 0.18 },
   // nature
@@ -320,6 +452,24 @@ export const KV_MATERIAL_PRESETS: Record<string, KvMaterialRecipe> = {
   pine_bark:       { type: 'bark', palette: ['#3a2418', '#5e3a24', '#7d5236'], params: { plates: 5 }, grime: 0.3 },
   pond_water:      { type: 'water', palette: ['#1e3a40', '#2d5560', '#3f6f76'], roughness: 0.08, normalStrength: 0.6 },
   iron:            { type: 'metal', palette: ['#4a4c50', '#6a6d72', '#8a8d92'], wear: 0.5, metalness: 1 },
+  // street edges
+  curb_stone:      { type: 'curb', palette: ['#55575a', '#7a7c7e', '#a3a3a1'], mortarColor: '#3a3a38', grime: 0.5, wear: 0.3 },
+  gutter:          { type: 'gutter', palette: ['#5e5b55', '#76726a'], grime: 0.8, wet: 0.3, puddles: 0.4 },
+  drain_cover:     { type: 'drain', palette: ['#2b2c2e', '#3d3e41', '#56575a'], mortarColor: '#050505', wear: 0.4, metalness: 1, roughness: 0.6 },
+  door_step:       { type: 'step', palette: ['#6f6a60', '#8d877b', '#aaa396'], wear: 0.6, grime: 0.3 },
+  puddled_cobble:  { type: 'cobble', palette: ['#3d3934', '#58534b', '#77705f', '#8f8676'], mortarColor: '#4a4033', params: { cells: 7 }, grime: 0.55, wear: 0.4, roughness: 0.72, wet: 0.8, puddles: 0.55 },
+  // windows and doors
+  window_glass:    { type: 'glass', palette: ['#4a3826', '#6b5236'], mortarColor: '#16202a', grime: 0.4, params: { cols: 2, rows: 3 } },
+  wood_shutters:   { type: 'shutters', palette: ['#2f4a3a', '#3e5e4a', '#56775f'], mortarColor: '#6b5236', wear: 0.4, grime: 0.3 },
+  castle_door:     { type: 'studded_door', palette: ['#2e2016', '#463220', '#5c432c'], wear: 0.5, grime: 0.4 },
+  // rooms
+  plaster_ceiling: { type: 'ceiling', palette: ['#d8d2c4', '#e8e3d8', '#f3efe7'], grime: 0.15, roughness: 0.9 },
+  woven_rug:       { type: 'rug', palette: ['#5a1a1a', '#8a2b22', '#c7a46a', '#1f2a44'], grime: 0.1, roughness: 0.98 },
+  linen:           { type: 'fabric', palette: ['#b9ac93', '#cfc3aa', '#ddd3bd'], grime: 0.1, roughness: 0.95 },
+  wallpaper_damask:{ type: 'wallpaper', palette: ['#3d4a3a', '#56664f'], mortarColor: '#2a2a22', grime: 0.3, wear: 0.3 },
+  wallpaper_stripes:{ type: 'wallpaper', palette: ['#6e2a2a', '#d8c9a6'], mortarColor: '#3a2a20', params: { stripes: 1 }, grime: 0.25, wear: 0.25 },
+  // castle extras
+  castle_wall_aged:{ type: 'blocks', palette: ['#5e5a52', '#7b766b', '#968f82'], mortarColor: '#3e3a34', age: 0.9, stains: 0.6, soot: 0.35 },
 };
 
 // ---------------------------------------------------------------------------
@@ -329,6 +479,7 @@ const CACHE: Record<string, KvMaterialMaps> = {};
 
 /** Make a material from a preset name or a recipe. Cached - same recipe, same object. */
 export function kvMaterial(recipeOrPreset: KvMaterialRecipe | string, overrides: Partial<KvMaterialRecipe> = {}): KvMaterialMaps {
+  if (typeof recipeOrPreset === 'string' && KV_MIX_PRESETS[recipeOrPreset]) return kvMix(recipeOrPreset, overrides);
   const base = typeof recipeOrPreset === 'string' ? KV_MATERIAL_PRESETS[recipeOrPreset] : recipeOrPreset;
   if (!base) throw new Error('Unknown material preset: ' + String(recipeOrPreset));
   const R: KvMaterialRecipe = { ...base, ...overrides, params: { ...(base.params || {}), ...(overrides.params || {}) } };
@@ -336,7 +487,16 @@ export function kvMaterial(recipeOrPreset: KvMaterialRecipe | string, overrides:
   if (CACHE[key]) return CACHE[key];
   const pat = PATTERNS[R.type];
   if (!pat) throw new Error('Unknown material type: ' + R.type);
+  // AGE: one knob for new -> ancient (fills in wear/grime/moss/weeds unless given separately in overrides)
+  if (R.age != null) {
+    const a = clamp01(R.age), o: any = overrides;
+    if (o.wear == null) R.wear = a * 0.9;
+    if (o.grime == null) R.grime = 0.08 + a * 0.8;
+    if (o.moss == null) R.moss = Math.max(0, a - 0.45) * 1.3;
+    if (o.weeds == null) R.weeds = Math.max(0, a - 0.6) * 2;
+  }
   const N = R.size || 512, seed = (R.seed ?? 1) | 0, wear = R.wear ?? 0.3, grime = R.grime ?? 0.3, moss = R.moss ?? 0, wet = R.wet ?? 0;
+  const puddles = R.puddles ?? 0, weeds = R.weeds ?? 0, stains = R.stains ?? 0, soot = R.soot ?? 0;
   const pal = (R.palette && R.palette.length >= 2 ? R.palette : ['#555555', '#888888', '#aaaaaa']).map(kvHex);
   const gapCol = kvHex(R.mortarColor || '#3a3631');
   const mossCol: RGB[] = [kvHex('#2e3d17'), kvHex('#4d5f25'), kvHex('#6b7a35')];
@@ -344,13 +504,32 @@ export function kvMaterial(recipeOrPreset: KvMaterialRecipe | string, overrides:
 
   // pass 1: pattern -> height + colour inputs
   const H = new Float32Array(N * N), ID = new Float32Array(N * N), FACE = new Float32Array(N * N), TONE = new Float32Array(N * N), GAP = new Float32Array(N * N);
+  const MET = new Float32Array(N * N), GLS = new Float32Array(N * N), PNT = new Float32Array(N * N).fill(-1);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const u = (x + 0.5) / N, v = (y + 0.5) / N, p = pat(u, v, P, seed, wear), i = y * N + x;
-    H[i] = p.h; ID[i] = p.id; FACE[i] = p.face; TONE[i] = p.tone; GAP[i] = p.gap;
+    H[i] = p.h; ID[i] = p.id; FACE[i] = p.face; TONE[i] = p.tone; GAP[i] = p.gap; MET[i] = p.metal || 0; GLS[i] = p.glass || 0; if (p.paint != null) PNT[i] = p.paint;
   }
 
   // cavity = how much lower a pixel is than its surroundings (wrap-around box blur)
   const blur = boxBlur(H, N, Math.max(2, N >> 6));
+  // PUDDLES: water settles where the ground is low at a large scale; it fills to a flat level
+  const PUD = new Float32Array(N * N);
+  if (puddles > 0 && wet > 0) {
+    const wide = boxBlur(H, N, Math.max(4, N >> 4)), LOW = new Float32Array(N * N);
+    let lo = 9, hi = -9;
+    for (let i = 0; i < N * N; i++) {
+      const u = ((i % N) + 0.5) / N, v = (Math.floor(i / N) + 0.5) / N;
+      LOW[i] = (1 - wide[i]) * 0.55 + (1 - kvFbm(u, v, 3, 4, seed + 55)) * 0.75;
+      if (LOW[i] < lo) lo = LOW[i]; if (LOW[i] > hi) hi = LOW[i];
+    }
+    const t = 1 - puddles * 0.4;                                              // puddles .5 -> lowest ~20% of the ground
+    for (let i = 0; i < N * N; i++) {
+      const low = (LOW[i] - lo) / Math.max(1e-6, hi - lo);
+      const m = smooth(t, t + 0.04, low) * clamp01(wet * 1.5);
+      PUD[i] = m;
+      if (m > 0) H[i] = lerp(H[i], Math.max(H[i], wide[i] * 0.98), m);
+    }
+  }
   const albedo = new Uint8ClampedArray(N * N * 4), orm = new Uint8ClampedArray(N * N * 4);
   const baseRough = R.roughness ?? 0.85, metal = R.metalness ?? 0;
   for (let i = 0; i < N * N; i++) {
@@ -373,18 +552,31 @@ export function kvMaterial(recipeOrPreset: KvMaterialRecipe | string, overrides:
       c = mixc(c, ramp(mossCol, kvFbm(u, v, 40, 3, seed + 101)), m);
     }
     if (R.type === 'metal') c = mixc(c, [0.38, 0.17, 0.08], clamp01(GAP[i] * 1.2));
+    // painted parts (shutters, wallpaper print): paint colour = last palette stop / first stop, bare = gap colour
+    if (PNT[i] >= 0) c = R.type === 'wallpaper' ? mixc(mixc(pal[pal.length - 1], pal[0], PNT[i]), [0.62, 0.55, 0.38], clamp01(wear * 0.4 + cav)) : mixc(gapCol, c, PNT[i]);
+    if (MET[i] > 0) c = mixc(c, mixc([0.16, 0.16, 0.17], [0.36, 0.18, 0.09], clamp01(wear * kvFbm(u, v, 12, 4, seed + 61) * 1.6)), MET[i]);
+    if (GLS[i] > 0) c = mixc(c, mixc(gapCol, [0.55, 0.62, 0.66], TONE[i] * 0.15), GLS[i]);
+    // CASTLE EXTRAS: drip stains, soot, weeds in the gaps
+    if (stains > 0) { const st = kvFbmXY(u, v, 24, 2, 3, seed + 71); c = mixc(c, [0.09, 0.08, 0.07], clamp01((st - 0.55) * 3) * stains * 0.6); }
+    if (soot > 0) { const sm = kvFbmXY(u, v, 3, 1, 4, seed + 73); c = mixc(c, [0.05, 0.045, 0.04], clamp01((sm - 0.45) * 2.5) * soot); }
+    if (weeds > 0 && GAP[i] > 0.4) { const wd = kvFbm(u, v, 30, 3, seed + 79); if (wd > 0.62 - weeds * 0.15) { c = ramp([kvHex('#2c4a18'), kvHex('#4f7a26'), kvHex('#7a9a3a')], kvFbm(u, v, 90, 2, seed + 83)); H[i] = clamp01(H[i] + 0.15 * weeds); } }
     if (wet > 0) c = [c[0] * (1 - wet * 0.35), c[1] * (1 - wet * 0.35), c[2] * (1 - wet * 0.35)];
+    if (PUD[i] > 0) c = mixc(c, [c[0] * 0.45 + 0.03, c[1] * 0.45 + 0.04, c[2] * 0.45 + 0.05], PUD[i]);
     // ambient occlusion and roughness
     const ao = clamp01(1 - cav * 0.75 - GAP[i] * 0.25);
     let rough = clamp01(baseRough + (1 - FACE[i]) * 0.08 + g * 0.1 - (TONE[i] - 0.5) * 0.08 - (R.type === 'cobble' ? H[i] * 0.25 : 0));
     if (wet > 0) rough = clamp01(rough * (1 - wet * 0.7 * (1 - cav * 0.3)));
     if (R.type === 'metal') rough = clamp01(0.35 + GAP[i] * 0.55);
+    if (MET[i] > 0) rough = lerp(rough, 0.5, MET[i]);
+    if (GLS[i] > 0) rough = lerp(rough, 0.04 + g * 0.3, GLS[i]);
+    if (PUD[i] > 0) rough = lerp(rough, 0.02, PUD[i]);
     const j = i * 4;
     albedo[j] = c[0] * 255; albedo[j + 1] = c[1] * 255; albedo[j + 2] = c[2] * 255; albedo[j + 3] = 255;
-    orm[j] = ao * 255; orm[j + 1] = rough * 255; orm[j + 2] = (R.type === 'metal' ? metal * (1 - GAP[i]) : metal) * 255; orm[j + 3] = 255;
+    orm[j] = ao * 255; orm[j + 1] = rough * 255; orm[j + 2] = Math.max(R.type === 'metal' ? metal * (1 - GAP[i]) : metal * (R.type === 'drain' ? 0 : 1), MET[i]) * 255; orm[j + 3] = 255;
   }
 
-  const normal = kvHeightToNormal(H, N, (R.normalStrength ?? 1) * (R.type === 'water' ? 2 : 4));
+  const normal = kvHeightToNormal(H, N, (R.normalStrength ?? 1) * (R.type === 'water' ? 2 : R.type === 'glass' ? 1.5 : 4));
+  if (puddles > 0) for (let i = 0; i < N * N; i++) if (PUD[i] > 0) { const j = i * 4; normal[j] = lerp(normal[j], 128, PUD[i]); normal[j + 1] = lerp(normal[j + 1], 128, PUD[i]); normal[j + 2] = lerp(normal[j + 2], 255, PUD[i]); }
   const out: KvMaterialMaps = { size: N, albedo, normal, orm, height: H, recipe: R };
   CACHE[key] = out;
   return out;
@@ -437,10 +629,10 @@ export function kvMaterialToThree(THREE: any, m: KvMaterialMaps, opts: { repeat?
 
 /** All preset names, grouped, for menus. */
 export const KV_MATERIAL_GROUPS: Record<string, string[]> = {
-  Streets: ['cobble_street', 'asphalt_street', 'sidewalk', 'dirt_road'],
-  Houses: ['red_brick', 'old_brick', 'plaster_wall', 'timber_wall', 'roof_clay', 'roof_slate'],
-  Castles: ['castle_stone', 'castle_floor', 'roof_slate', 'iron'],
-  Rooms: ['wood_floor', 'dark_wood_floor', 'tile_floor', 'marble_floor'],
+  Streets: ['cobble_street', 'puddled_cobble', 'asphalt_street', 'sidewalk', 'curb_stone', 'gutter', 'drain_cover', 'dirt_road'],
+  Houses: ['red_brick', 'old_brick', 'plaster_wall', 'timber_wall', 'roof_clay', 'roof_slate', 'window_glass', 'wood_shutters', 'door_step'],
+  Castles: ['castle_stone', 'castle_wall_aged', 'castle_floor', 'castle_door', 'iron'],
+  Rooms: ['wood_floor', 'dark_wood_floor', 'tile_floor', 'marble_floor', 'plaster_ceiling', 'woven_rug', 'linen', 'wallpaper_damask', 'wallpaper_stripes'],
   Nature: ['rock_cliff', 'granite', 'grass_field', 'forest_floor', 'sand_beach', 'oak_bark', 'pine_bark', 'pond_water'],
 };
 
@@ -462,4 +654,62 @@ export const KV_MATERIALS: Array<{ name: string; group: string }> =
 export function kvToThree(THREE: any, m: KvMaterialMaps, o: { repeat?: number } = {}): any {
   const mat = kvMaterialToThree(THREE, m, { repeat: o.repeat });
   return { map: mat.map, normalMap: mat.normalMap, roughnessMap: mat.roughnessMap, aoMap: mat.aoMap, metalnessMap: mat.metalnessMap, roughness: 1, metalness: 1 };
+}
+
+
+// ---------------------------------------------------------------------------
+// GROUND MIXING - blend two materials with a natural, height-aware edge:
+// grass gives way to dirt, dirt to cobbles; the higher surface wins near the line,
+// so cobbles poke up through dirt instead of fading like a cross-dissolve.
+// ---------------------------------------------------------------------------
+export function kvMaterialMix(a: KvMaterialMaps, b: KvMaterialMaps, opts: { amount?: number; scale?: number; sharp?: number; seed?: number; along?: boolean } = {}): KvMaterialMaps {
+  if (a.size !== b.size) throw new Error('kvMaterialMix: both materials must be the same size');
+  const N = a.size, amt = opts.amount ?? 0.5, sc = opts.scale ?? 3, sh = opts.sharp ?? 0.06, seed = opts.seed ?? 5;
+  const albedo = new Uint8ClampedArray(N * N * 4), normal = new Uint8ClampedArray(N * N * 4), orm = new Uint8ClampedArray(N * N * 4), height = new Float32Array(N * N);
+  for (let i = 0; i < N * N; i++) {
+    const u = ((i % N) + 0.5) / N, v = (Math.floor(i / N) + 0.5) / N;
+    // the boundary: big wandering noise (or a band across the tile when along=true, for path edges)
+    const field = opts.along ? 0.5 + 0.5 * Math.cos(v * Math.PI * 2) * 0.8 + (kvFbm(u, v, sc, 4, seed) - 0.5) * 0.5 : kvFbm(u, v, sc, 5, seed);
+    const m = smooth(amt - sh, amt + sh, field + (b.height[i] - a.height[i]) * 0.35);   // 0 = a, 1 = b
+    height[i] = lerp(a.height[i], b.height[i], m);
+    const j = i * 4;
+    for (let k = 0; k < 3; k++) { albedo[j + k] = lerp(a.albedo[j + k], b.albedo[j + k], m); orm[j + k] = lerp(a.orm[j + k], b.orm[j + k], m); }
+    let nx = lerp(a.normal[j], b.normal[j], m) / 127.5 - 1, ny = lerp(a.normal[j + 1], b.normal[j + 1], m) / 127.5 - 1, nz = lerp(a.normal[j + 2], b.normal[j + 2], m) / 127.5 - 1;
+    const l = Math.hypot(nx, ny, nz) || 1; normal[j] = (nx / l * 0.5 + 0.5) * 255; normal[j + 1] = (ny / l * 0.5 + 0.5) * 255; normal[j + 2] = (nz / l * 0.5 + 0.5) * 255;
+    albedo[j + 3] = normal[j + 3] = orm[j + 3] = 255;
+  }
+  return { size: N, albedo, normal, orm, height, recipe: { ...a.recipe, type: a.recipe.type } };
+}
+
+/** Ready-made ground blends. */
+export const KV_MIX_PRESETS: Record<string, { a: string; b: string; amount?: number; scale?: number; sharp?: number; along?: boolean }> = {
+  grass_to_dirt:   { a: 'grass_field', b: 'dirt_road', amount: 0.5, scale: 3 },
+  dirt_to_cobble:  { a: 'dirt_road', b: 'cobble_street', amount: 0.48, scale: 3, sharp: 0.05 },
+  grass_to_cobble: { a: 'grass_field', b: 'cobble_street', amount: 0.55, scale: 4, sharp: 0.04 },
+  forest_path:     { a: 'forest_floor', b: 'dirt_road', amount: 0.55, along: true, sharp: 0.08 },
+  mossy_rock:      { a: 'rock_cliff', b: 'forest_floor', amount: 0.62, scale: 3, sharp: 0.05 },
+};
+const MIX_CACHE: Record<string, KvMaterialMaps> = {};
+export function kvMix(name: string, overrides: Partial<KvMaterialRecipe> = {}): KvMaterialMaps {
+  const M = KV_MIX_PRESETS[name]; if (!M) throw new Error('Unknown mix: ' + name);
+  const key = name + JSON.stringify(overrides);
+  if (MIX_CACHE[key]) return MIX_CACHE[key];
+  return (MIX_CACHE[key] = kvMaterialMix(kvMaterial(M.a, overrides), kvMaterial(M.b, overrides), { amount: M.amount, scale: M.scale, sharp: M.sharp, along: M.along, seed: (overrides.seed ?? 1) + 5 }));
+}
+KV_MATERIAL_GROUPS.Ground = Object.keys(KV_MIX_PRESETS);
+
+// ---------------------------------------------------------------------------
+// REFLECTIONS - wet stone, puddles, glass and metal need something to reflect.
+// One call makes a soft sky environment from code (no HDRI photo) for the whole scene.
+// ---------------------------------------------------------------------------
+export function kvSkyEnvironment(THREE: any, _renderer?: any, colors: { top?: string; horizon?: string; ground?: string } = {}): any {
+  // six small gradient faces drawn in code -> a cube map the whole scene reflects (set scene.environment = it)
+  const doc: any = (globalThis as any).document; if (!doc) return null;
+  const top = colors.top || '#7aa0c4', hor = colors.horizon || '#5a544c', gnd = colors.ground || '#4a443c';
+  const face = (a: string, b: string) => { const c = doc.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createLinearGradient(0, 0, 0, 64); gr.addColorStop(0, a); gr.addColorStop(1, b); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return c; };
+  const side = face(top, hor);
+  const cube = new THREE.CubeTexture([side, side, face(top, top), face(gnd, gnd), side, side]);
+  if (THREE.sRGBEncoding) cube.encoding = THREE.sRGBEncoding;
+  cube.needsUpdate = true;
+  return cube;
 }

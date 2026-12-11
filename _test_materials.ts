@@ -8,7 +8,7 @@ for (const name of Object.keys(M.KV_MATERIAL_PRESETS)) {
   ok(!bad && a.length === 256 * 256 * 4 && n.length === a.length, name + ' maps sized');
   // not flat: colour and height vary
   let mn = 1, mx = 0; for (let i = 0; i < m.height.length; i++) { const h = m.height[i]; if (h < mn) mn = h; if (h > mx) mx = h; }
-  ok(mx - mn > 0.08, name + ' has relief ' + (mx - mn).toFixed(2));
+  ok(mx - mn > (/wallpaper/.test(name) ? 0.03 : 0.08), name + ' has relief ' + (mx - mn).toFixed(2));
   // tiles: left/right and top/bottom edges continue (small difference)
   const N = 256; let ed = 0; for (let y = 0; y < N; y++) ed += Math.abs(m.height[y * N] - m.height[y * N + N - 1]);
   ok(ed / N < 0.12, name + ' tiles horizontally ' + (ed / N).toFixed(3));
@@ -20,6 +20,12 @@ let same = true; for (let i = 0; i < 400; i++) if (c.albedo[i] !== M.kvMaterial(
 ok(same, 'deterministic');
 const d = M.kvMaterial('red_brick', { size: 128, seed: 6 }); let diff = 0; for (let i = 0; i < a.albedo.length; i += 4) if (a.albedo[i] !== d.albedo[i]) diff++;
 ok(diff > 1000, 'different seed -> different stones');
+const mx = M.kvMix('dirt_to_cobble', { size: 128 }); ok(mx.size === 128 && mx.albedo.length === 128 * 128 * 4, 'ground mix works');
+ok(M.kvMaterial('grass_to_dirt', { size: 128 }).size === 128, 'mix presets reachable through kvMaterial');
+const aged = M.kvMaterial('castle_stone', { size: 128, age: 1 }), fresh = M.kvMaterial('castle_stone', { size: 128, age: 0 });
+let da = 0, df = 0; for (let i = 0; i < aged.albedo.length; i += 4) { da += aged.albedo[i]; df += fresh.albedo[i]; } ok(da < df, 'age darkens (grime/moss)');
+const pud = M.kvMaterial('puddled_cobble', { size: 128 }); let shiny = 0; for (let i = 1; i < pud.orm.length; i += 4) if (pud.orm[i] < 20) shiny++; ok(shiny > 200, 'puddles are mirror-smooth ' + shiny);
+const door = M.kvMaterial('castle_door', { size: 128 }); let metalPx = 0; for (let i = 2; i < door.orm.length; i += 4) if (door.orm[i] > 200) metalPx++; ok(metalPx > 500, 'door straps are metal');
 let threw = false; try { M.kvMaterial('nope'); } catch { threw = true; } ok(threw, 'unknown preset throws');
 // the module must pass the wallet's own safety scan
 (globalThis as any).__DEV__ = false;
