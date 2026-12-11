@@ -509,6 +509,7 @@ export function renderAvatar(avatar: GeneratedCharacter | UserAvatarPlugin, opti
 // Required SDK module imports — DApps MUST import at least one
 export const REQUIRED_SDK_IMPORTS = [
   'procedural_sdk',
+  'kasvillage_materials',
   'kasvillage_avatar_engine',
   'kasvillage_canvas_renderer',
   'kasvillage_audio_ui',

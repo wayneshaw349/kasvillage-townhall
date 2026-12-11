@@ -5484,6 +5484,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                 const sdkModules = [
                   { cat: '⚙️ Core Engine', mods: ['procedural_sdk', 'game_v1', 'game_loop', 'game_input'] },
                   { cat: '🧑 Avatar & Identity', mods: ['avatar_engine', 'player_sprite', 'enemy_avatars'] },
+                  { cat: '🧱 Materials (realistic surfaces from code)', mods: ['materials'] },
                   { cat: '🖼️ Rendering', mods: ['canvas_renderer', 'ps1_engine', 'ps1_presets', 'board_renderer', 'camera_system', 'shaders', 'skia_adapter', 'detail_engine'] },
                   { cat: '🥊 Combat & Input', mods: ['touch_input', 'parry_system', 'enemy_combos', 'paint_v2'] },
                   { cat: '🌍 World', mods: ['environments', 'particles', 'wave_spawner', 'difficulty', 'vagrant_preset', 'world_physics', 'shape_dictionary'] },

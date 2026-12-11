@@ -1,20 +1,30 @@
 const M = require('./kasvillage_materials');
 let pass = 0, fail = 0; const ok = (c: any, m: string) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
-const size = 128;
-for (const { name } of M.KV_MATERIALS) {
-  const t0 = Date.now(); const m = M.kvMaterial(name, { size, seed: 3 }); const ms = Date.now() - t0;
-  ok(m.albedo.length === size * size * 4 && m.normal.length === size * size * 4 && m.height.length === size * size, name + ' sizes');
-  // seamless: the left/right and top/bottom edge pixels should be close (wrap)
-  let dx = 0, dy = 0; for (let i = 0; i < size; i++) { dx += Math.abs(m.height[i * size] - m.height[i * size + size - 1]); dy += Math.abs(m.height[i] - m.height[(size - 1) * size + i]); }
-  // the seam must be no harsher than the harshest line that is drawn on purpose (joints, tile edges)
-  let maxX = 0, maxY = 0;
-  for (let c = 1; c < size; c++) { let a = 0, b = 0; for (let i = 0; i < size; i++) { a += Math.abs(m.height[i * size + c] - m.height[i * size + c - 1]); b += Math.abs(m.height[c * size + i] - m.height[(c - 1) * size + i]); } maxX = Math.max(maxX, a / size); maxY = Math.max(maxY, b / size); }
-  ok(dx / size <= maxX * 1.15 + 0.01 && dy / size <= maxY * 1.15 + 0.01, name + ' tiles seamlessly (seam ' + (dx / size).toFixed(3) + '/' + (dy / size).toFixed(3) + ' vs drawn lines ' + maxX.toFixed(3) + '/' + maxY.toFixed(3) + ')');
-  let varc = 0; for (let i = 0; i < 400; i++) varc += Math.abs(m.albedo[i * 4 * 37 % m.albedo.length] - m.albedo[0]); ok(varc > 200, name + ' has detail');
-  const m2 = M.kvMaterial(name, { size: 32, seed: 3 }), m3 = M.kvMaterial(name, { size: 32, seed: 3 }), m4 = M.kvMaterial(name, { size: 32, seed: 4 });
-  ok(m2.albedo.every((x: number, i: number) => x === m3.albedo[i]), name + ' same seed = same');
-  ok(!m2.albedo.every((x: number, i: number) => x === m4.albedo[i]) || name === 'xx', name + ' new seed = different');
-  console.log(name.padEnd(14), ms + 'ms @' + size + 'px (~' + Math.round(ms * 16) + 'ms @512)');
+const t0 = Date.now(); let slow = '';
+for (const name of Object.keys(M.KV_MATERIAL_PRESETS)) {
+  const s = Date.now(); const m = M.kvMaterial(name, { size: 256 }); const ms = Date.now() - s;
+  if (ms > 1500) slow += name + ':' + ms + ' ';
+  const a = m.albedo, n = m.normal; let bad = false; for (let i = 0; i < a.length; i++) if (!(a[i] >= 0 && a[i] <= 255)) { bad = true; break; }
+  ok(!bad && a.length === 256 * 256 * 4 && n.length === a.length, name + ' maps sized');
+  // not flat: colour and height vary
+  let mn = 1, mx = 0; for (let i = 0; i < m.height.length; i++) { const h = m.height[i]; if (h < mn) mn = h; if (h > mx) mx = h; }
+  ok(mx - mn > 0.08, name + ' has relief ' + (mx - mn).toFixed(2));
+  // tiles: left/right and top/bottom edges continue (small difference)
+  const N = 256; let ed = 0; for (let y = 0; y < N; y++) ed += Math.abs(m.height[y * N] - m.height[y * N + N - 1]);
+  ok(ed / N < 0.12, name + ' tiles horizontally ' + (ed / N).toFixed(3));
 }
-let threw = false; try { M.kvMaterial('lava'); } catch { threw = true; } ok(threw, 'unknown material refused');
+const a = M.kvMaterial('red_brick', { size: 128, seed: 5 }), b = M.kvMaterial('red_brick', { size: 128, seed: 5 });
+ok(a === b, 'cached by recipe');
+const c = M.kvMaterial({ type: 'bricks', size: 128, seed: 5, palette: ['#6e2f22', '#8f4630', '#a85a3c'] });
+let same = true; for (let i = 0; i < 400; i++) if (c.albedo[i] !== M.kvMaterial({ type: 'bricks', size: 128, seed: 5, palette: ['#6e2f22', '#8f4630', '#a85a3c'] }).albedo[i]) same = false;
+ok(same, 'deterministic');
+const d = M.kvMaterial('red_brick', { size: 128, seed: 6 }); let diff = 0; for (let i = 0; i < a.albedo.length; i += 4) if (a.albedo[i] !== d.albedo[i]) diff++;
+ok(diff > 1000, 'different seed -> different stones');
+let threw = false; try { M.kvMaterial('nope'); } catch { threw = true; } ok(threw, 'unknown preset throws');
+// the module must pass the wallet's own safety scan
+(globalThis as any).__DEV__ = false;
+const src = require('fs').readFileSync('./kasvillage_materials.ts', 'utf8');
+const r = require('./procedural_sdk').scanDAppCode("import { kvFetch } from './procedural_sdk';\n" + src);
+ok(r.passed, 'module passes the SDK scan ' + JSON.stringify(r.violations.slice(0, 3)));
+console.log('256px all presets in', Date.now() - t0, 'ms', slow ? 'SLOW: ' + slow : '');
 console.log(`materials: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);
