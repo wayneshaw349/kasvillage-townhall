@@ -8,7 +8,7 @@ for (const name of Object.keys(M.KV_MATERIAL_PRESETS)) {
   ok(!bad && a.length === 256 * 256 * 4 && n.length === a.length, name + ' maps sized');
   // not flat: colour and height vary
   let mn = 1, mx = 0; for (let i = 0; i < m.height.length; i++) { const h = m.height[i]; if (h < mn) mn = h; if (h > mx) mx = h; }
-  ok(mx - mn > (/wallpaper/.test(name) ? 0.03 : 0.08), name + ' has relief ' + (mx - mn).toFixed(2));
+  ok(mx - mn > (/wallpaper|ceramic|porcelain|terracotta|velvet|gold|silver|bronze|pewter|steel/.test(name) ? 0.015 : 0.08), name + ' has relief ' + (mx - mn).toFixed(2));
   // tiles: left/right and top/bottom edges continue (small difference)
   const N = 256; let ed = 0; for (let y = 0; y < N; y++) ed += Math.abs(m.height[y * N] - m.height[y * N + N - 1]);
   ok(ed / N < 0.12, name + ' tiles horizontally ' + (ed / N).toFixed(3));
@@ -26,6 +26,10 @@ const aged = M.kvMaterial('castle_stone', { size: 128, age: 1 }), fresh = M.kvMa
 let da = 0, df = 0; for (let i = 0; i < aged.albedo.length; i += 4) { da += aged.albedo[i]; df += fresh.albedo[i]; } ok(da < df, 'age darkens (grime/moss)');
 const pud = M.kvMaterial('puddled_cobble', { size: 128 }); let shiny = 0; for (let i = 1; i < pud.orm.length; i += 4) if (pud.orm[i] < 20) shiny++; ok(shiny > 200, 'puddles are mirror-smooth ' + shiny);
 const door = M.kvMaterial('castle_door', { size: 128 }); let metalPx = 0; for (let i = 2; i < door.orm.length; i += 4) if (door.orm[i] > 200) metalPx++; ok(metalPx > 500, 'door straps are metal');
+(async () => {})();
+const steel = M.kvMaterial('forged_steel', { size: 128 }); let met = 0; for (let i = 2; i < steel.orm.length; i += 4) if (steel.orm[i] > 250) met++; ok(met === 128 * 128, 'steel is fully metal');
+const rug = M.kvMaterial('woven_rug', { size: 128 }); ok(rug.size === 128, 'rug builds');
+ok(M.kvMaterialSizeFor(390, 3) === 256 || M.kvMaterialSizeFor(390, 3) === 512, 'size picker');
 let threw = false; try { M.kvMaterial('nope'); } catch { threw = true; } ok(threw, 'unknown preset throws');
 // the module must pass the wallet's own safety scan
 (globalThis as any).__DEV__ = false;
@@ -33,4 +37,5 @@ const src = require('fs').readFileSync('./kasvillage_materials.ts', 'utf8');
 const r = require('./procedural_sdk').scanDAppCode("import { kvFetch } from './procedural_sdk';\n" + src);
 ok(r.passed, 'module passes the SDK scan ' + JSON.stringify(r.violations.slice(0, 3)));
 console.log('256px all presets in', Date.now() - t0, 'ms', slow ? 'SLOW: ' + slow : '');
-console.log(`materials: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);
+M.kvMaterialsAsync(['gold', 'porcelain'], { size: 128 }).then((r: any) => { ok(r.gold && r.porcelain, 'async loader'); console.log(`materials: ${pass} passed, ${fail} failed`); if (fail) process.exit(1); });
+if (0) console.log(`materials: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);

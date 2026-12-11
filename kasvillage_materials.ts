@@ -31,7 +31,8 @@ export type KvMatType =
   | 'plaster' | 'concrete' | 'asphalt' | 'marble' | 'rock' | 'dirt' | 'grass'
   | 'sand' | 'bark' | 'water' | 'metal'
   | 'curb' | 'gutter' | 'drain' | 'step' | 'glass' | 'shutters' | 'studded_door'
-  | 'ceiling' | 'rug' | 'fabric' | 'wallpaper';
+  | 'ceiling' | 'rug' | 'fabric' | 'wallpaper'
+  | 'steel' | 'polished' | 'leather' | 'ceramic' | 'wood' | 'velvet' | 'wicker';
 
 export interface KvMaterialRecipe {
   type: KvMatType;
@@ -383,13 +384,18 @@ const PATTERNS: Record<string, Pattern> = {
     return { h: clamp01(0.7 + (trowel - 0.5) * 0.1 + swirl * 0.03 + kvFbm(u, v, 96, 2, s + 1) * 0.04), id: trowel, face: 1, tone: swirl * 0.3 + trowel * 0.7, gap: 0 };
   },
   rug: (u, v, P, s, w) => {
-    // hand-knotted rug: field, two border bands, a central medallion, woven texture
-    const d = Math.min(u, 1 - u, v, 1 - v), dia = Math.abs(u - 0.5) + Math.abs(v - 0.5);
+    // hand-knotted: every knot is one coloured tuft, so the design is drawn at knot resolution (slightly stepped edges)
+    const K = P.knots ?? 128, ku = Math.floor(u * K), kv = Math.floor(v * K), qu = (ku + 0.5) / K, qv = (kv + 0.5) / K;
+    const d = Math.min(qu, 1 - qu, qv, 1 - qv), dia = Math.abs(qu - 0.5) + Math.abs(qv - 0.5) * 1.15;
+    const wav = Math.sin(Math.atan2(qv - 0.5, qu - 0.5) * 8) * 0.02;
     let band = 0.15;
-    if (d < 0.05) band = 0.95; else if (d < 0.09) band = 0.55; else if (d < 0.12) band = 0.95; else if (dia < 0.22) band = 0.75; else if (dia < 0.26) band = 0.95;
-    const motif = 0.5 + 0.5 * Math.sin(u * 40 * Math.PI) * Math.sin(v * 40 * Math.PI);
-    const knots = kvFbm(u, v, 160, 2, s + 1), weave = 0.5 + 0.5 * Math.sin(u * 400 * Math.PI) * Math.sin(v * 400 * Math.PI);
-    return { h: clamp01(0.6 + knots * 0.2 + weave * 0.05), id: band, face: 1, tone: clamp01(motif * 0.3 + knots * 0.2 + band * 0.5), gap: 0 };
+    if (d < 0.045) band = 0.95; else if (d < 0.1) band = (Math.sin((qu + qv) * 60) > 0.2 ? 0.55 : 0.75); else if (d < 0.12) band = 0.95;
+    else if (dia < 0.17 + wav) band = 0.75; else if (dia < 0.21 + wav) band = 0.95; else if (dia < 0.24 + wav) band = 0.55;
+    else if (Math.abs(mod(qu * 6, 1) - 0.5) < 0.08 && Math.abs(mod(qv * 6, 1) - 0.5) < 0.08) band = 0.55;     // scattered field motifs
+    const kx = mod(u * K, 1) - 0.5, ky = mod(v * K, 1) - 0.5, tuft = 1 - Math.min(1, (kx * kx + ky * ky) * 3.2);
+    const jitter = (kvHash2(mod(ku, K), mod(kv, K), s + 1) - 0.5) * 0.12, wear2 = kvFbm(u, v, 5, 4, s + 3);
+    const worn = smooth(0.62 - w * 0.2, 0.7 - w * 0.2, wear2);                                 // pile worn down to the warp
+    return { h: clamp01(0.55 + tuft * 0.25 * (1 - worn) + jitter * 0.3), id: clamp01(band + jitter), face: 1, tone: clamp01(band * 0.8 + jitter + tuft * 0.1 - worn * 0.25), gap: worn * 0.4 };
   },
   fabric: (u, v, P, s, w) => {
     const n = P.threads ?? 96, tx = mod(u * n, 1), ty = mod(v * n, 1), over = ((Math.floor(u * n) + Math.floor(v * n)) & 1);
@@ -410,7 +416,65 @@ const PATTERNS: Record<string, Pattern> = {
       print = (r < petal && r > 0.05) || stem || leaf ? 1 : 0;
     }
     const fibre = kvFbm(u, v, 128, 2, s + 1), seam = smooth(0.003, 0, Math.abs(mod(u * (P.seams ?? 2), 1) - 0.5) - 0.497);
-    return { h: clamp01(0.6 + print * 0.03 + fibre * 0.05 - seam * 0.2), id: print, face: 1 - seam, tone: fibre, gap: seam, paint: print };
+    const fade2 = kvFbm(u, v, 3, 3, s + 7), soft = print * (0.85 + kvFbm(u, v, 200, 1, s + 9) * 0.15);
+    return { h: clamp01(0.6 + soft * 0.06 + fibre * 0.06 - seam * 0.2), id: print, face: 1 - seam, tone: clamp01(fibre * 0.6 + fade2 * 0.4), gap: seam, paint: soft * (0.75 + fade2 * 0.25) };
+  },
+  steel: (u, v, P, s, w) => {
+    // forged steel: brushed along the length, hammer dents, optional damascus folds
+    const brushed = kvFbmXY(u, v, 2, 180, 2, s), dents = kvWorley(u, v, P.dents ?? 10, s + 2, 1);
+    const dent = smooth(0.5, 0, dents.f1) * 0.05 * (P.hammered ?? 1);
+    const fold = P.damascus ? 0.5 + 0.5 * Math.sin((v * (P.damascus * 10) + kvFbm(u, v, 3, 4, s + 4) * 4 + kvFbm(u, v, 9, 2, s + 6)) * Math.PI * 2) : 0.5;
+    const scratch = Math.pow(kvFbmXY(u, v, 1, 64, 2, s + 8), 6) * 0.4;
+    return { h: clamp01(0.7 - dent + brushed * 0.03 - scratch * 0.1), id: fold, face: 1, tone: clamp01(brushed * 0.35 + fold * 0.5 + scratch), gap: 0 };
+  },
+  polished: (u, v, P, s, w) => {
+    // brass / bronze / gold / silver / pewter: smooth with fine scratches, tarnish settles in the low spots
+    const sa = Math.pow(kvFbmXY(u, v, 1, 90, 2, s), 8), sb = Math.pow(kvFbmXY(v, u, 1, 70, 2, s + 1), 8);
+    const lumps = kvFbm(u, v, 4, 3, s + 2) * (P.cast ?? 0.5);
+    return { h: clamp01(0.7 + lumps * 0.06 - (sa + sb) * 0.06), id: lumps, face: 1, tone: clamp01(0.5 + (sa + sb) * 0.5 - lumps * 0.3), gap: 0 };
+  },
+  leather: (u, v, P, s, w) => {
+    // pebbled grain, creases, optional stitching along the edges and a spiral grip wrap
+    const peb = kvWorley(u, v, P.grain ?? 70, s, 0.9), bump = Math.sqrt(clamp01(1 - peb.f1 * 1.3));
+    const crease = 1 - kvFbm(u, v, 4, 5, s + 3, 0.5, true);
+    let gap = 0, h = 0.55 + bump * 0.12 - crease * 0.12 * (0.5 + w);
+    if (P.wrap) { const turns = P.wrap, band = mod(u + v * turns, 1 / 3) * 3, seamW = smooth(0.0, 0.06, Math.min(band, 1 - band)); h = h * (0.7 + 0.3 * Math.sin(band * Math.PI)) * (0.6 + 0.4 * seamW); gap = 1 - seamW; }
+    if (P.stitch) { const e = Math.min(v, 1 - v), dash = mod(u * 60, 1) < 0.55 ? 1 : 0; if (Math.abs(e - 0.06) < 0.008 && dash) { h += 0.08; gap = -1; } }
+    return { h: clamp01(h), id: peb.id * 0.3 + crease * 0.3, face: 1, tone: clamp01(bump * 0.4 + (1 - crease) * 0.4 + kvFbm(u, v, 8, 3, s + 5) * 0.2), gap: Math.max(0, gap), paint: gap < 0 ? 0 : undefined };
+  },
+  ceramic: (u, v, P, s, w) => {
+    // glazed pottery / porcelain / terracotta: glaze pools, crackle lines, speckles in the clay
+    const pool = kvFbm(u, v, 3, 4, s), C = kvWorley(u, v, P.crackle ? 14 : 1, s + 3, 1);
+    const crack = P.crackle ? smooth(0.025, 0, C.f2 - C.f1) * P.crackle : 0;
+    const sp = kvWorley(u, v, 90, s + 5, 1), speck = P.speckle ? smooth(0.12, 0.04, sp.f1) * (sp.id > 0.5 ? 1 : 0) * P.speckle : 0;
+    const rim = P.rim ? (Math.abs(v - 0.12) < 0.02 || Math.abs(v - 0.88) < 0.02 ? 1 : 0) : 0;
+    return { h: clamp01(0.75 + pool * 0.03 - crack * 0.05), id: pool, face: 1, tone: clamp01(pool * 0.6 + 0.2), gap: Math.max(crack, speck), paint: rim ? 0 : undefined };
+  },
+  wood: (u, v, P, s, w) => {
+    // one solid piece (furniture, handles, bowls): long grain, rays, a knot or two; no board gaps
+    const warp = kvFbmXY(u, v, 3, 1, 4, s) * 2.5 + kvFbm(u, v, 6, 2, s + 1) * 0.4;
+    const rings = Math.pow(0.5 + 0.5 * Math.sin((u * (P.rings ?? 9) + warp) * Math.PI * 2), 2.4);
+    const pores = kvFbmXY(u, v, 160, 6, 2, s + 2), rays = Math.pow(kvFbmXY(u, v, 40, 2, 2, s + 3), 5);
+    const K = kvWorley(u, v, 3, s + 4, 0.8), knot = (K.id > 0.7 ? 1 : 0) * smooth(0.18, 0.04, K.f1);
+    return { h: clamp01(0.7 + (1 - rings) * 0.03 - pores * 0.04 - knot * 0.05), id: rings, face: 1, tone: clamp01(rings * 0.5 + pores * 0.2 + rays * 0.3 - knot * 0.6), gap: 0 };
+  },
+  velvet: (u, v, P, s, w) => {
+    // soft pile: crushed patches catch the light differently; optional tufted buttons
+    const crush = kvFbm(u, v, 4, 5, s), pile = kvFbm(u, v, 200, 2, s + 1);
+    let h = 0.6 + pile * 0.05, gap = 0;
+    if (P.tufted) { const n = P.tufted, fx = mod(u * n + (Math.floor(v * n) % 2) * 0.5, 1) - 0.5, fy = mod(v * n, 1) - 0.5, r = Math.hypot(fx, fy);
+      h = 0.35 + smooth(0.06, 0.45, r) * 0.35 + pile * 0.05; if (r < 0.05) { h = 0.3; gap = 1; } }
+    return { h: clamp01(h), id: crush, face: 1, tone: clamp01(crush * 0.7 + pile * 0.3), gap, paint: gap ? 0 : undefined };
+  },
+  wicker: (u, v, P, s, w) => {
+    // wide strands woven over-under in two directions, gaps between
+    const n = P.strands ?? 10, fx = mod(u * n, 1), fy = mod(v * n, 1), over = ((Math.floor(u * n) + Math.floor(v * n)) & 1);
+    const a = Math.sin(fx * Math.PI), b = Math.sin(fy * Math.PI);
+    const top = over ? a : b, under = over ? b : a;
+    const strand = Math.max(top, under * 0.75);
+    const gap = smooth(0.25, 0.05, Math.max(a, b));
+    const fib = kvFbmXY(u, v, over ? 4 : 64, over ? 64 : 4, 2, s);
+    return { h: clamp01(strand * 0.7 + fib * 0.05), id: over, face: 1 - gap, tone: clamp01(strand * 0.5 + fib * 0.5), gap };
   },
   metal: (u, v, P, s, w) => {
     const brushed = kvFbm(u * 0.05, v * 4, 128, 2, s), rust = smooth(0.55 - w * 0.3, 0.7 - w * 0.3, kvFbm(u, v, 6, 6, s + 2));
@@ -468,8 +532,29 @@ export const KV_MATERIAL_PRESETS: Record<string, KvMaterialRecipe> = {
   linen:           { type: 'fabric', palette: ['#b9ac93', '#cfc3aa', '#ddd3bd'], grime: 0.1, roughness: 0.95 },
   wallpaper_damask:{ type: 'wallpaper', palette: ['#3d4a3a', '#56664f'], mortarColor: '#2a2a22', grime: 0.3, wear: 0.3 },
   wallpaper_stripes:{ type: 'wallpaper', palette: ['#6e2a2a', '#d8c9a6'], mortarColor: '#3a2a20', params: { stripes: 1 }, grime: 0.25, wear: 0.25 },
+  // weapons
+  forged_steel:    { type: 'steel', palette: ['#5d6268', '#8b9198', '#c4c9ce'], metalness: 1, roughness: 0.32, wear: 0.3, grime: 0.1 },
+  damascus_steel:  { type: 'steel', palette: ['#3a3e43', '#7c838b', '#c9ced3'], params: { damascus: 2, hammered: 0.3 }, metalness: 1, roughness: 0.28, grime: 0.05 },
+  bronze:          { type: 'polished', palette: ['#5a3a1c', '#8c5e2c', '#b98a4a'], metalness: 1, roughness: 0.35, grime: 0.5 },
+  gold:            { type: 'polished', palette: ['#b8862a', '#e0b048', '#fbe08a'], metalness: 1, roughness: 0.18, grime: 0.05 },
+  silver:          { type: 'polished', palette: ['#7d8187', '#b7bbc0', '#e4e6e9'], metalness: 1, roughness: 0.2, grime: 0.35 },
+  pewter:          { type: 'polished', palette: ['#5d6064', '#83878c', '#a2a6aa'], params: { cast: 1 }, metalness: 1, roughness: 0.45, grime: 0.3 },
+  leather_grip:    { type: 'leather', palette: ['#2a1a10', '#4a2e1a', '#6b4528'], params: { wrap: 6, grain: 90 }, wear: 0.5, roughness: 0.6 },
+  // plates and utensils
+  glazed_ceramic:  { type: 'ceramic', palette: ['#2f5a73', '#3f7290', '#5a8eaa'], params: { crackle: 0.6 }, mortarColor: '#e6dcc4', roughness: 0.12, grime: 0.05 },
+  porcelain:       { type: 'ceramic', palette: ['#e8e6e0', '#f3f1ec', '#fbfaf7'], params: {}, mortarColor: '#2a4d8a', roughness: 0.08, grime: 0.02 },
+  terracotta:      { type: 'ceramic', palette: ['#8a3e22', '#a8522e', '#c0683e'], params: { speckle: 0.8 }, mortarColor: '#3a1a10', roughness: 0.85, grime: 0.2 },
+  wooden_bowl:     { type: 'wood', palette: ['#5a3a1e', '#7a522c', '#9a6c3c'], params: { rings: 12 }, roughness: 0.45, grime: 0.1 },
+  // furniture
+  oak_furniture:   { type: 'wood', palette: ['#6a4a2a', '#8a6438', '#a88050'], params: { rings: 8 }, roughness: 0.4, grime: 0.1 },
+  walnut_furniture:{ type: 'wood', palette: ['#2e1c10', '#4a2e1a', '#6a4428'], params: { rings: 10 }, roughness: 0.3, grime: 0.08 },
+  painted_wood:    { type: 'shutters', palette: ['#6e2a2a', '#8a3a34', '#a24c42'], mortarColor: '#6b5236', params: { slats: 1 }, wear: 0.5, grime: 0.25 },
+  velvet:          { type: 'velvet', palette: ['#3a0e1a', '#5a1a2a', '#7a2a3a'], roughness: 0.95, grime: 0.05 },
+  tufted_velvet:   { type: 'velvet', palette: ['#14243a', '#22385a', '#34507a'], mortarColor: '#0a0f18', params: { tufted: 6 }, roughness: 0.95, grime: 0.05 },
+  leather_chair:   { type: 'leather', palette: ['#3a1c10', '#5a2e1a', '#7a4428'], params: { stitch: 1, grain: 60 }, mortarColor: '#d8c8a0', wear: 0.4, roughness: 0.5 },
+  wicker:          { type: 'wicker', palette: ['#7a5a32', '#a07a46', '#c49c62'], mortarColor: '#2a1e12', grime: 0.2 },
   // castle extras
-  castle_wall_aged:{ type: 'blocks', palette: ['#5e5a52', '#7b766b', '#968f82'], mortarColor: '#3e3a34', age: 0.9, stains: 0.6, soot: 0.35 },
+  castle_wall_aged:{ type: 'blocks', palette: ['#5e5a52', '#7b766b', '#968f82'], mortarColor: '#3e3a34', age: 0.9, stains: 0.9, soot: 0.6 },
 };
 
 // ---------------------------------------------------------------------------
@@ -557,8 +642,8 @@ export function kvMaterial(recipeOrPreset: KvMaterialRecipe | string, overrides:
     if (MET[i] > 0) c = mixc(c, mixc([0.16, 0.16, 0.17], [0.36, 0.18, 0.09], clamp01(wear * kvFbm(u, v, 12, 4, seed + 61) * 1.6)), MET[i]);
     if (GLS[i] > 0) c = mixc(c, mixc(gapCol, [0.55, 0.62, 0.66], TONE[i] * 0.15), GLS[i]);
     // CASTLE EXTRAS: drip stains, soot, weeds in the gaps
-    if (stains > 0) { const st = kvFbmXY(u, v, 24, 2, 3, seed + 71); c = mixc(c, [0.09, 0.08, 0.07], clamp01((st - 0.55) * 3) * stains * 0.6); }
-    if (soot > 0) { const sm = kvFbmXY(u, v, 3, 1, 4, seed + 73); c = mixc(c, [0.05, 0.045, 0.04], clamp01((sm - 0.45) * 2.5) * soot); }
+    if (stains > 0) { const st = kvFbmXY(u, v, 24, 2, 3, seed + 71); c = mixc(c, [0.08, 0.07, 0.06], clamp01((st - 0.5) * 3.5) * stains * 0.8); }
+    if (soot > 0) { const sm = kvFbmXY(u, v, 3, 1, 4, seed + 73); c = mixc(c, [0.04, 0.035, 0.03], clamp01((sm - 0.4) * 2.8) * soot); }
     if (weeds > 0 && GAP[i] > 0.4) { const wd = kvFbm(u, v, 30, 3, seed + 79); if (wd > 0.62 - weeds * 0.15) { c = ramp([kvHex('#2c4a18'), kvHex('#4f7a26'), kvHex('#7a9a3a')], kvFbm(u, v, 90, 2, seed + 83)); H[i] = clamp01(H[i] + 0.15 * weeds); } }
     if (wet > 0) c = [c[0] * (1 - wet * 0.35), c[1] * (1 - wet * 0.35), c[2] * (1 - wet * 0.35)];
     if (PUD[i] > 0) c = mixc(c, [c[0] * 0.45 + 0.03, c[1] * 0.45 + 0.04, c[2] * 0.45 + 0.05], PUD[i]);
@@ -634,6 +719,9 @@ export const KV_MATERIAL_GROUPS: Record<string, string[]> = {
   Castles: ['castle_stone', 'castle_wall_aged', 'castle_floor', 'castle_door', 'iron'],
   Rooms: ['wood_floor', 'dark_wood_floor', 'tile_floor', 'marble_floor', 'plaster_ceiling', 'woven_rug', 'linen', 'wallpaper_damask', 'wallpaper_stripes'],
   Nature: ['rock_cliff', 'granite', 'grass_field', 'forest_floor', 'sand_beach', 'oak_bark', 'pine_bark', 'pond_water'],
+  Weapons: ['forged_steel', 'damascus_steel', 'bronze', 'gold', 'silver', 'leather_grip', 'iron'],
+  Tableware: ['glazed_ceramic', 'porcelain', 'terracotta', 'pewter', 'wooden_bowl', 'silver'],
+  Furniture: ['oak_furniture', 'walnut_furniture', 'painted_wood', 'velvet', 'tufted_velvet', 'leather_chair', 'wicker', 'linen'],
 };
 
 // ---------------------------------------------------------------------------
@@ -683,7 +771,7 @@ export function kvMaterialMix(a: KvMaterialMaps, b: KvMaterialMaps, opts: { amou
 
 /** Ready-made ground blends. */
 export const KV_MIX_PRESETS: Record<string, { a: string; b: string; amount?: number; scale?: number; sharp?: number; along?: boolean }> = {
-  grass_to_dirt:   { a: 'grass_field', b: 'dirt_road', amount: 0.5, scale: 3 },
+  grass_to_dirt:   { a: 'grass_field', b: 'dirt_road', amount: 0.55, scale: 2, sharp: 0.09 },
   dirt_to_cobble:  { a: 'dirt_road', b: 'cobble_street', amount: 0.48, scale: 3, sharp: 0.05 },
   grass_to_cobble: { a: 'grass_field', b: 'cobble_street', amount: 0.55, scale: 4, sharp: 0.04 },
   forest_path:     { a: 'forest_floor', b: 'dirt_road', amount: 0.55, along: true, sharp: 0.08 },
@@ -705,11 +793,34 @@ KV_MATERIAL_GROUPS.Ground = Object.keys(KV_MIX_PRESETS);
 export function kvSkyEnvironment(THREE: any, _renderer?: any, colors: { top?: string; horizon?: string; ground?: string } = {}): any {
   // six small gradient faces drawn in code -> a cube map the whole scene reflects (set scene.environment = it)
   const doc: any = (globalThis as any).document; if (!doc) return null;
-  const top = colors.top || '#7aa0c4', hor = colors.horizon || '#5a544c', gnd = colors.ground || '#4a443c';
+  const top = colors.top || '#8fb2d4', hor = colors.horizon || '#d9dfe2', gnd = colors.ground || '#6a6258';
   const face = (a: string, b: string) => { const c = doc.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createLinearGradient(0, 0, 0, 64); gr.addColorStop(0, a); gr.addColorStop(1, b); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return c; };
-  const side = face(top, hor);
-  const cube = new THREE.CubeTexture([side, side, face(top, top), face(gnd, gnd), side, side]);
+  const side = face(top, hor), low = face(hor, gnd);
+  const cube = new THREE.CubeTexture([side, side, face(top, top), face(gnd, gnd), side, side].map((c, i) => (i === 3 ? c : i === 2 ? c : side)));
   if (THREE.sRGBEncoding) cube.encoding = THREE.sRGBEncoding;
   cube.needsUpdate = true;
   return cube;
+}
+
+// ---------------------------------------------------------------------------
+// LOADING SCREENS - make a set of materials without freezing the game.
+// Yields to the screen between materials and reports progress (for a loading bar).
+//   const mats = await kvMaterialsAsync(['cobble_street', 'red_brick', 'roof_clay'], { size: 256, onProgress: (done, total, name) => bar(done / total) });
+// ---------------------------------------------------------------------------
+export async function kvMaterialsAsync(names: Array<string | KvMaterialRecipe>, opts: { size?: 128 | 256 | 512 | 1024; seed?: number; onProgress?: (done: number, total: number, name: string) => void } = {}): Promise<Record<string, KvMaterialMaps>> {
+  const out: Record<string, KvMaterialMaps> = {};
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i], label = typeof n === 'string' ? n : n.type + '_' + i;
+    opts.onProgress && opts.onProgress(i, names.length, label);
+    await new Promise((r) => setTimeout(r, 0));
+    const over: Partial<KvMaterialRecipe> = {}; if (opts.size) over.size = opts.size; if (opts.seed != null) over.seed = opts.seed;
+    out[label] = kvMaterial(n as any, over);
+  }
+  opts.onProgress && opts.onProgress(names.length, names.length, '');
+  return out;
+}
+
+/** Pick a texture size that suits the device: small phones 256, others 512. */
+export function kvMaterialSizeFor(screenWidthPx: number, devicePixelRatio = 1): 256 | 512 {
+  return screenWidthPx * devicePixelRatio >= 1600 ? 512 : 256;
 }
