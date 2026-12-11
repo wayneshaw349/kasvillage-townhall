@@ -543,11 +543,11 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
             </View>
             <View style={{ alignItems: 'center' }}>
               <Text style={{ fontSize: rs.font(18), fontWeight: '900', color: COLORS.green600 }}>{result.successes}</Text>
-              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Success</Text>
+              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Finished</Text>
             </View>
             <View style={{ alignItems: 'center' }}>
               <Text style={{ fontSize: rs.font(18), fontWeight: '900', color: COLORS.amber600 }}>{result.deadlocks}</Text>
-              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Deadlock</Text>
+              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Unresolved</Text>
             </View>
           </View>
         </View>
@@ -941,6 +941,7 @@ const TownHallBackground: React.FC = () => {
 // MAIN COMPONENT
 // ============================================================================
 export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavigateNodeRegister }) => {
+  const [thTab, setThTab] = React.useState<'check' | 'mine' | 'report'>('check'); // KV_TH_UI: three jobs, three tabs
   // State
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -1513,7 +1514,19 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           <Building2 size={rs.s(24)} color={COLORS.amber600} />
           <Text style={styles.title}>Town Hall</Text>
         </View>
+        {/* KV_TH_UI: what Town Hall is for, then three tabs */}
+        <View style={{ backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: rs.s(14), padding: rs.s(12), marginBottom: rs.s(12) }}>
+          <Text style={{ fontSize: rs.font(13), color: COLORS.stone800, lineHeight: rs.font(19) }}>The village's safety desk: check links, people, stores and DApps before you trust them - and get your own work verified.</Text>
+          <View style={{ flexDirection: 'row', backgroundColor: '#f5f5f4', borderRadius: rs.s(10), padding: 3, marginTop: rs.s(10) }}>
+            {([['check', '🔍 Check'], ['mine', '🛡 Verify mine'], ['report', '🚨 Report']] as const).map(([k, l]) => (
+              <TouchableOpacity key={k} onPress={() => setThTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), borderRadius: rs.s(8), alignItems: 'center', backgroundColor: thTab === k ? (k === 'report' ? '#b91c1c' : COLORS.amber600) : 'transparent' }}>
+                <Text style={{ color: thTab === k ? '#fff' : COLORS.stone500, fontWeight: 'bold', fontSize: rs.font(13) }}>{l}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
         
+        {thTab === 'check' ? (<>
         {/* KV_LINK_CHECK */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>🔎 Check a link</Text>
@@ -1523,8 +1536,14 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           </Text>
           <LinkCheck />
         </View>
+        </>) : null}
 
         {/* KV_IC3: report fraud - permanent home for the disclaimer's ic3.gov link */}
+        {thTab === 'report' ? (<>
+        <View style={[styles.card, { marginBottom: rs.s(10) }]}>
+          <Text style={styles.cardTitle}>🚨 Scammed or targeted?</Text>
+          <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'KasVillage has no company behind it to call. Two things to do:\n\n1. Report it to the FBI at ic3.gov (tap the red box below).\n2. Flag the listing in the Mailbox so the moderator can delist it.\n\nNever share your seed card or backup QR codes with anyone who "offers to help".'}</Text>
+        </View>
         <TouchableOpacity
           onPress={() => { try { Linking.openURL('https://www.ic3.gov'); } catch {} }}
           style={{ backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', borderRadius: rs.s(10), padding: rs.s(12), marginBottom: rs.s(12) }}
@@ -1535,12 +1554,14 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             to the FBI at ic3.gov (tap here) and flag the listing in the Mailbox so the mod can delist it.
           </Text>
         </TouchableOpacity>
+        </>) : null}
 
         {/* Search Section */}
+        {thTab === 'check' ? (<>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🔍 Verification Search</Text>
+          <Text style={styles.cardTitle}>🔍 Is it verified?</Text>
           <Text style={styles.cardSubtitle}>
-            Check verification status of any APT, address, store, or DApp
+            Look up any APT number, Kaspa address, store or DApp to see whether Town Hall has verified it.
           </Text>
           
           <View style={styles.searchRow}>
@@ -1641,7 +1662,9 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           )}
         </View>
         
+        </>) : null}
         {/* Your Identity Section */}
+        {thTab === 'mine' ? (<>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>🏠 Your Identity</Text>
           
@@ -1714,11 +1737,11 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                     </View>
                     <View style={styles.statItem}>
                       <Text style={styles.statValue}>{myStats.successes}</Text>
-                      <Text style={styles.statLabel}>Success</Text>
+                      <Text style={styles.statLabel}>Finished</Text>
                     </View>
                     <View style={styles.statItem}>
                       <Text style={styles.statValue}>{myStats.deadlocks}</Text>
-                      <Text style={styles.statLabel}>Deadlock</Text>
+                      <Text style={styles.statLabel}>Unresolved</Text>
                     </View>
                     <View style={styles.statItem}>
                       <Text style={styles.statValue}>
@@ -1852,11 +1875,13 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           )}
         </View>
         
+        </>) : null}
         {/* User Stats Lookup & Proof Generation */}
+        {thTab === 'check' ? (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>📊 Stats Lookup & Proof</Text>
+          <Text style={styles.cardTitle}>📊 Someone's deal record</Text>
           <Text style={styles.cardSubtitle}>
-            Stats proofs are chain-bound SNARKs: the numbers are public inputs, the event set is re-derivable from the Kaspa chain, and anyone can verify at /api/verify/stats-check
+            Look up anyone's finished and unresolved deals, or make a proof of your own to share. Proofs are tied to the Kaspa chain, so anyone can re-check them.
           </Text>
           
           <StatsLookup 
@@ -1865,8 +1890,10 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             myPubkey={myPubkey}
           />
         </View>
+        ) : null}
         
         {/* Info Section */}
+        {thTab === 'mine' ? (<>
         <View style={styles.infoCard}>
           <Text style={styles.infoTitle}>How Verification Works</Text>
           <View style={styles.infoRow}>
@@ -1896,6 +1923,12 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         </View>
         
         <LedgerService onRegister={onNavigateNodeRegister} />
+        </>) : null}
+        {thTab === 'check' ? (
+          <TouchableOpacity onPress={() => setThTab('report')} style={{ alignSelf: 'center', paddingVertical: rs.s(10), minHeight: 44, justifyContent: 'center' }}>
+            <Text style={{ color: '#b91c1c', fontSize: rs.font(13), fontWeight: 'bold' }}>🚨 Scammed or targeted? Report it ›</Text>
+          </TouchableOpacity>
+        ) : null}
 
         <View style={styles.bottomSpacer} />
       </ScrollView>
