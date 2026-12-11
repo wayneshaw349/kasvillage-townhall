@@ -106,8 +106,8 @@ export async function simulate(tx: SimTx): Promise<{ lines: string[]; red: strin
     const eh = await escrowHistory(checkAddr);
     if (eh && eh.total > 0) {
       const tr = require('./snail_rule').trustFromStats({ successes: eh.settled, deadlocks: eh.bad });
-      if (tr.snail) red.push('BAD DEAL HISTORY: only ' + Math.round(tr.pComplete * 100) + '% of this address\'s lockbox deals finished (' + eh.settled + ' settled, ' + eh.bad + ' deadlocked).');
-      else if (eh.bad >= 2) amber.push('This address has ' + eh.bad + ' deadlocked lockbox deals on record.');
+      if (tr.snail) red.push('BAD DEAL HISTORY: only ' + Math.round(tr.pComplete * 100) + '% of this address\'s agreements finished (' + eh.settled + ' settled, ' + eh.bad + ' deadlocked).');
+      else if (eh.bad >= 2) amber.push('This address has ' + eh.bad + ' deadlocked agreements on record.');
     }
   }
   if (!toSelf && isHidden(tx.to) && !owner && !tx.payloadHex && !tx.prepareOnly) {

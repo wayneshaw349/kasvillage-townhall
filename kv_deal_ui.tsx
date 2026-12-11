@@ -202,8 +202,8 @@ const PRE_MONEY = ['proposed', 'agreed', 'templates_ready', 'templates_built', '
 /** Pure: can this deal be cancelled without touching money? Returns null if yes, or the reason. */
 export function kvCancelBlock(r: any, rec?: any): string | null {
   if (!r) return 'Deal not found.';
-  if (!r.l1Ok) return "Couldn't check the lockbox on chain right now. Try again when online.";
-  if (Number(r.balanceKas || 0) > 0) return 'Money is in the lockbox. Use the cancel/refund steps inside the deal instead.';
+  if (!r.l1Ok) return "Couldn't check the agreement on chain right now. Try again when online.";
+  if (Number(r.balanceKas || 0) > 0) return 'Money is in the agreement. Use the cancel/refund steps inside the deal instead.';
   if (PRE_MONEY.indexOf(String(r.phase || '')) < 0) return 'This deal reached a funding step. Open it and finish or cancel it inside the deal.';
   if (rec && (rec.escrowTxId || rec.killTxId)) return 'A payment was already sent for this deal. Open it instead.';
   return null;

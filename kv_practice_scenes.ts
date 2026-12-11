@@ -35,12 +35,12 @@ export function kvPracticeIouOwed(): void {
 
 export function kvPracticeDeal(): void {
   play([
-    { title: '🎓 Deal practice: buy a bike (1/7)', body: 'Kofi sells a bike for 50 KAS. You don\'t know him well, so you use a safe deal: the money sits in a lockbox that needs BOTH of you to release it.\n\nTip: check his record first in Phone Proof.', button: 'Create the deal' },
+    { title: '🎓 Deal practice: buy a bike (1/7)', body: 'Kofi sells a bike for 50 KAS. You don\'t know him well, so you use a safe deal: the money sits in an agreement that needs BOTH of you to release it.\n\nTip: check his record first in Phone Proof.', button: 'Create the deal' },
     { title: '📋 Step 1 · Proposal', body: 'You fill in "Bike", 50 KAS and his public key, and send the proposal in your DM. Every message the app gives you has a title like "Step 1 of 7" so nobody pastes it in the wrong box.', button: 'Send proposal' },
     { title: '🟧 Step 2 · Safety net', body: 'Kofi accepts and sends back his 🟧 safety net: his refund and cancel templates. It lets him take back his own deposit if you never pay - it can\'t pay anyone else. You paste it in the box with the 🟧 mark.', button: 'Paste the safety net' },
     { title: '🟩 Step 3 · Your approval', body: 'Your phone signs the safety net and gives you a 🟩 approval to send back. Sending it moves no money.', button: 'Send approval' },
-    { title: '🔒 Step 4-5 · Both pay in', body: 'Kofi locks his 10 KAS deposit. His 🟪 cancel ticket arrives - it cancels his early refund once you pay. Then you lock the 50 KAS price.\n\nNow the lockbox holds 60 KAS and neither of you can take it alone.', button: 'Lock my 50 KAS', run: () => T().kvPracticeRecord('send', 50, 'Deal lockbox (bike)', 'deal deposit') },
+    { title: '🔒 Step 4-5 · Both pay in', body: 'Kofi locks his 10 KAS deposit. His 🟪 cancel ticket arrives - it cancels his early refund once you pay. Then you lock the 50 KAS price.\n\nNow the agreement holds 60 KAS and neither of you can take it alone.', button: 'Lock my 50 KAS', run: () => T().kvPracticeRecord('send', 50, 'Bike agreement', 'deal deposit') },
     { title: '🚲 Step 6 · You get the bike', body: 'You meet, the bike is good. You both approve the 🟦 release.', button: 'Approve release' },
-    { title: '✅ Step 7 · Deal finished', body: 'The lockbox paid Kofi 50 KAS plus his 10 KAS deposit back. Both your records now show one more finished deal - and that is what Phone Proof shows other people.\n\nIf the bike had been bad, you would not approve, and the money stays locked - a deal left that way counts as "unresolved" on BOTH records.', button: 'Done' },
+    { title: '✅ Step 7 · Deal finished', body: 'The agreement paid Kofi 50 KAS plus his 10 KAS deposit back. Both your records now show one more finished deal - and that is what Phone Proof shows other people.\n\nIf the bike had been bad, you would not approve, and the money stays locked - a deal left that way counts as "unresolved" on BOTH records.', button: 'Done' },
   ]);
 }

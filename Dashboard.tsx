@@ -1286,7 +1286,7 @@ const WalletOverview: React.FC<{
               <Text style={{ color: "#888", fontSize: 12, marginBottom: 12 }}>{(collatRows.reduce((a, r) => a + Number(r.sompi), 0) / 1e8).toFixed(4)} KASPA across {collatRows.length} agreement{collatRows.length === 1 ? "" : "s"}</Text>
               <ScrollView style={{ maxHeight: 320 }}>
                 {collatRows.length === 0 ? (
-                  <Text style={{ color: "#666", fontSize: 13, paddingVertical: 12 }}>Nothing locked in deals right now. Money you put into a deal's lockbox shows here until the deal pays out or is refunded.</Text>
+                  <Text style={{ color: "#666", fontSize: 13, paddingVertical: 12 }}>Nothing locked in deals right now. Money you put into a deal's agreement shows here until the deal pays out or is refunded.</Text>
                 ) : collatRows.map((r) => (
                   <TouchableOpacity key={r.agreementId} onPress={() => { Clipboard.setStringAsync(r.agreementId); Alert.alert("Copied", r.agreementId); }} style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#333" }}>
                     <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
@@ -1710,7 +1710,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {ds.kvScanning ? <Text style={{ fontSize: 12, color: '#A89880' }}>Reading the chain...</Text> : null}
               {ds.kvScan && ds.kvScan.error ? <Text style={{ fontSize: 12, color: '#A89880' }}>Unavailable right now.</Text> : null}
               {ds.kvScan && !ds.kvScan.error && ds.kvScan.total === 0 ? (
-                <Text style={{ fontSize: 12, color: '#A89880' }}>No lockbox history on-chain yet.</Text>
+                <Text style={{ fontSize: 12, color: '#A89880' }}>No agreement history on-chain yet.</Text>
               ) : null}
               {ds.kvScan && !ds.kvScan.error && ds.kvScan.total > 0 ? (
                 <View>

@@ -130,7 +130,7 @@ export function decodeProposal(p: DecodeInput, role: DecodeRole): DecodedProposa
 
   // Total in escrow
   rows.push({
-    label: 'Total in lockbox',
+    label: 'Total in the agreement',
     value: totalKas.toFixed(2) + ' KAS',
     detail: 'Held in a shared vault that neither side can move alone.',
   });

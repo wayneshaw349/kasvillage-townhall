@@ -1812,7 +1812,7 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
             {showFrost && (
             <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 12, padding: 14 }}>
               <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 13, marginBottom: 8 }}>FROST 2-of-2 Collateral</Text>
-              <Text style={{ color: '#888', fontSize: 11, marginBottom: 8 }}>Enter your shared FROST lockbox address to track collateral and issue IOUs.</Text>
+              <Text style={{ color: '#888', fontSize: 11, marginBottom: 8 }}>Enter your shared FROST agreement address to track collateral and issue IOUs.</Text>
               <TextInput value={frostAddr} onChangeText={setFrostAddr} placeholder="kaspa:... or kaspatest:..." placeholderTextColor="#555" style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 13, borderWidth: 1, borderColor: '#333', fontFamily: 'monospace' }} />
               <Text style={{ color: '#888', fontSize: 11, marginTop: 10, marginBottom: 4 }}>Counterparty Pubkey or APT</Text>
               <TextInput value={counterpartyInput} onChangeText={setCounterpartyInput} placeholder="02... or APT-XXXX" placeholderTextColor="#555" style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 13, borderWidth: 1, borderColor: '#333', fontFamily: 'monospace' }} />

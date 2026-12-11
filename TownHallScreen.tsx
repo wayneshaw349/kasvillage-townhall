@@ -492,7 +492,7 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
           {kvScanning && <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>Reading the chain...</Text>}
           {kvScan && kvScan.error && <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>Unavailable right now.</Text>}
           {kvScan && !kvScan.error && kvScan.total === 0 && (
-            <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>No lockbox history found for this key.</Text>
+            <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>No agreement history found for this key.</Text>
           )}
           {kvScan && !kvScan.error && kvScan.total > 0 && (
             <>

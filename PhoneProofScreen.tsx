@@ -136,7 +136,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
         v.ok = false;
         v.errors = [...(v.errors || []), _wrongNet.length + ' of ' + recs.length + ' record(s) are from ' + (_expNet === 'mainnet' ? 'TESTNET (practice coins)' : 'MAINNET') + ' - they do not count here. Only ' + _expNet + ' deals are real reputation on this network.'];
       }
-      if (v.legacy) warns.push(v.legacy + ' legacy (v1) record(s): counterparty signature does not cover lockbox/timeout/description.');
+      if (v.legacy) warns.push(v.legacy + ' legacy (v1) record(s): counterparty signature does not cover agreement/timeout/description.');
       if (anchorsTried && anchorsOk < anchorsTried) warns.push('Only ' + anchorsOk + '/' + anchorsTried + ' spot-checked anchors were found on the chain.');
       setBundleRes({ ...v, owner, distinct, anchorsTried, anchorsOk, warns, liveLine });
     } catch (e: any) { setBundleRes({ ok: false, errors: [String(e?.message || e)] }); }
@@ -163,7 +163,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
         p_complete: _scan.pSettled || 0,
         total_volume_sompi: Number(_scan.payoutsReceived || 0),
         evidence_hash: 'L1 scan ' + String(_scan.address || '').slice(0, 28) + (_scan.truncated ? ' (truncated - lower bound)' : ''),
-        evidence: (_scan.escrows || []).map((e: any) => ({ agrId: 'lockbox ' + String(e.escrowAddr || '').slice(10, 26), status: String(e.resolution || ''), amount: Number(e.fundedTotal || 0), arweaveTx: String(e.resolutionTxId || ''), role: '' })),
+        evidence: (_scan.escrows || []).map((e: any) => ({ agrId: 'agreement ' + String(e.escrowAddr || '').slice(10, 26), status: String(e.resolution || ''), amount: Number(e.fundedTotal || 0), arweaveTx: String(e.resolutionTxId || ''), role: '' })),
         _scan: true, _pk: pk,
       };
       setProof(_p);
@@ -230,7 +230,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
             <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: C.gold, borderRadius: rs.s(10), padding: rs.s(12), marginBottom: rs.s(14) }}>
               <Text style={{ color: C.gold, fontWeight: 'bold', fontSize: rs.font(13) }}>🎓 Practice: check Kofi before you buy his bike</Text>
               <Text style={{ color: '#e9dfc0', fontSize: rs.font(12), marginTop: 4 }}>In real life you paste the pubkey from the proposal he sends you. Here, tap below to see what a check looks like.</Text>
-              <TouchableOpacity onPress={() => { setError(''); setVerified(null); setProof({ completed: 7, deadlocks: 1, total_agreements: 8, p_complete: 0.8, total_volume_sompi: 31250000000, evidence_hash: 'practice record (not real)', evidence: [{ agrId: 'lockbox practice-1', status: 'Released', amount: 0, arweaveTx: 'TUTORIAL', role: '' }, { agrId: 'lockbox practice-2', status: 'Deadlocked', amount: 0, arweaveTx: 'TUTORIAL', role: '' }], _practice: true } as any); }}
+              <TouchableOpacity onPress={() => { setError(''); setVerified(null); setProof({ completed: 7, deadlocks: 1, total_agreements: 8, p_complete: 0.8, total_volume_sompi: 31250000000, evidence_hash: 'practice record (not real)', evidence: [{ agrId: 'agreement practice-1', status: 'Released', amount: 0, arweaveTx: 'TUTORIAL', role: '' }, { agrId: 'agreement practice-2', status: 'Deadlocked', amount: 0, arweaveTx: 'TUTORIAL', role: '' }], _practice: true } as any); }}
                 style={{ marginTop: 8, backgroundColor: C.gold, borderRadius: rs.s(8), paddingVertical: rs.s(10), alignItems: 'center' }}>
                 <Text style={{ color: '#000', fontWeight: 'bold', fontSize: rs.font(13) }}>Check Kofi's practice record</Text>
               </TouchableOpacity>
