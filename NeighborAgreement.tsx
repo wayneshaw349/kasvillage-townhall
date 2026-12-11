@@ -3972,6 +3972,13 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
             {/* Step 1: Create */}
             {step === 1 && !agreementType && (
               <View>
+                {/* KV_PRACTICE_SCENES: walk a whole deal alone */}
+                {(() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })() ? (
+                  <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeDeal()} style={{ backgroundColor: '#fef3c7', borderWidth: 2, borderColor: '#D4AF37', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                    <Text style={{ fontSize: rs.font(14), fontWeight: 'bold', color: '#78350f' }}>🎓 Practice a deal: buy Kofi's bike</Text>
+                    <Text style={{ fontSize: rs.font(12), color: '#92400e', marginTop: 4 }}>Walk all 7 steps with a pretend seller - what each message is and which box it goes in. Pretend coins only.</Text>
+                  </TouchableOpacity>
+                ) : null}
                 {/* KV_DEAL_UI: deals in progress come FIRST - tap to continue exactly where it left off */}
                 {(() => {
                   const _ip = kvInProgress();

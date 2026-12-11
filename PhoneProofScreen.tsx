@@ -54,6 +54,8 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
   const [bundleIn, setBundleIn] = useState('');
   const [bundleBusy, setBundleBusy] = useState(false);
   const [bundleRes, setBundleRes] = useState<any>(null);
+  const [tab, setTab] = useState<'check' | 'share'>('check'); // KV_PROOF_UI: two jobs, two tabs
+  const __tut = (() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })();
   const [net, setNet] = useState<'mainnet' | 'testnet-10'>('testnet-10'); // KV_NET_FOLLOW: scans follow the wallet's network
   React.useEffect(() => {
     (async () => { try { const a = (await SecureStore.getItemAsync('kv_kaspa_address')) || (await SecureStore.getItemAsync('kaspa_address')) || ''; if (a.startsWith('kaspa:')) setNet('mainnet'); } catch {} })();
@@ -175,7 +177,8 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
     setLoading(true);
     try {
       let r: any;
-      if ((proof as any)._scan) {
+      if ((proof as any)._practice) { await new Promise((r) => setTimeout(r, 1200)); r = { valid: true }; } // KV_PRACTICE
+      else if ((proof as any)._scan) {
         // KV_SCAN_PROOF: verify = independent re-scan of the chain, compare tallies
         const { scanCounterparty } = require('./counterparty_scan');
         const _re: any = await scanCounterparty((proof as any)._pk, net, 40, false);
@@ -212,18 +215,36 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
         </View>
 
         <ScrollView style={s.content}>
-          <Text style={s.desc}>
-            Background-check any user straight from the Kaspa chain: enter their pubkey (it is in
-            any proposal they send) and tally completed trades, deadlocks, and P(complete). No
-            cooperation needed - every number is a re-fetchable transaction in the live window.
+          {/* KV_PROOF_UI: say what this is, then two clear jobs */}
+          <Text style={{ color: C.text, fontSize: rs.font(14), lineHeight: rs.font(20), marginBottom: rs.s(10) }}>
+            Check someone's deal record before you trade - or share yours. Every number comes from the Kaspa chain or from records both sides signed, so nobody can fake it.
           </Text>
+          <View style={{ flexDirection: 'row', backgroundColor: C.card, borderRadius: rs.s(10), padding: 3, marginBottom: rs.s(14) }}>
+            {([['check', '🔍 Check someone'], ['share', '📤 Share my record']] as const).map(([k, l]) => (
+              <TouchableOpacity key={k} onPress={() => setTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), borderRadius: rs.s(8), alignItems: 'center', backgroundColor: tab === k ? C.primary : 'transparent' }}>
+                <Text style={{ color: tab === k ? '#000' : C.muted, fontWeight: 'bold', fontSize: rs.font(13) }}>{l}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {__tut && tab === 'check' ? (
+            <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: C.gold, borderRadius: rs.s(10), padding: rs.s(12), marginBottom: rs.s(14) }}>
+              <Text style={{ color: C.gold, fontWeight: 'bold', fontSize: rs.font(13) }}>🎓 Practice: check Kofi before you buy his bike</Text>
+              <Text style={{ color: '#e9dfc0', fontSize: rs.font(12), marginTop: 4 }}>In real life you paste the pubkey from the proposal he sends you. Here, tap below to see what a check looks like.</Text>
+              <TouchableOpacity onPress={() => { setError(''); setVerified(null); setProof({ completed: 7, deadlocks: 1, total_agreements: 8, p_complete: 0.8, total_volume_sompi: 31250000000, evidence_hash: 'practice record (not real)', evidence: [{ agrId: 'escrow practice-1', status: 'Released', amount: 0, arweaveTx: 'TUTORIAL', role: '' }, { agrId: 'escrow practice-2', status: 'Deadlocked', amount: 0, arweaveTx: 'TUTORIAL', role: '' }], _practice: true } as any); }}
+                style={{ marginTop: 8, backgroundColor: C.gold, borderRadius: rs.s(8), paddingVertical: rs.s(10), alignItems: 'center' }}>
+                <Text style={{ color: '#000', fontWeight: 'bold', fontSize: rs.font(13) }}>Check Kofi's practice record</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
 
           {/* KV_PHONE_LOCAL: on-phone dual-signed evidence chain */}
+          {tab === 'share' ? (
           <View style={{ backgroundColor: C.card, borderRadius: rs.s(12), padding: rs.s(14), marginBottom: rs.s(14), borderWidth: 1, borderColor: C.border }}>
-            <Text style={{ color: C.gold, fontWeight: 'bold', fontSize: rs.font(13) }}>My Evidence Chain ({myChain.length})</Text>
-            <Text style={{ color: C.muted, fontSize: rs.font(10), marginTop: rs.s(4) }}>
-              Dual-signed completions kept on this phone, hash-chained and anchored to Kaspa block headers (DAA score + MuHash snapshot of the whole chain at that moment). Survives pruning. Share the bundle and anyone can verify it on request.
+            <Text style={{ color: C.gold, fontWeight: 'bold', fontSize: rs.font(14) }}>My record ({myChain.length} finished deal{myChain.length === 1 ? '' : 's'})</Text>
+            <Text style={{ color: '#ccc', fontSize: rs.font(12), marginTop: rs.s(4), lineHeight: rs.font(17) }}>
+              Every deal you finish is signed by both sides and kept on this phone, linked together and stamped with the Kaspa chain - so it survives even after the chain prunes old blocks.
             </Text>
+            <Text style={{ color: C.muted, fontSize: rs.font(11), marginTop: rs.s(4) }}>To share: tap "Copy my record" and paste it in your DM. They paste it in "Check someone" on their phone.</Text>
             {myChain.length === 0 ? (
               <Text style={{ color: C.muted, fontSize: rs.font(11), marginTop: rs.s(8) }}>No records yet {'\u2014'} completed agreements land here automatically.</Text>
             ) : myChain.map((r: any, i: number) => {
@@ -239,13 +260,13 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
             })}
             <View style={{ flexDirection: 'row', gap: rs.s(8), marginTop: rs.s(10) }}>
               <TouchableOpacity onPress={handleChainVerify} style={{ flex: 1, borderWidth: 1, borderColor: C.primary, borderRadius: rs.s(8), paddingVertical: rs.s(8), alignItems: 'center' }}>
-                <Text style={{ color: C.primary, fontSize: rs.font(11), fontWeight: 'bold' }}>{chainVerdict || 'Verify Chain'}</Text>
+                <Text style={{ color: C.primary, fontSize: rs.font(12), fontWeight: 'bold' }}>{chainVerdict || 'Check my record'}</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={handleChainCopy} style={{ flex: 1, borderWidth: 1, borderColor: C.gold, borderRadius: rs.s(8), paddingVertical: rs.s(8), alignItems: 'center' }}>
-                <Text style={{ color: C.gold, fontSize: rs.font(11), fontWeight: 'bold' }}>{chainCopied ? 'Copied' : 'Copy Bundle'}</Text>
+                <Text style={{ color: C.gold, fontSize: rs.font(12), fontWeight: 'bold' }}>{chainCopied ? 'Copied ✓' : 'Copy my record'}</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={handleAnchorFetch} style={{ flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: rs.s(8), paddingVertical: rs.s(8), alignItems: 'center' }}>
-                <Text style={{ color: anchorMsg ? C.primary : C.muted, fontSize: rs.font(11), fontWeight: 'bold' }}>{anchorMsg || 'Fetch Anchors'}</Text>
+                <Text style={{ color: anchorMsg ? C.primary : C.muted, fontSize: rs.font(12), fontWeight: 'bold' }}>{anchorMsg || 'Stamp with chain'}</Text>
               </TouchableOpacity>
             </View>
             {/* KV_TRACK_RECORD: one-tap report for pitching buyers/publishers */}
@@ -254,12 +275,98 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
               <Text style={{ color: '#fff', fontSize: rs.font(12), fontWeight: 'bold' }}>{trBusy ? 'Building track record…' : 'Export track record'}</Text>
             </TouchableOpacity>
           </View>
+          ) : null}
 
-          {/* KV_BUNDLE_VERIFY: check a bundle someone sent you */}
+          {tab === 'check' ? (<>
+          {/* KV_PROOF_UI: way 1 - the quick check from the chain */}
+          <Text style={{ color: C.gold, fontSize: rs.font(12), fontWeight: 'bold', letterSpacing: 1, marginBottom: rs.s(6) }}>WAY 1 · QUICK CHECK FROM THE CHAIN</Text>
+          <Text style={{ color: '#ccc', fontSize: rs.font(12), marginBottom: rs.s(8) }}>Paste their public key (it is in any proposal they send you). No help from them needed.</Text>
+          <View style={s.inputBox}>
+            <Text style={s.label}>Their public key</Text>
+            <TextInput
+              style={s.input}
+              value={target}
+              onChangeText={setTarget}
+              placeholder="02... or 03... (or APT-XXXX, kaspa:...)"
+              placeholderTextColor={C.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+          <TouchableOpacity style={s.genBtn} onPress={handleGenerate} disabled={loading}>
+            {loading && !proof ? <ActivityIndicator color="#000" /> : (
+              <><Search size={rs.s(18)} color="#000" /><Text style={s.genBtnText}>Check their record</Text></>
+            )}
+          </TouchableOpacity>
+          {loading && !proof ? <Text style={{ color: C.muted, fontSize: rs.font(12), textAlign: 'center', marginBottom: 8 }}>Reading their deals from the Kaspa chain… up to 15 seconds.</Text> : null}
+          {error ? <Text style={s.error}>{error}</Text> : null}
+          {proof ? (() => {
+            const _p: any = proof; const unres = _p.deadlocks || 0;
+            const verdict = _p.total_agreements === 0 ? 'No deals on record yet - a brand-new trader. Start small.'
+              : (_p.completed + ' deal' + (_p.completed === 1 ? '' : 's') + ' finished, ' + unres + ' unresolved.' + (unres === 0 ? ' Looks reliable.' : _p.p_complete < 0.5 ? ' Most of their deals did not finish - be careful.' : ' Mostly reliable - ask about the unresolved one' + (unres === 1 ? '' : 's') + '.'));
+            return (
+              <View style={{ backgroundColor: unres === 0 && _p.total_agreements > 0 ? '#0f2a1d' : '#2a220f', borderRadius: rs.s(12), padding: rs.s(14), marginBottom: rs.s(10), borderWidth: 1, borderColor: unres === 0 && _p.total_agreements > 0 ? C.green : C.gold }}>
+                <Text style={{ color: C.text, fontSize: rs.font(15), fontWeight: 'bold', lineHeight: rs.font(21) }}>{verdict}</Text>
+                <Text style={{ color: C.muted, fontSize: rs.font(11), marginTop: 4 }}>{_p._practice ? 'Practice result - not a real person.' : 'Proven from the Kaspa chain. Tap "Double-check" to scan again.'}</Text>
+              </View>
+            );
+          })() : null}
+          {proof && (
+            <>
+              <View style={s.tallyCard}>
+                <Text style={s.tallyTitle}>Their record</Text>
+                <Row k="Finished" v={String(proof.completed)} color={C.green} />
+                <Row k="Unresolved" v={String(proof.deadlocks)} color={C.red} />
+                <Row k="All deals" v={String(proof.total_agreements)} />
+                <Row k="Finish rate" v={proof.total_agreements > 0 ? (proof.p_complete * 100).toFixed(0) + '%' : 'N/A'} color={C.gold} />
+                <Row k="Volume" v={(proof.total_volume_sompi / 1e8).toFixed(2) + ' KAS'} />
+                <View style={s.divider} />
+                <Text style={s.hashLabel}>Where this came from</Text>
+                <Text style={s.hash}>{proof.evidence_hash}</Text>
+                <Text style={s.evidenceCount}>{proof.evidence.length} deal(s) - each one can be looked up on the chain</Text>
+              </View>
+              <View style={s.btnRow}>
+                <TouchableOpacity style={s.verifyBtn} onPress={handleVerify} disabled={loading}>
+                  {loading ? <ActivityIndicator color={C.primary} /> : (
+                    <><CheckCircle size={rs.s(18)} color={C.primary} /><Text style={s.verifyBtnText}>Double-check</Text></>
+                  )}
+                </TouchableOpacity>
+                <TouchableOpacity style={s.copyBtn} onPress={handleCopy}>
+                  {copied ? <CheckCircle size={rs.s(18)} color={C.green} /> : <Copy size={rs.s(18)} color={C.gold} />}
+                  <Text style={s.copyBtnText}>{copied ? 'Copied' : 'Copy result'}</Text>
+                </TouchableOpacity>
+              </View>
+              {verified && (
+                <View style={[s.verdictCard, verified.valid ? s.verdictOk : s.verdictBad]}>
+                  {verified.valid ? <CheckCircle size={rs.s(24)} color={C.green} /> : <XCircle size={rs.s(24)} color={C.red} />}
+                  <View style={{ flex: 1 }}>
+                    <Text style={[s.verdictText, { color: verified.valid ? C.green : C.red }]}>
+                      {verified.valid ? 'Matches - a fresh scan of the chain gives the same numbers' : "Doesn't match"}
+                    </Text>
+                    {verified.reason ? <Text style={s.verdictReason}>{verified.reason}</Text> : null}
+                  </View>
+                </View>
+              )}
+              <View style={s.evidenceBox}>
+                <Text style={s.evidenceTitle}>Their deals</Text>
+                {proof.evidence.map((e, i) => (
+                  <View key={e.agrId + i} style={s.evidenceItem}>
+                    <Text style={[s.evStatus, { color: e.status === 'Released' ? C.green : e.status === 'Deadlocked' ? C.red : C.muted }]}>
+                      {e.status === 'Released' ? 'Finished' : e.status === 'Deadlocked' ? 'Unresolved' : e.status}
+                    </Text>
+                    <Text style={s.evAgr}>{e.agrId.slice(0, 20)}</Text>
+                    <Text style={s.evTx}>{e.arweaveTx.slice(0, 12)}...</Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          )}
+          {/* KV_BUNDLE_VERIFY: way 2 - check a record someone sent you */}
+          <Text style={{ color: C.gold, fontSize: rs.font(12), fontWeight: 'bold', letterSpacing: 1, marginTop: rs.s(16), marginBottom: rs.s(6) }}>WAY 2 · CHECK A RECORD THEY SENT YOU</Text>
           <View style={{ backgroundColor: C.card, borderRadius: rs.s(12), padding: rs.s(14), marginBottom: rs.s(14), borderWidth: 1, borderColor: C.border }}>
-            <Text style={{ color: C.primary, fontWeight: 'bold', fontSize: rs.font(13) }}>Verify someone's bundle</Text>
-            <Text style={{ color: C.muted, fontSize: rs.font(10), marginTop: rs.s(4) }}>
-              They copy their Evidence Chain bundle and send it to you. Pasting it here checks every dual signature, the hash chain, their Kaspa anchors, and runs a fresh chain scan to catch left-out deals.
+            <Text style={{ color: C.primary, fontWeight: 'bold', fontSize: rs.font(13) }}>Their full record</Text>
+            <Text style={{ color: '#ccc', fontSize: rs.font(12), marginTop: rs.s(4), lineHeight: rs.font(17) }}>
+              Ask them to tap "Share my record → Copy my record" and send it in your DM. Paste it here: every signature, the links between records and the chain stamps are checked, plus a fresh chain scan to catch deals they left out.
             </Text>
             <TextInput
               style={[s.input, { marginTop: rs.s(8), minHeight: rs.s(70), textAlignVertical: 'top' }]}
@@ -268,12 +375,12 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
               placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false}
             />
             <TouchableOpacity onPress={handleBundleVerify} disabled={bundleBusy} style={{ marginTop: rs.s(8), borderWidth: 1, borderColor: C.primary, borderRadius: rs.s(8), paddingVertical: rs.s(10), alignItems: 'center' }}>
-              {bundleBusy ? <ActivityIndicator color={C.primary} /> : <Text style={{ color: C.primary, fontWeight: '600', fontSize: rs.font(13) }}>Verify bundle</Text>}
+              {bundleBusy ? <ActivityIndicator color={C.primary} /> : <Text style={{ color: C.primary, fontWeight: '600', fontSize: rs.font(13) }}>Check this record</Text>}
             </TouchableOpacity>
             {bundleRes && (
               <View style={{ marginTop: rs.s(10) }}>
                 <Text style={{ color: bundleRes.ok ? C.green : bundleRes.empty ? C.muted : C.red, fontWeight: 'bold', fontSize: rs.font(13) }}>
-                  {bundleRes.ok ? '\u2713 VALID - dual-signed and chain-intact' : bundleRes.empty ? '\u2014 EMPTY' : '\u2717 INVALID'}
+                  {bundleRes.ok ? '\u2713 Genuine - signed by both sides and unbroken' : bundleRes.empty ? '\u2014 No finished deals yet' : '\u2717 Failed the check - do not rely on it'}
                 </Text>
                 {bundleRes.ok !== false || bundleRes.total ? (
                   <Text style={{ color: C.text, fontSize: rs.font(11), marginTop: rs.s(4) }}>
@@ -288,80 +395,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
             )}
           </View>
 
-          <View style={s.inputBox}>
-            <Text style={s.label}>Counterparty Pubkey</Text>
-            <TextInput
-              style={s.input}
-              value={target}
-              onChangeText={setTarget}
-              placeholder="APT-XXXX, kaspa:..., or pubkey"
-              placeholderTextColor={C.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-
-          <TouchableOpacity style={s.genBtn} onPress={handleGenerate} disabled={loading}>
-            {loading && !proof ? <ActivityIndicator color="#000" /> : (
-              <><Search size={rs.s(18)} color="#000" /><Text style={s.genBtnText}>Generate Proof</Text></>
-            )}
-          </TouchableOpacity>
-
-          {error ? <Text style={s.error}>{error}</Text> : null}
-
-          {proof && (
-            <>
-              <View style={s.tallyCard}>
-                <Text style={s.tallyTitle}>Tally</Text>
-                <Row k="Completed" v={String(proof.completed)} color={C.green} />
-                <Row k="Deadlocks" v={String(proof.deadlocks)} color={C.red} />
-                <Row k="Total Agreements" v={String(proof.total_agreements)} />
-                <Row k="P(Complete)" v={proof.total_agreements > 0 ? (proof.p_complete * 100).toFixed(1) + '%' : 'N/A'} color={C.gold} />
-                <Row k="Volume" v={(proof.total_volume_sompi / 1e8).toFixed(4) + ' KAS'} />
-                <View style={s.divider} />
-                <Text style={s.hashLabel}>Evidence Hash</Text>
-                <Text style={s.hash}>{proof.evidence_hash}</Text>
-                <Text style={s.evidenceCount}>{proof.evidence.length} agreement(s) — each re-fetchable</Text>
-              </View>
-
-              <View style={s.btnRow}>
-                <TouchableOpacity style={s.verifyBtn} onPress={handleVerify} disabled={loading}>
-                  {loading ? <ActivityIndicator color={C.primary} /> : (
-                    <><CheckCircle size={rs.s(18)} color={C.primary} /><Text style={s.verifyBtnText}>Verify</Text></>
-                  )}
-                </TouchableOpacity>
-                <TouchableOpacity style={s.copyBtn} onPress={handleCopy}>
-                  {copied ? <CheckCircle size={rs.s(18)} color={C.green} /> : <Copy size={rs.s(18)} color={C.gold} />}
-                  <Text style={s.copyBtnText}>{copied ? 'Copied' : 'Copy Proof'}</Text>
-                </TouchableOpacity>
-              </View>
-
-              {verified && (
-                <View style={[s.verdictCard, verified.valid ? s.verdictOk : s.verdictBad]}>
-                  {verified.valid ? <CheckCircle size={rs.s(24)} color={C.green} /> : <XCircle size={rs.s(24)} color={C.red} />}
-                  <View style={{ flex: 1 }}>
-                    <Text style={[s.verdictText, { color: verified.valid ? C.green : C.red }]}>
-                      {verified.valid ? 'VERIFIED — recomputed from the Kaspa chain, matches' : 'INVALID'}
-                    </Text>
-                    {verified.reason ? <Text style={s.verdictReason}>{verified.reason}</Text> : null}
-                  </View>
-                </View>
-              )}
-
-              <View style={s.evidenceBox}>
-                <Text style={s.evidenceTitle}>Evidence</Text>
-                {proof.evidence.map((e, i) => (
-                  <View key={e.agrId + i} style={s.evidenceItem}>
-                    <Text style={[s.evStatus, { color: e.status === 'Released' ? C.green : e.status === 'Deadlocked' ? C.red : C.muted }]}>
-                      {e.status}
-                    </Text>
-                    <Text style={s.evAgr}>{e.agrId.slice(0, 20)}</Text>
-                    <Text style={s.evTx}>{e.arweaveTx.slice(0, 12)}...</Text>
-                  </View>
-                ))}
-              </View>
-            </>
-          )}
+          </>) : null}
         </ScrollView>
           </View>
           <TouchableOpacity onPress={onClose} style={{ alignSelf: 'center', marginTop: 8, width: 34, height: 34, borderRadius: 17, borderWidth: 2.5, borderColor: 'rgba(255,255,255,0.85)' }} />

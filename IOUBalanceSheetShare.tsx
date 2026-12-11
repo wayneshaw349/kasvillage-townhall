@@ -1671,6 +1671,14 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
           <Text style={styles.xpTitle}>IOU Locked</Text>
           <Text style={styles.xpText}>Need {XP_THRESHOLD_IOU_ACCESS} XP (have {wallet.userXP})</Text>
           <Text style={[styles.xpText, { fontSize: 13, marginTop: 8, paddingHorizontal: 24, textAlign: 'center' }]}>{'IOUs are promises to pay later, so they open once you have a track record. Finish deals and take part in the village to earn XP.'}</Text>
+          {/* KV_PRACTICE_SCENES: practice works before the XP unlock (pretend neighbors only - nothing real is set aside) */}
+          {(() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })() ? (
+            <View style={{ marginTop: 16, width: '85%' }}>
+              <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14, textAlign: 'center' }}>🎓 You can still practice</Text>
+              <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwe()} style={{ marginTop: 8, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 12, alignItems: 'center' }}><Text style={{ color: '#000', fontWeight: 'bold' }}>I owe Kofi 5</Text></TouchableOpacity>
+              <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwed()} style={{ marginTop: 8, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 12, alignItems: 'center' }}><Text style={{ color: '#D4AF37', fontWeight: 'bold' }}>Mama Ade owes me 20</Text></TouchableOpacity>
+            </View>
+          ) : null}
           <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
             <Text style={styles.closeBtnText}>Close</Text>
           </TouchableOpacity>
@@ -1782,6 +1790,16 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
           <Text style={styles.section}>IOUs ({ledger?.ious.length || 0})</Text>
           {!ledger?.ious.length ? (
             <>
+            {/* KV_PRACTICE_SCENES: walk an IOU alone with a pretend neighbor */}
+            {(() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })() ? (
+              <View style={{ backgroundColor: '#2b2410', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#D4AF37', marginBottom: 12 }}>
+                <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14 }}>🎓 Practice with a pretend neighbor</Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwe()} style={{ flex: 1, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}><Text style={{ color: '#000', fontWeight: 'bold', fontSize: 12 }}>I owe Kofi 5</Text></TouchableOpacity>
+                  <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwed()} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}><Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 12 }}>Mama Ade owes me 20</Text></TouchableOpacity>
+                </View>
+              </View>
+            ) : null}
             {/* KV_IOU_UI: how it works, in three steps */}
             <View style={{ backgroundColor: '#14141f', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#D4AF37' }}>
               <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14 }}>How an IOU works</Text>

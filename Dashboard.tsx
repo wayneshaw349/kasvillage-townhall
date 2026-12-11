@@ -1105,7 +1105,7 @@ const WalletOverview: React.FC<{
   const __kvHi = { borderColor: '#D4AF37', borderWidth: 2, shadowColor: '#D4AF37', shadowOpacity: 0.6, shadowRadius: 6, shadowOffset: { width: 0, height: 0 } }; // KV_GUIDE: in Tutorial every action glows - tap it to learn it
   // KV_GUIDE: the manual can "Practice it" / "Do it now" - it needs the real handlers and the mode switch
   try { require('./kv_guide').kvRegisterGuideActions({
-    receive: onDeposit, send: onSend, 'practice-receive': onDeposit, 'practice-send': onSend, 'practice-deal': onNavigateNeighbor, 'practice-iou': () => onNavigateBalanceSheet?.(), paynearby: onPayNearby, profile: onNavigateProfile, store: onPayNearby,
+    receive: onDeposit, send: onSend, 'practice-receive': onDeposit, 'practice-send': onSend, 'practice-deal': onNavigateNeighbor, 'practice-iou': () => onNavigateBalanceSheet?.(), 'practice-phoneproof': () => onNavigatePhoneProof?.(), paynearby: onPayNearby, profile: onNavigateProfile, store: onPayNearby,
     history: () => onNavigateTxHistory?.(), agreement: onNavigateNeighbor, 'agreement-cancel': onNavigateNeighbor,
     iou: () => onNavigateBalanceSheet?.(), phoneproof: () => onNavigatePhoneProof?.(),
     bizstats: () => { (globalThis as any).__kvStatsOpen && (globalThis as any).__kvStatsOpen(); },
