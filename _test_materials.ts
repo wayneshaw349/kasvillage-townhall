@@ -30,6 +30,12 @@ const door = M.kvMaterial('castle_door', { size: 128 }); let metalPx = 0; for (l
 const steel = M.kvMaterial('forged_steel', { size: 128 }); let met = 0; for (let i = 2; i < steel.orm.length; i += 4) if (steel.orm[i] > 250) met++; ok(met === 128 * 128, 'steel is fully metal');
 const rug = M.kvMaterial('woven_rug', { size: 128 }); ok(rug.size === 128, 'rug builds');
 ok(M.kvMaterialSizeFor(390, 3) === 256 || M.kvMaterialSizeFor(390, 3) === 512, 'size picker');
+const png = M.kvMaterialPNG(M.kvMaterial('red_brick', { size: 128 }), 'albedo');
+ok(png[0] === 137 && png[1] === 80 && png[12] === 73 && ((png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19]) === 128, 'PNG header + width');
+{ const zlib = require('zlib'); const idat = png.indexOf(73, 33); let off = 8, okInflate = false; while (off < png.length) { const len = (png[off] << 24 | png[off + 1] << 16 | png[off + 2] << 8 | png[off + 3]) >>> 0; const type = String.fromCharCode(png[off + 4], png[off + 5], png[off + 6], png[off + 7]); if (type === 'IDAT') { okInflate = zlib.inflateSync(Buffer.from(png.subarray(off + 8, off + 8 + len))).length === (128 * 4 + 1) * 128; } off += 12 + len; } ok(okInflate, 'PNG pixel data decodes'); }
+ok(M.kvMaterialPNGDataURL(M.kvMaterial('gold', { size: 128 }), 'normal').startsWith('data:image/png;base64,iVBOR'), 'PNG data URL');
+{ const L = { intensity: 1 }; const f = M.kvFlicker(L, { base: 2, amount: 0.3 }); const seen = new Set(); for (let i = 0; i < 50; i++) { f(0.05); seen.add(L.intensity.toFixed(3)); } ok(seen.size > 20 && L.intensity > 1 && L.intensity < 3, 'torch flicker varies'); }
+{ const tex = { offset: { x: 0, y: 0 } }; const mat: any = { map: tex, normalMap: tex, normalScale: { set() {} } }; const fl = M.kvFlow(mat, { speed: [0, 0.1] }); fl(1); fl(1); ok(Math.abs(tex.offset.y - 0.2) < 1e-9, 'water flow slides'); }
 let threw = false; try { M.kvMaterial('nope'); } catch { threw = true; } ok(threw, 'unknown preset throws');
 // the module must pass the wallet's own safety scan
 (globalThis as any).__DEV__ = false;

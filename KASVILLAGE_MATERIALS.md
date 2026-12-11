@@ -43,3 +43,22 @@ Generate once when the game loads. 256 px takes about 0.1-0.5 s per material, 51
 const mats = await kvMaterialsAsync(['cobble_street', 'red_brick'], { size: kvMaterialSizeFor(screen.width, devicePixelRatio), onProgress: (d, t) => bar(d / t) });
 ```
 Blend two surfaces with a natural edge: `kvMaterialMix(a, b, { amount: 0.5, scale: 3 })`.
+
+## Rocks and sculpted shapes (no good UVs)
+```js
+rock.geometry = kvBoxProjectUV(THREE, rock.geometry, 0.5);   // each face takes the texture from the side it faces
+```
+
+## Things that move
+```js
+const flow = kvFlow(waterMaterial, { speed: [0.02, 0.05] });           // rivers, lava, fog
+const flicker = kvFlicker(torchLight, { base: 1.6, amount: 0.35 });    // torches, candles, fireplaces
+// in your render loop: flow(dt); flicker(dt);
+```
+
+## Save as an image file
+```js
+const png = kvMaterialPNG(kvMaterial('red_brick'), 'albedo');   // also 'normal', 'orm', 'height' - a real .png file (Uint8Array)
+const url = kvMaterialPNGDataURL(kvMaterial('red_brick'), 'normal');
+```
+Use these in Unity, Godot or Blender: albedo = Base Color, normal = Normal (OpenGL), orm = R occlusion / G roughness / B metallic.

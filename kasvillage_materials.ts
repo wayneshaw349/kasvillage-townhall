@@ -824,3 +824,105 @@ export async function kvMaterialsAsync(names: Array<string | KvMaterialRecipe>, 
 export function kvMaterialSizeFor(screenWidthPx: number, devicePixelRatio = 1): 256 | 512 {
   return screenWidthPx * devicePixelRatio >= 1600 ? 512 : 256;
 }
+
+// ---------------------------------------------------------------------------
+// OBJECTS WITHOUT GOOD UVs (procedural rocks, sculpted shapes, merged meshes)
+// Box projection: every triangle takes its texture from the side it faces most
+// (top, front or side), so stone wraps a lumpy rock without stretching.
+//   kvBoxProjectUV(THREE, rockGeometry, 0.5)   // 0.5 = one texture repeat per 2 world units
+// ---------------------------------------------------------------------------
+export function kvBoxProjectUV(THREE: any, geometry: any, scale = 1): any {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry;
+  g.computeVertexNormals();
+  const pos = g.attributes.position, n = pos.count, uv = new Float32Array(n * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
+  for (let i = 0; i < n; i += 3) {
+    a.fromBufferAttribute(pos, i); b.fromBufferAttribute(pos, i + 1); c.fromBufferAttribute(pos, i + 2);
+    const fn = e1.subVectors(b, a).cross(e2.subVectors(c, a));             // face normal
+    const ax = Math.abs(fn.x), ay = Math.abs(fn.y), az = Math.abs(fn.z);
+    for (let k = 0; k < 3; k++) {
+      const p = k === 0 ? a : k === 1 ? b : c;
+      let s: number, t: number;
+      if (ay >= ax && ay >= az) { s = p.x; t = p.z; } else if (ax >= az) { s = p.z; t = p.y; } else { s = p.x; t = p.y; }
+      uv[(i + k) * 2] = s * scale; uv[(i + k) * 2 + 1] = t * scale;
+    }
+  }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('uv2', new THREE.BufferAttribute(uv, 2));               // shadowing map uses the same layout
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// THINGS THAT MOVE
+// Flowing water / lava / drifting fog: slide the texture every frame.
+//   const flow = kvFlow(waterMaterial, { speed: [0.02, 0.05] });   ...   flow(dt) in your render loop
+// Torch, candle, fireplace glow: a living flicker, never a regular pulse.
+//   const flicker = kvFlicker(torchLight, { base: 1.6, amount: 0.35 });   ...   flicker(dt)
+// ---------------------------------------------------------------------------
+export function kvFlow(material: any, opts: { speed?: [number, number]; detail?: boolean } = {}): (dt: number) => void {
+  const sp = opts.speed || [0, 0.04];
+  const maps = ['map', 'normalMap', 'roughnessMap', 'aoMap', 'metalnessMap'].map((k) => material[k]).filter(Boolean);
+  const uniq = Array.from(new Set(maps));
+  let t = 0;
+  return (dt: number) => {
+    t += dt;
+    for (const m of uniq) { m.offset.x = (sp[0] * t) % 1; m.offset.y = (sp[1] * t) % 1; }
+    // second, slower ripple on the normal map so water never looks like a sliding picture
+    if (opts.detail !== false && material.normalMap) material.normalScale && material.normalScale.set(1 + Math.sin(t * 0.7) * 0.15, 1 + Math.cos(t * 0.9) * 0.15);
+  };
+}
+
+export function kvFlicker(light: any, opts: { base?: number; amount?: number; speed?: number; seed?: number; material?: any; color?: [number, number] } = {}): (dt: number) => void {
+  const base = opts.base ?? (light ? light.intensity : 1), amt = opts.amount ?? 0.3, spd = opts.speed ?? 1, seed = opts.seed ?? 3;
+  let t = Math.random() * 100;
+  const n1 = (x: number) => kvPerlin(x, 0.5, 4096, seed) * 0.5 + 0.5;
+  return (dt: number) => {
+    t += dt * spd;
+    const f = n1(t * 4) * 0.6 + n1(t * 11) * 0.3 + n1(t * 23) * 0.1;           // slow sway + quick licks + tiny crackle
+    const k = 1 - amt + f * amt * 2;
+    if (light) { light.intensity = base * k; if (light.color && opts.color) light.color.setHSL(opts.color[0] + (f - 0.5) * 0.02, opts.color[1], 0.5); }
+    if (opts.material && opts.material.emissiveIntensity != null) opts.material.emissiveIntensity = k;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// SAVE AS AN IMAGE FILE - for other engines (Unity, Godot, Blender) or to look at.
+// Pure code PNG writer: works in the browser, in React Native and in Node.
+//   const png = kvMaterialPNG(kvMaterial('red_brick'), 'albedo');   // Uint8Array of a .png file
+//   const url = kvMaterialPNGDataURL(kvMaterial('red_brick'), 'normal');
+// ---------------------------------------------------------------------------
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b: Uint8Array, s = 0, e = b.length): number { let c = 0xffffffff; for (let i = s; i < e; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+export function kvPNG(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number): Uint8Array {
+  // raw scanlines (filter byte 0) wrapped in zlib "stored" blocks - no compression library needed
+  const raw = new Uint8Array((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) { raw[y * (w * 4 + 1)] = 0; raw.set(rgba.subarray(y * w * 4, (y + 1) * w * 4) as any, y * (w * 4 + 1) + 1); }
+  const blocks = Math.ceil(raw.length / 65535) || 1, z = new Uint8Array(2 + raw.length + blocks * 5 + 4);
+  let o = 0; z[o++] = 0x78; z[o++] = 0x01;
+  for (let i = 0; i < blocks; i++) {
+    const s = i * 65535, len = Math.min(65535, raw.length - s);
+    z[o++] = i === blocks - 1 ? 1 : 0; z[o++] = len & 255; z[o++] = len >>> 8; z[o++] = ~len & 255; z[o++] = (~len >>> 8) & 255;
+    z.set(raw.subarray(s, s + len), o); o += len;
+  }
+  let a1 = 1, a2 = 0; for (let i = 0; i < raw.length; i++) { a1 = (a1 + raw[i]) % 65521; a2 = (a2 + a1) % 65521; }
+  z[o++] = a2 >>> 8; z[o++] = a2 & 255; z[o++] = a1 >>> 8; z[o++] = a1 & 255;
+  const chunk = (type: string, data: Uint8Array) => {
+    const c = new Uint8Array(12 + data.length), dv = new DataView(c.buffer);
+    dv.setUint32(0, data.length); for (let i = 0; i < 4; i++) c[4 + i] = type.charCodeAt(i);
+    c.set(data, 8); dv.setUint32(8 + data.length, crc32(c, 4, 8 + data.length)); return c;
+  };
+  const ihdr = new Uint8Array(13), dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', z.subarray(0, o)), chunk('IEND', new Uint8Array(0))];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let q = 0; for (const p of parts) { out.set(p, q); q += p.length; }
+  return out;
+}
+export function kvMaterialPNG(m: KvMaterialMaps, which: 'albedo' | 'normal' | 'orm' | 'height' = 'albedo'): Uint8Array {
+  if (which === 'height') { const px = new Uint8ClampedArray(m.size * m.size * 4); for (let i = 0; i < m.height.length; i++) { const v = m.height[i] * 255; px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v; px[i * 4 + 3] = 255; } return kvPNG(px, m.size, m.size); }
+  return kvPNG(m[which], m.size, m.size);
+}
+export function kvMaterialPNGDataURL(m: KvMaterialMaps, which: 'albedo' | 'normal' | 'orm' | 'height' = 'albedo'): string {
+  const b = kvMaterialPNG(m, which); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, Array.from(b.subarray(i, i + 0x8000)) as any);
+  const g: any = globalThis as any, b64 = g.btoa ? g.btoa(s) : g.Buffer.from(b).toString('base64');
+  return 'data:image/png;' + 'base64,' + b64;
+}
