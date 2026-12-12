@@ -1270,7 +1270,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           newEvent.status === 'verified' ? 'Verified ✓' : 'Not verified',
           newEvent.status === 'verified'
             ? (newEvent.proofId
-                ? `Your ${sendType} proof was checked against the public verifier and saved on your phone. Copy it from Receive Proofs - anyone can check it.`
+                ? `Your ${sendType} proof was checked against the public verifier and saved on your phone. Find it under My proofs - anyone can check it.`
                 : `Town Hall verified your ${sendType}.`)
             : (data.error || (data.scan_result && data.scan_result.status) || `The ${sendType} did not pass verification.`),
           [{ text: 'OK' }]
@@ -1518,7 +1518,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         <View style={{ backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: rs.s(14), padding: rs.s(12), marginBottom: rs.s(12) }}>
           <Text style={{ fontSize: rs.font(13), color: COLORS.stone800, lineHeight: rs.font(19) }}>The village's safety desk: check links, people, stores and DApps before you trust them - and get your own work verified.</Text>
           <View style={{ flexDirection: 'row', backgroundColor: '#f5f5f4', borderRadius: rs.s(10), padding: 3, marginTop: rs.s(10) }}>
-            {([['check', '🔍 Check'], ['mine', '🛡 Mine'], ['nodes', '🖥 Nodes'], ['report', '🚨 Report']] as const).map(([k, l]) => (
+            {([['check', '🔍 Check'], ['mine', '🪪 My ID'], ['nodes', '🖥 Nodes'], ['report', '🚨 Report']] as const).map(([k, l]) => (
               <TouchableOpacity key={k} onPress={() => setThTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), minHeight: 44, justifyContent: 'center', borderRadius: rs.s(8), alignItems: 'center', backgroundColor: thTab === k ? (k === 'report' ? '#b91c1c' : COLORS.amber600) : 'transparent' }}>
                 <Text style={{ color: thTab === k ? '#fff' : COLORS.stone500, fontWeight: 'bold', fontSize: rs.font(13) }}>{l}</Text>
               </TouchableOpacity>
@@ -1666,13 +1666,13 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         {/* Your Identity Section */}
         {thTab === 'mine' ? (<>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🏠 Your Identity</Text>
+          <Text style={styles.cardTitle}>🪪 Your village ID</Text>
           
           {myApt ? (
             <>
               <View style={styles.identityRow}>
                 <View style={styles.identityInfo}>
-                  <Text style={styles.identityLabel}>APT Number</Text>
+                  <Text style={styles.identityLabel}>Apartment number (your village ID)</Text>
                   <Text style={styles.identityValue}>{myApt}</Text>
                 </View>
                 <TouchableOpacity style={styles.copyBtn} onPress={handleCopyApt}>
@@ -1703,7 +1703,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               <View style={styles.statusRow}>
                 <View style={styles.statusItem}>
                   <Text style={styles.statusLabel}>Traits</Text>
-                  <Text style={styles.statusValue}>{traitCount}/6</Text>
+                  <Text style={styles.statusValue}>{Math.min(traitCount, 6)} of 6</Text>
                 </View>
                 <View style={styles.statusItem}>
                   <Text style={styles.statusLabel}>Level</Text>
@@ -1754,20 +1754,20 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               )}
               
               {/* Verification Proof Buttons (NOT wallet send/receive) */}
-              <Text style={styles.proofSectionTitle}>Verification Proofs</Text>
+              <Text style={styles.proofSectionTitle}>Checks</Text>
               <View style={styles.actionRow}>
                 <TouchableOpacity style={styles.actionBtn} onPress={handleReceiveProofs}>
                   <Download size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.actionBtnText}>Receive Proofs</Text>
+                  <Text style={styles.actionBtnText}>My proofs</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.actionBtn, styles.sendBtn]} onPress={() => { setSendAddress(myAddress || ''); setShowSendModal(true); }}>
                   <Upload size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.actionBtnText}>Send for Verify</Text>
+                  <Text style={styles.actionBtnText}>Get verified</Text>
                 </TouchableOpacity>
               </View>
               <Text style={styles.proofNote}>
-                Send: Submit DApp/Store/Stats for verification{'\n'}
-                Receive: Your proofs (saved on this phone)
+                Get verified: send your store, game or stats to be checked.{'\n'}
+                My proofs: checks you already passed (kept on this phone).
               </Text>
             </>
           ) : (
@@ -1927,7 +1927,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         {thTab === 'nodes' ? (<>
         <View style={[styles.card, { marginBottom: rs.s(10) }]}>
           <Text style={styles.cardTitle}>🖥 Village nodes</Text>
-          <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'Computers that neighbors run to keep the village online. Run one yourself, or see who does. Nodes never hold your money or your keys.'}</Text>
+          <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'Neighbors\u2019 computers that keep the village online and keep copies of its records, so history is never lost. They never touch your money or your keys.'}</Text>
         </View>
         <LedgerService onRegister={onNavigateNodeRegister} />
         </>) : null}

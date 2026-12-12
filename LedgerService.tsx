@@ -69,82 +69,93 @@ export function LedgerService({ onRegister }: { onRegister?: () => void } = {}) 
     }
   };
 
+  // KV_NODES_UI: plain words, one clear action each. Tip and register logic unchanged.
   const statusFor = (n: NodeRegistryEntry) => {
-    if (!n.bond_unspent) return { label: 'DEREGISTERED', color: C.dim };
+    if (!n.bond_unspent) return { label: 'Left', icon: '⚪', color: C.dim };
     const a = audit[n.payout];
-    if (!a || !a.audited) return { label: 'UNAUDITED', color: C.warn };
-    return a.pass ? { label: 'VERIFIED', color: C.good } : { label: 'FAILED AUDIT', color: C.bad };
+    if (!a || !a.audited) return { label: 'Not checked yet', icon: '⏳', color: C.warn };
+    return a.pass ? { label: 'Verified', icon: '✅', color: C.good } : { label: 'Failed check', icon: '❌', color: C.bad };
   };
+  const how = () => Alert.alert('How record keepers work',
+    'Neighbors run a small server that keeps copies of KasVillage records.\n\n' +
+    '✅ Verified = it passed this round’s spot check (it really has the records).\n' +
+    '⏳ Not checked yet = new, waiting for its first check.\n' +
+    '❌ Failed check = it could not prove it has the records - no tips go to it.\n\n' +
+    'Each keeper puts down a deposit they get back when they leave. They never touch your money or keys.');
 
   return (
-    <View style={{ backgroundColor: C.card, borderColor: C.border, borderWidth: 1, borderRadius: 12, padding: 14, marginVertical: 8 }}>
+    <View style={{ backgroundColor: '#fff', borderColor: '#e7dccb', borderWidth: 1, borderRadius: 14, padding: 16, marginVertical: 8 }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Text style={{ color: C.text, fontSize: 16, fontWeight: '700' }}>📒 Ledger Service</Text>
+        <Text style={{ color: C.text, fontSize: 17, fontWeight: '800' }}>📒 Record keepers</Text>
         <TouchableOpacity onPress={load} disabled={loading} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ minHeight: 44, justifyContent: 'center' }}>
-          <Text style={{ color: C.accent }}>{loading ? '…' : '↻ Refresh'}</Text>
+          <Text style={{ color: C.accent, fontWeight: '700' }}>{loading ? '…' : '↻ Refresh'}</Text>
         </TouchableOpacity>
       </View>
-      <Text style={{ color: C.dim, fontSize: 12, marginTop: 2, marginBottom: 8 }}>
-        Independent operators archiving KasVillage history. VERIFIED = proved storage of on-chain records this audit round.
-      </Text>
+      <TouchableOpacity onPress={how} style={{ minHeight: 36, justifyContent: 'center' }}>
+        <Text style={{ color: C.dim, fontSize: 13 }}>Who is keeping village history safe right now. <Text style={{ color: C.accent, fontWeight: '700' }}>How it works ⓘ</Text></Text>
+      </TouchableOpacity>
+
+      <View style={{ flexDirection: 'row', marginTop: 10, marginBottom: 4 }}>
+        {[['Keepers', String(nodes.filter((n) => n.bond_unspent).length)], ['Verified', String(passing.length)]].map(([l, v]) => (
+          <View key={l} style={{ flex: 1, backgroundColor: '#faf6f0', borderRadius: 10, paddingVertical: 10, alignItems: 'center', marginRight: l === 'Keepers' ? 8 : 0 }}>
+            <Text style={{ color: C.text, fontSize: 22, fontWeight: '800' }}>{v}</Text>
+            <Text style={{ color: C.dim, fontSize: 12 }}>{l}</Text>
+          </View>
+        ))}
+      </View>
 
       {loading && nodes.length === 0 ? (
-        <ActivityIndicator color={C.accent} />
+        <ActivityIndicator color={C.accent} style={{ marginVertical: 14 }} />
       ) : nodes.length === 0 ? (
-        <Text style={{ color: C.dim, fontSize: 13 }}>No operators registered yet.</Text>
+        <View style={{ backgroundColor: '#faf6f0', borderRadius: 10, padding: 14, marginTop: 8, alignItems: 'center' }}>
+          <Text style={{ fontSize: 28 }}>🌱</Text>
+          <Text style={{ color: C.text, fontSize: 14, fontWeight: '700', marginTop: 4 }}>No record keepers yet</Text>
+          <Text style={{ color: C.dim, fontSize: 13, textAlign: 'center', marginTop: 2 }}>Be the first. Neighbors can tip keepers who pass their checks.</Text>
+        </View>
       ) : (
-        <ScrollView style={{ maxHeight: 260 }}>
+        <ScrollView style={{ maxHeight: 280, marginTop: 6 }}>
           {nodes.map((n) => {
             const st = statusFor(n);
             return (
-              <View key={n.txid} style={{ borderTopColor: C.border, borderTopWidth: 1, paddingVertical: 8 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                  <Text style={{ color: C.text, fontSize: 13, fontWeight: '600' }}>
-                    {n.svc.toUpperCase()} · {n.payout.slice(0, 18)}…
-                  </Text>
-                  <Text style={{ color: st.color, fontSize: 12, fontWeight: '700' }}>{st.label}</Text>
+              <View key={n.txid} style={{ borderTopColor: '#efe6d9', borderTopWidth: 1, paddingVertical: 10, flexDirection: 'row', alignItems: 'center' }}>
+                <Text style={{ fontSize: 18, marginRight: 10 }}>{st.icon}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: C.text, fontSize: 14, fontWeight: '700' }} numberOfLines={1}>{n.payout.slice(6, 14)}…{n.payout.slice(-4)}</Text>
+                  <Text style={{ color: C.dim, fontSize: 12 }}>Deposit {(n.bond_amount / 1e8).toFixed(0)} KAS{n.bond_unspent ? '' : ' (taken back)'}</Text>
                 </View>
-                <Text style={{ color: C.dim, fontSize: 11 }} numberOfLines={1}>{n.api}</Text>
-                <Text style={{ color: C.dim, fontSize: 11 }}>
-                  Bond {(n.bond_amount / 1e8).toFixed(2)} KAS · {n.bond_unspent ? 'held' : 'reclaimed'}
-                </Text>
+                <Text style={{ color: st.color, fontSize: 13, fontWeight: '700' }}>{st.label}</Text>
               </View>
             );
           })}
         </ScrollView>
       )}
 
-      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 8 }}>
-        <TextInput
-          value={tipKas}
-          onChangeText={setTipKas}
-          keyboardType="decimal-pad"
-          style={{ flex: 1, color: C.text, borderColor: C.border, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 }}
-          placeholder="KAS"
-          placeholderTextColor={C.dim}
-        />
-        <TouchableOpacity
-          onPress={onTip}
-          disabled={tipping || passing.length === 0}
-          style={{ backgroundColor: passing.length ? C.accent : C.border, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}
-        >
-          <Text style={{ color: '#3E2F23', fontWeight: '700' }}>
-            {tipping ? 'Sending…' : `Tip ${passing.length} verified`}
-          </Text>
-        </TouchableOpacity>
-      </View>
-      <Text style={{ color: C.dim, fontSize: 10, marginTop: 6 }}>
-        Tips split equally among verified operators. You pay from your wallet; KasVillage takes nothing.
-      </Text>
+      {passing.length > 0 ? (
+        <View style={{ marginTop: 14, backgroundColor: '#faf6f0', borderRadius: 10, padding: 12 }}>
+          <Text style={{ color: C.text, fontSize: 14, fontWeight: '700' }}>Say thanks with a tip</Text>
+          <Text style={{ color: C.dim, fontSize: 12, marginTop: 2 }}>Split equally between the {passing.length} verified keeper{passing.length === 1 ? '' : 's'}. KasVillage takes nothing.</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 10 }}>
+            <TextInput
+              value={tipKas}
+              onChangeText={setTipKas}
+              keyboardType="decimal-pad"
+              style={{ width: 90, minHeight: 44, color: C.text, borderColor: C.border, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, fontSize: 16, backgroundColor: '#fff' }}
+              placeholder="KAS"
+              placeholderTextColor={C.dim}
+            />
+            <TouchableOpacity onPress={onTip} disabled={tipping} style={{ flex: 1, marginLeft: 8, minHeight: 44, backgroundColor: C.accent, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: '#fff', fontWeight: '800' }}>{tipping ? 'Sending…' : 'Tip ' + (tipKas || '0') + ' KAS'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
 
       {onRegister ? (
-        <TouchableOpacity
-          onPress={onRegister}
-          style={{ borderColor: C.border, borderWidth: 1, borderRadius: 8, paddingVertical: 10, alignItems: 'center', marginTop: 12 }}
-        >
-          <Text style={{ color: C.text, fontWeight: '700', fontSize: 13 }}>Become an operator</Text>
+        <TouchableOpacity onPress={onRegister} style={{ backgroundColor: C.text, borderRadius: 10, minHeight: 48, alignItems: 'center', justifyContent: 'center', marginTop: 14 }}>
+          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>🖥 Run a record keeper</Text>
         </TouchableOpacity>
       ) : null}
+      {onRegister ? <Text style={{ color: C.dim, fontSize: 12, textAlign: 'center', marginTop: 6 }}>Needs a computer that stays on. Your deposit comes back when you stop.</Text> : null}
     </View>
   );
 }
