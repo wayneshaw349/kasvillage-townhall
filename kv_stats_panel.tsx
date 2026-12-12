@@ -51,6 +51,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
   const [circ, setCirc] = useState<{ pct: number; inKas: number; outKas: number; n: number } | null>(null); // KV_CIRC
   const [costs, setCosts] = useState<Costs>(NO_COSTS); // KV_PNL
   const [rev30, setRev30] = useState(0);
+  const [showMath, setShowMath] = useState(false); // KV_PP_PLAIN: formula folded by default
   const [editCosts, setEditCosts] = useState(false);
   // KV_STATS_FOLD: each section folds to one line with its key number; sales + profit start open
   const [fold, setFold] = useState<Record<string, boolean>>({ projects: false, sales: true, profit: true, pp: false, circ: false });
@@ -344,9 +345,9 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
           })()}
           </Fold>
           {/* KV_STATS_FOLD: the theory sections live under one heading so they don't crowd your real numbers */}
-          <Text style={{ color: '#a39a86', fontSize: 11, fontWeight: 'bold', letterSpacing: 1, marginTop: 16 }}>VILLAGE ECONOMICS · story theory, hypothetical</Text>
+          <Text style={{ color: '#a39a86', fontSize: 11, fontWeight: 'bold', letterSpacing: 1, marginTop: 16 }}>VILLAGE ECONOMICS · ideas from the story, estimates only</Text>
           {/* KV_KPP: purchasing power - the story's economic model, measured live */}
-          <Fold id="pp" title="🏛 KASPA PURCHASING POWER" color={C.indigo} summary="hypothetical">
+          <Fold id="pp" title="🏛 HOW FAR YOUR KASPA GOES" color={C.indigo} summary="estimate">
           {(() => {
             const STORY_D = 0.20; // Act 8 baseline: "priced significantly less in Kaspa"
             const n = kpp ? kpp.n : 0;
@@ -359,33 +360,38 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
             const pct = (x: number) => Math.round(x * 100) + '%';
             return (
               <View style={{ backgroundColor: C.card, borderRadius: 10, padding: 12, marginTop: 10, borderWidth: 1, borderColor: '#4f46e5' }}>
-                <Text style={{ color: C.indigo, fontWeight: 'bold', fontSize: 14 }}>🏛 KASPA PURCHASING POWER — hypothetical</Text>
-                <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>Theory from the KasVillage story (Act 8 dual pricing). Hypothetical — not advice.</Text>
+                <Text style={{ color: C.indigo, fontWeight: 'bold', fontSize: 14 }}>🏛 How far your Kaspa goes (estimate)</Text>
+                <Text style={{ color: C.green, fontSize: 15, marginTop: 6, fontWeight: 'bold' }}>
+                  {sym}100 worth of Kaspa buys ≈ {sym}{Math.round(100 * mult)} worth of goods{cn > 0 ? ' (your country)' : gn > 0 ? ' (worldwide)' : ''}.
+                </Text>
+                <Text style={{ color: C.text, fontSize: 12, marginTop: 6, lineHeight: 18 }}>{'Some sellers give a discount when you pay in Kaspa. That makes your money go further.\n\nExample: a ' + sym + '10 lunch costs ' + sym + (10 * (1 - d)).toFixed(2) + ' in Kaspa (' + pct(d) + ' off). So ' + sym + (10 * (1 - d)).toFixed(2) + ' of Kaspa gets you ' + sym + '10 of food - your Kaspa goes ×' + mult.toFixed(2) + ' as far.'}</Text>
+                <Text style={{ color: C.mut, fontSize: 11, marginTop: 6 }}>An idea from the KasVillage story (Act 8). An estimate, not advice.</Text>
                 <Text style={{ color: C.text, fontSize: 12, marginTop: 8 }}>
                   {cn > 0 || gn > 0
                     ? (cn > 0
-                        ? 'NATIONAL (' + (cmp as any).ccy + '): ' + cn + ' price check' + (cn === 1 ? '' : 's') + ' (village Kaspa price vs best outside price, same item) · average ' + ((cmp as any).avg >= 0 ? pct((cmp as any).avg) + ' cheaper in Kaspa' : pct(-(cmp as any).avg) + ' dearer in Kaspa') + (cmp && cmp.top.length ? '\n' + cmp.top.map((c: any) => '• ' + String(c.name).slice(0, 28) + ': ' + c.kas + ' KAS (≈' + sym + Number(c.kLocal ?? c.kUsd).toFixed(2) + ') vs ' + sym + Number(c.dLocal ?? c.dUsd).toFixed(2)).join('\n') : '')
-                        : 'NATIONAL (' + (cmp as any).ccy + '): no checks in your currency yet.')
-                      + '\nGLOBAL: ' + gn + ' check' + (gn === 1 ? '' : 's') + ' in ' + (cmp as any).gCountries + ' currenc' + ((cmp as any).gCountries === 1 ? 'y' : 'ies') + ' · average ' + ((cmp as any).gAvg >= 0 ? pct((cmp as any).gAvg) + ' cheaper' : pct(-(cmp as any).gAvg) + ' dearer') + (gmult ? ' · PP ×' + gmult.toFixed(2) : '')
+                        ? 'YOUR COUNTRY (' + (cmp as any).ccy + '): ' + cn + ' price check' + (cn === 1 ? '' : 's') + ' (village Kaspa price vs best outside price, same item) · average ' + ((cmp as any).avg >= 0 ? pct((cmp as any).avg) + ' cheaper in Kaspa' : pct(-(cmp as any).avg) + ' more expensive in Kaspa') + (cmp && cmp.top.length ? '\n' + cmp.top.map((c: any) => '• ' + String(c.name).slice(0, 28) + ': ' + c.kas + ' KAS (≈' + sym + Number(c.kLocal ?? c.kUsd).toFixed(2) + ') vs ' + sym + Number(c.dLocal ?? c.dUsd).toFixed(2)).join('\n') : '')
+                        : 'YOUR COUNTRY (' + (cmp as any).ccy + '): no checks in your currency yet.')
+                      + '\nWORLDWIDE: ' + gn + ' check' + (gn === 1 ? '' : 's') + ' in ' + (cmp as any).gCountries + ' currenc' + ((cmp as any).gCountries === 1 ? 'y' : 'ies') + ' · average ' + ((cmp as any).gAvg >= 0 ? pct((cmp as any).gAvg) + ' cheaper' : pct(-(cmp as any).gAvg) + ' more expensive') + (gmult ? ' · PP ×' + gmult.toFixed(2) : '')
                       + (cmp && cmp.per.length > 1 ? '\n' + cmp.per.slice(0, 6).map((p: any) => '  ' + p.ccy + ': ' + pct(p.avg) + ' (' + p.n + ')').join('\n') : '')
                       + (n > 0 ? '\nCoupons on the app average ' + pct((kpp as any).avg) + '.' : '')
                     : n > 0
-                    ? 'Measured live: ' + n + ' active Kaspa discount' + (n === 1 ? '' : 's') + ' on the app · village average ' + pct(d) + (kpp && (kpp.store || kpp.svc) ? ' (stores ' + pct((kpp as any).store) + ' · services ' + pct((kpp as any).svc) + ')' : '')
-                    : 'No live dual-priced listings yet — using the story baseline of ' + pct(STORY_D) + '.'}
+                    ? 'Real discounts right now: ' + n + ' Kaspa discount' + (n === 1 ? '' : 's') + ' on the app · average ' + pct(d) + ' off' + (kpp && (kpp.store || kpp.svc) ? ' (stores ' + pct((kpp as any).store) + ' · services ' + pct((kpp as any).svc) + ')' : '')
+                    : 'No real Kaspa discounts on the app yet - using the story\u2019s example of ' + pct(STORY_D) + ' off.'}
                 </Text>
-                <View style={{ backgroundColor: '#dde7cf', borderRadius: 6, padding: 8, marginTop: 8 }}>{/* KV_EARTH: light earthy green */}
+                <TouchableOpacity onPress={() => setShowMath(!showMath)} style={{ minHeight: 40, justifyContent: 'center', marginTop: 4 }}>
+                  <Text style={{ color: C.indigo, fontSize: 12, fontWeight: 'bold' }}>{showMath ? '▾ Hide the math' : '▸ Show the math'}</Text>
+                </TouchableOpacity>
+                {showMath ? <View style={{ backgroundColor: '#dde7cf', borderRadius: 6, padding: 8, marginTop: 2 }}>{/* KV_EARTH: light earthy green */}
                   <Text style={{ color: '#3f4d2e', fontSize: 11, fontFamily: 'monospace', lineHeight: 17 }}>
                     {'D  = outside price of an item (' + (cmp ? cmp.ccy : 'USD') + ')\nK  = kaspa price × ' + sym + '/KAS   (same item)\nd  = (D − K) ÷ D           (Kaspa discount)\nd̄  = average d = ' + pct(d) + '\n\nPP = D ÷ K = 1 ÷ (1 − d̄) = ×' + mult.toFixed(2) + '\n(a ratio, so it is the same in every currency)'}
                   </Text>
-                </View>
-                <Text style={{ color: C.green, fontSize: 13, marginTop: 6, fontWeight: 'bold' }}>
-                  {sym}100 worth of Kaspa buys ≈ {sym}{Math.round(100 * mult)} worth of goods{cn > 0 ? ' (national)' : gn > 0 ? ' (global)' : ''}.
-                </Text>
+                  <Text style={{ color: '#3f4d2e', fontSize: 11, marginTop: 6, lineHeight: 16 }}>{'In words: D is what the item costs outside. K is what it costs in Kaspa, turned into ' + sym + '. d is the discount. Average all the discounts, and 1 ÷ (1 − discount) tells you how many times further your Kaspa goes.'}</Text>
+                </View> : null}
                 {vidx && vidx.n > 0 ? (
                   <View style={{ backgroundColor: '#eef2ff', borderRadius: 6, padding: 8, marginTop: 8 }}>
                     <Text style={{ color: '#3730a3', fontSize: 11, fontWeight: 'bold' }}>🌍 VILLAGE INDEX (everyone's shared checks · advisory)</Text>
                     <Text style={{ color: '#3730a3', fontSize: 11, marginTop: 3 }}>
-                      {vidx.n + ' check' + (vidx.n === 1 ? '' : 's') + ' · ' + vidx.posters + ' poster' + (vidx.posters === 1 ? '' : 's') + ' · ' + vidx.countries + ' currenc' + (vidx.countries === 1 ? 'y' : 'ies') + ' · ' + (vidx.avg >= 0 ? pct(vidx.avg) + ' cheaper in Kaspa' : pct(-vidx.avg) + ' dearer in Kaspa') + (vidx.avg < 1 ? ' · PP ×' + (1 / (1 - vidx.avg)).toFixed(2) : '')
+                      {vidx.n + ' check' + (vidx.n === 1 ? '' : 's') + ' · ' + vidx.posters + ' poster' + (vidx.posters === 1 ? '' : 's') + ' · ' + vidx.countries + ' currenc' + (vidx.countries === 1 ? 'y' : 'ies') + ' · ' + (vidx.avg >= 0 ? pct(vidx.avg) + ' cheaper in Kaspa' : pct(-vidx.avg) + ' more expensive in Kaspa') + (vidx.avg < 1 ? ' · PP ×' + (1 / (1 - vidx.avg)).toFixed(2) : '')
                         + (vidx.perCat && vidx.perCat.length ? '\n' + vidx.perCat.slice(0, 5).map((c: any) => c.cat + ' ' + pct(c.med) + ' (' + c.n + ')').join(' · ') : '')
                         + (vidx.unverified ? '\n(' + vidx.unverified + ' more not yet verified this session)' : '')}
                     </Text>
@@ -400,31 +406,31 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
                     <View style={{ backgroundColor: '#fef3c7', borderRadius: 6, padding: 8, marginTop: 8 }}>
                       <Text style={{ color: '#78350f', fontSize: 11, fontWeight: 'bold' }}>🍔 CROSS-COUNTRY (Big-Mac style · {x.src} · {x.n} shared item{x.n === 1 ? '' : 's'})</Text>
                       <Text style={{ color: '#78350f', fontSize: 11, marginTop: 3, fontFamily: 'monospace' }}>
-                        {x.c.slice(0, 8).map((r: any) => r.ccy.padEnd(4) + ' ' + (r.level <= 1 ? Math.round((1 - r.level) * 100) + '% cheaper' : Math.round((r.level - 1) * 100) + '% dearer') + ' than the average country (' + r.items + ')').join('\n')}
+                        {x.c.slice(0, 8).map((r: any) => r.ccy.padEnd(4) + ' ' + (r.level <= 1 ? Math.round((1 - r.level) * 100) + '% cheaper' : Math.round((r.level - 1) * 100) + '% more expensive') + ' than the average country (' + r.items + ')').join('\n')}
                       </Text>
                       <Text style={{ color: '#92400e', fontSize: 11, marginTop: 3 }}>Same item, best outside price converted to USD through the KAS price in each currency. Cheaper = that currency buys more there (it looks undervalued, Big-Mac style).</Text>
                     </View>
                   );
                 })()}
-                {cn === 0 ? <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>Tip: tap 🔎 Compare prices on any village item, then enter the best price you found - your checks replace the estimate (and can be shared with the village index).</Text> : null}
+                {cn === 0 ? <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>Tip: on any village item tap 🔎 Compare prices and enter the best price you found elsewhere. Your real checks replace the story estimate.</Text> : null}
 
               </View>
             );
           })()}
           </Fold>
           {/* KV_CIRC: the yin-yang gauge */}
-          <Fold id="circ" title="☯ CIRCULARITY (estimated)" summary={circ && circ.n > 0 ? Math.round(circ.pct * 100) + '% stayed' : 'no data yet'}>
+          <Fold id="circ" title="☯ HOW MUCH STAYS IN THE VILLAGE" summary={circ && circ.n > 0 ? Math.round(circ.pct * 100) + '% stayed' : 'no data yet'}>
           {circ && circ.n > 0 ? (
             <View style={{ backgroundColor: C.card, borderRadius: 10, padding: 12, marginTop: 10 }}>
-              <Text style={{ color: C.pink, fontWeight: 'bold', fontSize: 14 }}>☯ CIRCULARITY (estimated)</Text>
+              <Text style={{ color: C.pink, fontWeight: 'bold', fontSize: 14 }}>☯ How much stays in the village (estimate)</Text>
               <View style={{ height: 12, borderRadius: 6, backgroundColor: '#1c1917', marginTop: 8, overflow: 'hidden', flexDirection: 'row' }}>
                 <View style={{ width: Math.round(circ.pct * 100) + '%', backgroundColor: C.green } as any} />
               </View>
               <Text style={{ color: C.text, fontSize: 12, marginTop: 6 }}>
-                {Math.round(circ.pct * 100) + '% of the KAS you spent stayed in the village'}{sm ? '' : ' (₭' + circ.inKas.toFixed(1) + ' circular · ₭' + circ.outKas.toFixed(1) + ' exited)'}
+                {Math.round(circ.pct * 100) + '% of the KAS you spent went to neighbors, stores and agreements here'}{sm ? '.' : ' (₭' + circ.inKas.toFixed(1) + '). The rest (₭' + circ.outKas.toFixed(1) + ') left the village - to exchanges or outside wallets.'}
               </Text>
               <Text style={{ color: C.mut, fontSize: 11, marginTop: 4 }}>
-                ☯️ The heartbeat of a dual economy: KAS circulates inside, dollars pay the outside bills — a complement, not a competitor. An ode to the Swiss, whose WIR has flowed this way since 1934.{'\n'}(Escrows, stores, registries and known counterparties count as village.)
+                ☯️ Why it matters: when Kaspa keeps moving between neighbors, the village gets stronger. Dollars still pay the outside bills - Kaspa adds to them, it does not replace them. Switzerland\u2019s WIR system has worked this way since 1934.{'\n'}(Counts as village: agreements, stores, village records, and people you have traded with.)
               </Text>
             </View>
           ) : <Text style={{ color: C.mut, fontSize: 12 }}>Appears once you have spent KAS - it shows how much stayed inside the village.</Text>}
