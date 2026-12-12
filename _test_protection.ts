@@ -4,7 +4,7 @@ let pass = 0, fail = 0; const ok = (c: any, m: string) => { if (c) pass++; else 
 const all = kvShields({ backup: true, seed: true, anchor: true, quantum: true, watching: true, pledged: false });
 ok(all.every((r: any) => r.on), 'all on');
 ok(all.find((r: any) => r.id === 'retire').name === 'Key early warning', 'early warning before pledge');
-ok(kvShields({ backup: false, seed: false, anchor: false, quantum: false, watching: false, pledged: true }).find((r: any) => r.id === 'retire').name === 'Retirement canary', 'canary after pledge');
+ok(kvShields({ backup: false, seed: false, anchor: false, quantum: false, watching: false, pledged: true }).find((r: any) => r.id === 'retire').name === 'Tripwire coins', 'canary after pledge');
 ok(kvShields({ backup: false, seed: false, anchor: false, quantum: false, watching: false, pledged: false }).filter((r: any) => r.on).length === 1, 'only look-alike always on');
 ok(all.every((r: any) => G.kvGuideTopic(r.id)), 'every shield has a guide page');
 console.log(`protection: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);
