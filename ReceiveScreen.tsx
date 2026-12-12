@@ -262,31 +262,31 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
           <View style={styles.infoBox}>
             {((shownAddress || '').split(':')[1] || '')[0] === 'p' ? ( /* KV_VAULT_P2SH: any hidden address (hot or new vault) */
               <>
-                <Text style={styles.infoTitle}>Hidden Address</Text>
+                <Text style={styles.infoTitle}>🔒 Hidden address</Text>
                 <Text style={styles.infoText}>
-                  {'This address shows only a hash on chain - no public key until the moment you spend.' + (recvSource === 'hot' ? ' Your older kaspa:q address still works and its coins spend together with these.' : '')}
+                  {'Your key stays out of sight until you spend - safer, even against future quantum computers. Tap Fresh address to get a new one any time.' + (recvSource === 'hot' ? ' Your older kaspa:q address still works; both add up in one balance.' : '')}
                 </Text>
               </>
             ) : (
               <>
                 <Text style={styles.infoTitle}>Standard Address</Text>
                 <Text style={styles.infoText}>
-                  Your Kaspa address is public. Anyone can see your balance and transaction history.
+                  Anyone can see this address's balance and history.
                 </Text>
               </>
             )}
           </View>
           {recvSource === 'hot' && !require('./kv_tutorial').kvIsTutorial() ? (
             <View style={styles.infoBox}>
-              <Text style={styles.infoTitle}>Money seed {seedStatus === 'active' ? '✓ separate from identity' : ''}</Text>
+              <Text style={styles.infoTitle}>💰 Money seed card {seedStatus === 'active' ? '✓' : ''}</Text>
               {seedStatus === 'active' ? (
                 <>
-                <Text style={styles.infoText}>Your hidden addresses derive from a seed that never touches the chain. Reprint the card anytime; store it apart from your identity backup.</Text>
-                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your next identity key is committed on chain, and the proof bundle on this phone outlives pruning. Export it now and keep a copy off-phone. Your records also carry one-time hash links from the seed (identity = signature + seed), so a cracked key alone cannot forge them.'
-                  : idAnchor === 'foreign' ? '⚠ A DIFFERENT identity commitment exists on chain. Investigate before trusting this identity.'
-                  : idAnchor === 'none' ? 'Identity anchor: not yet published. One small tx commits the hash of your NEXT identity key (derived from the seed) - a thief who someday cracks your public key still cannot claim your name.'
-                  : idAnchor === 'busy' ? '⏳ Working… reading the Kaspa chain, building your proof and asking Bitcoin timestamp servers. This can take up to 15 seconds - please wait.'
-                  : 'Identity anchor: tap Check to read the chain.'}</Text>
+                <Text style={styles.infoText}>Your money addresses come from this card, not from your ID. Even if someone stole your ID key, they still could not find your money. Keep the card in a different place from your ID backup cards.</Text>
+                <Text style={[styles.infoText, { marginTop: rs.s(8) }]}>{idAnchor === 'committed' ? 'Identity anchor ✓ - your name is locked to your money seed card, with a dated proof on this phone. Tap Export proof and keep a copy somewhere else.'
+                  : idAnchor === 'foreign' ? '⚠ A different anchor already exists for this ID. Do not trust this ID until you look into it.'
+                  : idAnchor === 'none' ? 'Identity anchor: not set yet. One small payment locks your name to your money seed card - so even someone who cracks your ID key one day cannot take your name.'
+                  : idAnchor === 'busy' ? '⏳ Checking the Kaspa chain and getting a Bitcoin timestamp… up to 15 seconds.'
+                  : 'Identity anchor: tap Check to see if your name is locked.'}</Text>
                 <View style={{ flexDirection: 'row', gap: rs.s(10), marginTop: rs.s(8) }}>
                   {idAnchor !== 'committed' ? (
                     <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} disabled={idAnchor === 'busy'} onPress={async () => {
@@ -327,7 +327,7 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                   ) : null}
                   {idAnchor === 'none' ? (
                     <TouchableOpacity style={[styles.actionBtn, { flex: 2 }]} onPress={() => {
-                      require('react-native').Alert.alert('Anchor your identity?', 'Publishes one small record (0.2 KAS self-send + fee): the hash of your NEXT identity key, derived from your money seed. Earliest commitment wins - do this while your identity key is safe.',
+                      require('react-native').Alert.alert('Anchor your identity?', 'Sends one small record (0.2 KAS to yourself + fee) that locks your name to your money seed card. The first lock wins - do it now, while your ID key is safe.',
                         [{ text: 'Cancel', style: 'cancel' }, { text: 'Anchor', onPress: async () => {
                           setIdAnchor('busy');
                           const r = await require('./kv_id_commit').kvIdPublishCommit().catch((e: any) => ({ error: String(e?.message || e) }));
@@ -340,8 +340,8 @@ export function ReceiveScreen({ visible, onClose, myAddress }: ReceiveScreenProp
                 </>
               ) : (
                 <Text style={styles.infoText}>{seedStatus === 'unverified'
-                  ? 'Seed created but NOT active: scan the printed card from paper to finish.'
-                  : 'Today your hidden addresses derive from your identity key. One printed card gives the money its own root - an attacker who someday cracks your public identity key still could not find or take these coins.'}</Text>
+                  ? 'Card made but not active yet: scan the printed card to finish.'
+                  : 'Right now your money addresses come from your ID key. Print one card to give your money its own key - then even someone who cracks your ID key could not find or take these coins.'}</Text>
               )}
               {seedScan && _cam?.CameraView ? (
                 <View style={{ height: rs.s(220), borderRadius: rs.s(12), overflow: 'hidden', marginTop: rs.s(10) }}>
