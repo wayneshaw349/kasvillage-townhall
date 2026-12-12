@@ -37,7 +37,7 @@ export function NodeRegisterScreen({ onClose }: { onClose: () => void }) {
     }
     Alert.alert(
       'Register operator?',
-      'This spends 11 KAS: a 10 KAS bond pledged at your own derived address (reclaim any time in My Pledges; reclaiming deregisters you) + 1 KAS announce. Your node must stay reachable to pass audits.',
+      'This spends 11 KAS:\n\u2022 10 KAS deposit - stays yours, take it back any time in My Pledges\n\u2022 1 KAS sign-up fee\n\nYour server must stay online to pass spot checks.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -69,16 +69,17 @@ export function NodeRegisterScreen({ onClose }: { onClose: () => void }) {
         <TouchableOpacity onPress={onClose} style={{ padding: 8 }}>
           <Text style={{ color: C.text, fontSize: 16 }}>{'< Back'}</Text>
         </TouchableOpacity>
-        <Text style={{ color: C.text, fontSize: 18, fontWeight: '700', marginLeft: 8 }}>Become an Operator</Text>
+        <Text style={{ color: C.text, fontSize: 18, fontWeight: '700', marginLeft: 8 }}>Run a record keeper</Text>
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 16 }}>
         <Text style={{ color: C.dim, marginBottom: 16, lineHeight: 20 }}>
-          Operators archive KasVillage history and answer proof-of-storage audits. Users tip
-          operators that pass. KasVillage takes nothing.
+          A record keeper is a computer that keeps copies of village records so history is never lost. The village spot-checks it; neighbors can tip keepers that pass. KasVillage takes nothing.
+
+This is for people who run a server. You need it switched on all the time.
         </Text>
 
-        <Text style={{ color: C.text, fontWeight: '700', marginBottom: 8 }}>Service type</Text>
+        <Text style={{ color: C.text, fontWeight: '700', marginBottom: 8 }}>What you run</Text>
         {SERVICES.map((s) => (
           <TouchableOpacity
             key={s.id}
@@ -94,7 +95,7 @@ export function NodeRegisterScreen({ onClose }: { onClose: () => void }) {
           </TouchableOpacity>
         ))}
 
-        <Text style={{ color: C.text, fontWeight: '700', marginTop: 12, marginBottom: 8 }}>API base URL</Text>
+        <Text style={{ color: C.text, fontWeight: '700', marginTop: 12, marginBottom: 8 }}>Your server's web address</Text>
         <TextInput
           value={apiBaseUrl}
           onChangeText={setApiBaseUrl}
@@ -108,23 +109,23 @@ export function NodeRegisterScreen({ onClose }: { onClose: () => void }) {
           }}
         />
         <Text style={{ color: C.dim, fontSize: 12, marginTop: 6 }}>
-          The kaspa-rest-server URL. Must be public: audits ask it for KasVillage transactions older than ~30h and check each one hashes to its txid.
+          The public address of your kaspa-rest-server. Spot checks ask it for older village records and make sure each one is real.
         </Text>
 
         <View style={{ backgroundColor: C.card, borderColor: C.border, borderWidth: 1, borderRadius: 10, padding: 12, marginTop: 16 }}>
-          <Text style={{ color: C.text, fontWeight: '700', marginBottom: 6 }}>Tips are paid to</Text>
+          <Text style={{ color: C.text, fontWeight: '700', marginBottom: 6 }}>Tips go to</Text>
           <Text style={{ color: C.dim, fontSize: 11 }} numberOfLines={2}>
             {payout || 'wallet address unavailable'}
           </Text>
           <Text style={{ color: C.dim, fontSize: 11, marginTop: 6 }}>
-            This phone's wallet. The same key signs the announce and controls the bond pledge.
+            This phone's wallet. Only this phone controls your deposit.
           </Text>
         </View>
 
         <View style={{ backgroundColor: C.card, borderColor: C.border, borderWidth: 1, borderRadius: 10, padding: 12, marginTop: 16 }}>
           <Text style={{ color: C.text, fontWeight: '700', marginBottom: 6 }}>Cost</Text>
-          <Text style={{ color: C.dim, fontSize: 13 }}>10 KAS bond - a pledge only your key controls; reclaim in My Pledges to deregister</Text>
-          <Text style={{ color: C.dim, fontSize: 13 }}>1 KAS announce - burned to the registry address</Text>
+          <Text style={{ color: C.dim, fontSize: 13 }}>10 KAS deposit - stays yours. Take it back any time in My Pledges (that also signs you out as a keeper).</Text>
+          <Text style={{ color: C.dim, fontSize: 13 }}>1 KAS sign-up fee - sent to the village list address (not refundable).</Text>
           <Text style={{ color: C.dim, fontSize: 11, marginTop: 8 }} numberOfLines={2}>
             Registry: {nodeRegistryAddress()}
           </Text>
@@ -138,7 +139,7 @@ export function NodeRegisterScreen({ onClose }: { onClose: () => void }) {
             paddingVertical: 14, alignItems: 'center', marginTop: 20, marginBottom: 40,
           }}
         >
-          {busy ? <ActivityIndicator color={C.text} /> : <Text style={{ color: C.text, fontWeight: '700', fontSize: 16 }}>Register - 11 KAS</Text>}
+          {busy ? <ActivityIndicator color={C.text} /> : <Text style={{ color: C.text, fontWeight: '700', fontSize: 16 }}>Sign up - 11 KAS</Text>}
         </TouchableOpacity>
       </ScrollView>
     </View>

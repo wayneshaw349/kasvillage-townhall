@@ -1270,7 +1270,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           newEvent.status === 'verified' ? 'Verified ✓' : 'Not verified',
           newEvent.status === 'verified'
             ? (newEvent.proofId
-                ? `Your ${sendType} proof was checked against the public verifier and saved on your phone. Find it under My proofs - anyone can check it.`
+                ? `Your ${sendType} proof was checked against the public verifier and saved on your phone. Find it under My badges - anyone can check it.`
                 : `Town Hall verified your ${sendType}.`)
             : (data.error || (data.scan_result && data.scan_result.status) || `The ${sendType} did not pass verification.`),
           [{ text: 'OK' }]
@@ -1754,20 +1754,20 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               )}
               
               {/* Verification Proof Buttons (NOT wallet send/receive) */}
-              <Text style={styles.proofSectionTitle}>Checks</Text>
+              <Text style={styles.proofSectionTitle}>✅ Trust badges</Text>
               <View style={styles.actionRow}>
                 <TouchableOpacity style={styles.actionBtn} onPress={handleReceiveProofs}>
                   <Download size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.actionBtnText}>My proofs</Text>
+                  <Text style={styles.actionBtnText}>My badges</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.actionBtn, styles.sendBtn]} onPress={() => { setSendAddress(myAddress || ''); setShowSendModal(true); }}>
                   <Upload size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.actionBtnText}>Get verified</Text>
+                  <Text style={styles.actionBtnText}>Get a badge</Text>
                 </TouchableOpacity>
               </View>
               <Text style={styles.proofNote}>
-                Get verified: send your store, game or stats to be checked.{'\n'}
-                My proofs: checks you already passed (kept on this phone).
+                A badge shows people your store, game or stats were checked and are real.{'\n'}
+                Your badges stay on this phone. Anyone you share them with can check them.
               </Text>
             </>
           ) : (
