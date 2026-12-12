@@ -35,6 +35,30 @@ export const KvMyRelayCard: React.FC = () => {
       <KvBody room={R} sub style={{ marginTop: 4 }}>
         A relay is the helper computer the app talks to for village info (stats, store lists, game files). Running your own means you do not depend on anyone else's.
       </KvBody>
+      <View style={{ marginTop: 12 }}>
+        <KvFold room={R} icon="💡" title="Why would I run my own?" hint="Most people don't need to - the village relay works fine. It's for people who want more.">
+          {[
+            ['🛟', 'Keeps working if ours goes down', 'If the village relay is down or blocked, your app keeps going - and so do friends you share it with.'],
+            ['🙈', 'More privacy', 'A relay sees what you look up and your internet address. With your own, nobody else does.'],
+            ['⚡', 'Faster', 'A relay at home or nearby answers quicker - handy for a shop counter or weak internet.'],
+            ['🌍', 'Harder to block', 'If a network or country blocks the village relay, your own (or a friend\'s over Tailscale) still works.'],
+            ['🏪', 'For shops and groups', 'A market, church, club or business can run one for all its members.'],
+            ['🔍', 'Trust, but check', 'You know exactly what software is answering your app.'],
+            ['🤝', 'Makes the village stronger', 'More relays = more paths. KasVillage gets harder to take down.'],
+          ].map(([ic, t, d]) => (
+            <View key={t} style={{ flexDirection: 'row', marginTop: 10 }}>
+              <Text style={{ fontSize: 20, width: 32 }}>{ic}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: C.text, fontSize: 14, fontWeight: '700' }}>{t}</Text>
+                <KvSmall room={R}>{d}</KvSmall>
+              </View>
+            </View>
+          ))}
+          <View style={{ marginTop: 12, backgroundColor: C.inner, borderRadius: 12, padding: 10 }}>
+            <KvSmall room={R}>{'Not for you if you just send and receive - the default is perfect, and you never need to touch this.'}</KvSmall>
+          </View>
+        </KvFold>
+      </View>
       <View style={{ marginTop: 10, backgroundColor: C.inner, borderRadius: 12, padding: 12 }}>
         <KvSmall room={R}>Right now the app uses</KvSmall>
         <Text style={{ color: C.text, fontSize: 14, fontWeight: '700', marginTop: 2 }} numberOfLines={1}>{on && saved ? saved : 'The village relay (default)'}</Text>

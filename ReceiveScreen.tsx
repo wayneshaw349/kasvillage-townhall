@@ -383,7 +383,7 @@ const styles = StyleSheet.create({
   addressLabel: { color: COLORS.textMuted, fontSize: rs.font(12), marginBottom: rs.s(8) },
   addressText: { color: COLORS.text, fontSize: rs.font(14), fontFamily: 'monospace' },
   addressActions: { flexDirection: 'row', gap: rs.s(12), marginTop: rs.s(12) },
-  actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: rs.s(6), padding: rs.s(10), backgroundColor: '#49d6aa10', borderRadius: rs.s(8) },
+  actionBtn: { minHeight: 44, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: rs.s(6), padding: rs.s(10), backgroundColor: '#49d6aa10', borderRadius: rs.s(12) },
   actionBtnText: { color: COLORS.primary, fontSize: rs.font(13), fontWeight: '500' },
 
   balanceBox: { backgroundColor: COLORS.cardBg, borderRadius: rs.s(12), padding: rs.s(16), marginBottom: rs.s(16), alignItems: 'center' },

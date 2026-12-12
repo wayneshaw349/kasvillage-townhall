@@ -452,6 +452,7 @@ const styles = StyleSheet.create({
     borderBottomColor: COLORS.cardBorder,
   },
   backBtn: {
+    minHeight: 44,
     padding: 8,
   },
   backText: {
@@ -465,10 +466,11 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   exportBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.amber + '30',
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 6,
+    borderRadius: 12,
   },
   exportText: {
     color: COLORS.amber,
@@ -532,10 +534,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   retryBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.amber + '30',
     paddingHorizontal: 20,
     paddingVertical: 10,
-    borderRadius: 8,
+    borderRadius: 12,
   },
   retryText: {
     color: COLORS.amber,
@@ -608,7 +611,7 @@ const styles = StyleSheet.create({
   },
   txAmountLabel: {
     color: COLORS.textMuted,
-    fontSize: 9,
+    fontSize: 12,
   },
   txFee: {
     color: COLORS.textDim,
@@ -654,12 +657,12 @@ const styles = StyleSheet.create({
   },
   exportCardTitle: {
     color: COLORS.amber,
-    fontSize: 14,
-    fontWeight: 'bold',
+    fontSize: 17,
+    fontWeight: '800',
   },
   exportCardSub: {
     color: COLORS.textMuted,
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 4,
   },
   exportCardDisclaimer: {

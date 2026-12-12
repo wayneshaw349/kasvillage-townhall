@@ -411,7 +411,7 @@ function SkeletonList({ count = 3 }: { count?: number }) {
 const skeletonStyles = StyleSheet.create({
   base: { backgroundColor: COLORS.stone200, borderRadius: rs.s(8) },
   list: { padding: rs.s(16) },
-  card: { backgroundColor: COLORS.cardBg, borderRadius: rs.s(12), padding: rs.s(16), marginBottom: rs.s(12), borderWidth: 1, borderColor: COLORS.stone200 },
+  card: { backgroundColor: COLORS.cardBg, borderRadius: rs.s(16), padding: rs.s(16), marginBottom: rs.s(12), borderWidth: 1, borderColor: COLORS.stone200 },
   header: { flexDirection: 'row', alignItems: 'center', marginBottom: rs.s(12) },
   icon: { width: rs.s(40), height: rs.s(40), borderRadius: rs.s(8), marginRight: rs.s(12) },
   textGroup: { flex: 1 },
@@ -462,7 +462,7 @@ const errorStyles = StyleSheet.create({
   container: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: rs.s(32) },
   icon: { fontSize: rs.font(48), marginBottom: rs.s(16) },
   title: { fontSize: rs.font(16), color: COLORS.red700, textAlign: 'center', marginBottom: rs.s(24) },
-  retryBtn: { backgroundColor: COLORS.purple600, flexDirection: 'row', alignItems: 'center', gap: rs.s(8), paddingHorizontal: rs.s(24), paddingVertical: rs.s(12), borderRadius: rs.s(8) },
+  retryBtn: { minHeight: 44, backgroundColor: COLORS.purple600, flexDirection: 'row', alignItems: 'center', gap: rs.s(8), paddingHorizontal: rs.s(24), paddingVertical: rs.s(12), borderRadius: rs.s(12) },
   retryText: { color: COLORS.white, fontWeight: '600' },
 });
 
@@ -808,7 +808,7 @@ const cardStyles = StyleSheet.create({
   storefrontCard: { width: '48%', backgroundColor: COLORS.cardBg, borderWidth: 1, borderColor: COLORS.orange200, borderRadius: rs.s(12), padding: rs.s(12), marginBottom: rs.s(8), position: 'relative' },
   storeIcon: { fontSize: rs.font(24), marginBottom: rs.s(4) },
   storeName: { fontSize: rs.font(14), fontWeight: 'bold', color: COLORS.stone900 },
-  storeDesc: { fontSize: rs.font(10), color: COLORS.stone500, marginTop: rs.s(2) },
+  storeDesc: { fontSize: rs.font(12), color: COLORS.stone500, marginTop: rs.s(2) },
   storeCategory: { fontSize: rs.font(9), color: COLORS.orange600, marginTop: rs.s(4), fontWeight: 'bold' },
 
   // Coupon
@@ -818,7 +818,7 @@ const cardStyles = StyleSheet.create({
   couponDiscount: { fontSize: rs.font(18), fontWeight: '900', color: COLORS.amber600 },
   couponContent: { flex: 1 },
   couponTitle: { fontSize: rs.font(14), fontWeight: 'bold', color: COLORS.stone900 },
-  couponDesc: { fontSize: rs.font(11), color: COLORS.stone500, marginTop: rs.s(2) },
+  couponDesc: { fontSize: rs.font(12), color: COLORS.stone500, marginTop: rs.s(2) },
   expiredText: { fontSize: rs.font(10), color: COLORS.red500, marginTop: rs.s(4), fontWeight: 'bold' },
   expiresText: { fontSize: rs.font(10), color: COLORS.amber600, marginTop: rs.s(4) },
 
@@ -833,7 +833,7 @@ const cardStyles = StyleSheet.create({
   serviceCard: { width: '48%', backgroundColor: COLORS.cardBg, borderWidth: 1, borderColor: COLORS.green200, borderRadius: rs.s(12), padding: rs.s(12), marginBottom: rs.s(8), position: 'relative' },
   serviceCategory: { fontSize: rs.font(9), fontWeight: 'bold', color: COLORS.green700, textTransform: 'uppercase', marginBottom: rs.s(4) },
   serviceTitle: { fontSize: rs.font(14), fontWeight: 'bold', color: COLORS.stone900 },
-  serviceDesc: { fontSize: rs.font(10), color: COLORS.stone500, marginTop: rs.s(2) },
+  serviceDesc: { fontSize: rs.font(12), color: COLORS.stone500, marginTop: rs.s(2) },
   serviceArea: { fontSize: rs.font(10), color: COLORS.stone600, marginTop: rs.s(4) },
 });
 
@@ -878,7 +878,7 @@ function MailboxEntryConfirmation({ onEnter }: { onEnter: () => void }) {
 
 const entryStyles = StyleSheet.create({
   container: { flex: 1, padding: rs.s(24), justifyContent: 'center' },
-  card: { backgroundColor: COLORS.cardBg, borderRadius: rs.s(24), padding: rs.s(24), borderWidth: 2, borderColor: COLORS.amber300 },
+  card: { backgroundColor: COLORS.cardBg, borderRadius: rs.s(16), padding: rs.s(16), borderWidth: 2, borderColor: COLORS.amber300 },
   icon: { fontSize: rs.font(48), textAlign: 'center', marginBottom: rs.s(12) },
   title: { fontSize: rs.font(24), fontWeight: '900', color: COLORS.amber900, textAlign: 'center' },
   subtitle: { fontSize: rs.font(14), color: COLORS.amber700, textAlign: 'center', marginTop: rs.s(8) },
@@ -888,9 +888,9 @@ const entryStyles = StyleSheet.create({
   bold: { fontWeight: 'bold' },
   blueBox: { backgroundColor: COLORS.blue50, borderRadius: rs.s(8), padding: rs.s(12), marginTop: rs.s(12), borderWidth: 1, borderColor: COLORS.blue200 },
   blueText: { fontSize: rs.font(11), color: COLORS.blue800, lineHeight: rs.font(16) },
-  enterButton: { backgroundColor: COLORS.amber600, borderRadius: rs.s(12), paddingVertical: rs.s(16), marginTop: rs.s(20) },
+  enterButton: { minHeight: 44, backgroundColor: COLORS.amber600, borderRadius: rs.s(12), paddingVertical: rs.s(16), marginTop: rs.s(20) },
   enterButtonText: { fontSize: rs.font(18), fontWeight: 'bold', color: COLORS.white, textAlign: 'center' },
-  footer: { fontSize: rs.font(10), color: COLORS.stone500, textAlign: 'center', marginTop: rs.s(16) },
+  footer: { fontSize: rs.font(12), color: COLORS.stone500, textAlign: 'center', marginTop: rs.s(16) },
 });
 
 // ============================================================================
