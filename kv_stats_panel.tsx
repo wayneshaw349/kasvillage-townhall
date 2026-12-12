@@ -33,7 +33,7 @@ export function kvPnl(revUsd30: number, c: Costs) {
   // size the opportunity, never a number to plan costs on.
   const bullCeiling = revUsd30 * 3 * 1.5 * (1 - cogs) - monthly;
   const breakEvenRev = cogs < 1 ? monthly / (1 - cogs) : Infinity;
-  const band = Math.max(monthly * 0.05, 1);
+  const band = monthly > 0 ? monthly * 0.05 : 0; // KV_PNL_FIX: with no costs entered, any sale is profit
   const state: 'green' | 'black' | 'red' = expected > band ? 'green' : expected < -band ? 'red' : 'black';
   const ratio = breakEvenRev > 0 && isFinite(breakEvenRev) ? Math.min(revUsd30 / breakEvenRev, 2) : (revUsd30 > 0 ? 2 : 0); // 1.0 = break-even
   return { cogs, monthly, expected, floor, recessionFloor, winterFloor, bullCeiling, breakEvenRev, state, ratio };
@@ -253,7 +253,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
               <View style={{ flexDirection: 'row', marginBottom: 4 }}>
                 {tile(sales ? String(sales.deals) : '-', 'Completed sales', '#4ade80', 'sales')}
                 {tile(sales ? (sm ? '•••' : kasTxt(sales.kasIn)) : '-', 'Received', '#4ade80', 'sales')}
-                {tile(P.state === 'green' ? 'Profit' : P.state === 'red' ? 'Loss' : 'Even', 'Profit health', P.state === 'green' ? '#4ade80' : P.state === 'red' ? '#ef4444' : '#e9e2d0', 'profit')}
+                {tile(P.state === 'green' ? 'Profit' : P.state === 'red' ? 'Loss' : 'Even', 'Making money?', P.state === 'green' ? '#4ade80' : P.state === 'red' ? '#ef4444' : '#e9e2d0', 'profit')}
                 {tile(circ && circ.n > 0 ? Math.round(circ.pct * 100) + '%' : '-', 'Stayed in village', C.pink, 'circ')}
               </View>
             );
@@ -292,14 +292,14 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
           )}
           </Fold>
           {/* KV_PNL: profit health bar */}
-          <Fold id="profit" title="💹 PROFIT HEALTH (30-day)" summary="tap to open">
+          <Fold id="profit" title="💹 AM I MAKING MONEY? (30 days)" summary="tap to open">
           {(() => {
             let usdPer = 0; try { const p: any = require('./kas_price_feed').getKasPrice(); usdPer = Number((p && (p.usd || p.price || p.usdPerKas)) || 0); } catch {}
             const revUsd = usdPer > 0 ? rev30 * usdPer : 0;
             const P = kvPnl(revUsd, costs);
             const col = P.state === 'green' ? '#4ade80' : P.state === 'red' ? '#ef4444' : '#e9e2d0'; // KV_TERM
             const fill = P.state === 'green' ? C.green : P.state === 'red' ? '#ef4444' : '#e9e2d0'; // KV_TERM
-            const usd = (n: number) => (sm ? '$•••' : (n < 0 ? '-$' : '$') + Math.abs(n).toFixed(0));
+            const usd = (n: number) => (sm ? '$•••' : (n < 0 ? '-$' : '$') + (Math.abs(n) < 100 ? Math.abs(n).toFixed(2) : Math.abs(n).toFixed(0))); // KV_PNL_FIX: small sales show cents
             const field = (k: keyof Costs, label: string, hint: string) => (
               <View key={k} style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
                 <Text style={{ color: '#b8ab92', fontSize: 12, flex: 1 }}>{label}<Text style={{ fontSize: 10 }}>{'  ' + hint}</Text></Text>
@@ -310,24 +310,23 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
             return (
               <View style={{ backgroundColor: '#12100c', borderRadius: 10, padding: 12, marginTop: 4, borderWidth: 1, borderColor: '#4a3f2e' }}>{/* KV_TERM: earthy screen */}
                 <Text style={{ color: C.pink, fontFamily: 'monospace', fontSize: 10, marginBottom: 2 }}>▮ KV·TERM — PROFIT</Text>
-                <Text style={{ color: C.pink, fontWeight: 'bold', fontSize: 14 }}>💹 PROFIT HEALTH (30-day)</Text>
                 <View style={{ height: 14, borderRadius: 7, backgroundColor: '#2a241c', marginTop: 10, overflow: 'hidden' }}>
                   <View style={{ width: Math.max(4, Math.min(100, P.ratio * 50)) + '%', height: '100%', backgroundColor: fill, borderRightWidth: P.state === 'black' ? 2 : 0, borderRightColor: '#1c1917' } as any} />
                   <View style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 2, backgroundColor: C.pink }} />{/* pink break-even line */}
                 </View>
-                <Text style={{ color: '#a39a86', fontSize: 11, marginTop: 3, textAlign: 'center' }}>red = loss · pink line = break-even · green = profit</Text>
+                <Text style={{ color: '#a39a86', fontSize: 11, marginTop: 3, textAlign: 'center' }}>red = losing money · pink line = even · green = making money</Text>
                 {usdPer <= 0 ? <Text style={{ color: '#D4AF37', fontSize: 11, marginTop: 6 }}>KAS price not loaded yet - open the Dashboard once, then re-derive.</Text> : null}
                 <Text style={{ color: col, fontWeight: 'bold', fontSize: 15, marginTop: 8 }}>
-                  {P.state === 'green' ? 'Profitable' : P.state === 'red' ? 'Running at a loss' : 'Break-even'}: {usd(P.expected)}/mo
+                  {P.state === 'green' ? 'Making money' : P.state === 'red' ? 'Losing money' : 'Even'}: {usd(P.expected)}/mo
                 </Text>
-                <Text style={{ color: '#e9e2d0', fontSize: 12, marginTop: 4 }}>Verified revenue (30d): {usd(revUsd)} · costs {usd(P.monthly)}/mo{P.cogs ? ' + ' + Math.round(P.cogs * 100) + '% goods' : ''}</Text>
-                <Text style={{ color: P.recessionFloor >= 0 ? '#4ade80' : '#ef4444', fontSize: 12, marginTop: 2 }}>Recession floor (sales −15%, USD-priced goods): {usd(P.recessionFloor)}/mo</Text>
-                <Text style={{ color: P.winterFloor >= 0 ? '#4ade80' : '#ef4444', fontSize: 12, marginTop: 2, fontWeight: 'bold' }}>Crypto-winter floor (KAS −85% + sales −15%): {usd(P.winterFloor)}/mo ← standard case</Text>
-                <Text style={{ color: '#3d4a8a', fontSize: 12, marginTop: 2 }}>Bull ceiling (KAS ×3, sales +50%): {usd(P.bullCeiling)}/mo — possibility, not a plan</Text>
-                <Text style={{ color: C.mut, fontSize: 11, marginTop: 2 }}>Anchored to history: alt bears drop 85–90% from ATH; 2008–09 retail fell ~12%; mid-cycle bulls ran ~3–4×. Plan costs on the winter floor; let the bull surprise you.</Text>
-                <Text style={{ color: '#a39a86', fontSize: 12, marginTop: 2 }}>Break-even needs {isFinite(P.breakEvenRev) ? usd(P.breakEvenRev) : '—'}/mo in sales</Text>
+                <Text style={{ color: '#e9e2d0', fontSize: 12, marginTop: 4 }}>Sales (30 days): {sm ? '•••' : rev30.toFixed(2) + ' KAS'} ≈ {usd(revUsd)} · your costs {usd(P.monthly)}/mo{P.cogs ? ' + ' + Math.round(P.cogs * 100) + '% for goods' : ''}</Text>
+                <Text style={{ color: P.recessionFloor >= 0 ? '#4ade80' : '#ef4444', fontSize: 12, marginTop: 2 }}>If shoppers spend 15% less: {usd(P.recessionFloor)}/mo</Text>
+                <Text style={{ color: P.winterFloor >= 0 ? '#4ade80' : '#ef4444', fontSize: 12, marginTop: 2, fontWeight: 'bold' }}>If KAS also crashes 85% (plan for this): {usd(P.winterFloor)}/mo</Text>
+                <Text style={{ color: '#3d4a8a', fontSize: 12, marginTop: 2 }}>If KAS triples and sales grow 50%: {usd(P.bullCeiling)}/mo (nice, but don't count on it)</Text>
+                <Text style={{ color: C.mut, fontSize: 11, marginTop: 2 }}>Why these numbers: crypto prices have crashed 85–90% before, and shoppers spent about 12% less in 2008. Plan your costs for the bad case.</Text>
+                <Text style={{ color: '#a39a86', fontSize: 12, marginTop: 2 }}>{P.monthly > 0 ? 'To break even you need ' + (isFinite(P.breakEvenRev) ? usd(P.breakEvenRev) : '—') + '/mo in sales' : 'Add your costs below to see what you need to sell to break even.'}</Text>
                 <TouchableOpacity onPress={() => setEditCosts(!editCosts)} style={{ marginTop: 8 }}>
-                  <Text style={{ color: '#3d4a8a', fontSize: 12 }}>{editCosts ? '▼ Hide my costs' : '▶ Enter my costs (USD, stays on this phone)'}</Text>
+                  <Text style={{ color: '#3d4a8a', fontSize: 12 }}>{editCosts ? '▼ Hide my costs' : '▶ Add my costs (USD, stays on this phone)'}</Text>
                 </TouchableOpacity>
                 {editCosts ? (
                   <View>
