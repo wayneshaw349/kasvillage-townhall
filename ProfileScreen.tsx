@@ -358,7 +358,7 @@ const RetirePledgeCard: React.FC = () => {
   return (
     <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: alarms.length ? '#7f1d1d' : '#333' }}>
       <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
-        <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Retirement canary' : '\uD83D\uDEE1 Key early warning')}</Text>
+        <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Tripwire coins' : '\uD83D\uDEE1 Key early warning')}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
       {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a burglar alarm for your wallet: tells you if someone else spends your coins.</Text>}
@@ -371,7 +371,7 @@ const RetirePledgeCard: React.FC = () => {
           </Text>
           {tw?.error ? <Text style={{ color: '#888', fontSize: 11, marginTop: 6 }}>{'Could not reach the chain (' + tw.error + ').'}</Text>
             : alarms.length ? (<View style={{ backgroundColor: '#331d1d', borderRadius: 8, padding: 8, marginTop: 8 }}>
-              <Text style={{ color: '#e06c5a', fontSize: 12, fontWeight: '700' }}>{live ? 'The canary moved.' : alarms.length + ' payment' + (alarms.length === 1 ? '' : 's') + ' left WITHOUT your secret knock.'}</Text>
+              <Text style={{ color: '#e06c5a', fontSize: 12, fontWeight: '700' }}>{live ? 'The tripwire coins moved.' : alarms.length + ' payment' + (alarms.length === 1 ? '' : 's') + ' left WITHOUT your secret knock.'}</Text>
               <Text style={{ color: '#caa', fontSize: 11, marginTop: 3 }}>{(live ? 'You promised these coins would never move. This is proof your old key was stolen.\n' : 'Did you send it from another phone or app? Tap This was me. If not, someone has your key - switch to a new one.\n') + alarms.map((a: any) => '\u2022 ' + a.txId.slice(0, 16) + '\u2026').join('\n')}</Text>
               <TouchableOpacity onPress={async () => { // KV_BREAK + KV_BREAK_CHECK: rule out the innocent explanations first
                 const RPc = require('./kv_retire_pledge');

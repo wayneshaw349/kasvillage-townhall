@@ -10,11 +10,11 @@ export interface KvShield { id: string; icon: string; name: string; on: boolean;
 /** Pure: build the shield list from status flags. */
 export function kvShields(st: { backup: boolean; seed: boolean; anchor: boolean; quantum: boolean; watching: boolean; pledged: boolean }): KvShield[] {
   return [
-    { id: 'backup', icon: '💾', name: 'Main key backup (QR cards)', on: st.backup, protects: 'Lost phone: brings back your identity and main address.', todo: 'Profile → Security & Backup' },
+    { id: 'backup', icon: '💾', name: 'Main key backup (QR cards)', on: st.backup, protects: 'Lost phone: brings back your identity and main address.', todo: 'Profile → Backup & savings' },
     { id: 'two-backups', icon: '🗝', name: 'Money seed card', on: st.seed, protects: 'Lost phone: brings back your hidden addresses (where your money is).', todo: 'Receive → Money seed' },
     { id: 'anchor', icon: '⚓', name: 'Identity anchor', on: st.anchor, protects: 'Someone pretending to be you: a dated proof (also saved in Bitcoin) that you were first.', todo: 'Receive → Anchor identity' },
     { id: 'quantum', icon: '🛡', name: 'Quantum-safe key', on: st.quantum, protects: 'Future quantum computers: lets you move your identity to a safer key.', todo: 'Profile → Identity Proof Kit' },
-    { id: 'retire', icon: '🐤', name: st.pledged ? 'Retirement canary' : 'Key early warning', on: st.pledged || st.watching, protects: st.pledged ? 'A stolen old key: if the canary coins move, you have dated proof it was not you.' : 'A stolen key: warns you if your main address spends without you.', todo: 'Profile → ' + (st.pledged ? 'Retirement canary' : 'Key early warning') },
+    { id: 'retire', icon: '🐤', name: st.pledged ? 'Tripwire coins' : 'Key early warning', on: st.pledged || st.watching, protects: st.pledged ? 'A stolen old key: if the tripwire coins move, you have dated proof it was not you.' : 'A stolen key: warns you if your main address spends without you.', todo: 'Profile → ' + (st.pledged ? 'Retirement canary' : 'Key early warning') },
     { id: 'send', icon: '🎯', name: 'Look-alike address check', on: true, protects: 'Fake look-alike addresses: warns you before you pay one.', todo: 'Always on (Send → Preview)' },
   ];
 }

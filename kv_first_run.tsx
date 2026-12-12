@@ -51,7 +51,7 @@ export const FirstRunChecklist: React.FC<{ onProfile?: () => void; onReceive?: (
   useEffect(() => { refresh(); const t = setInterval(refresh, 20000); return () => clearInterval(t); }, [refresh]);
   if (hidden || !st) return null;
   const items: Array<{ done: boolean; title: string; where: string; go?: () => void; why: string; canSay?: boolean }> = [
-    { done: st.backup, title: 'Back up your main key (QR cards)', where: 'Profile → Security & Backup', go: onProfile, why: 'Restores your identity and your MAIN address. It does NOT restore hidden addresses - the money seed card does that.', canSay: true },
+    { done: st.backup, title: 'Back up your main key (QR cards)', where: 'Profile → Backup & savings', go: onProfile, why: 'Restores your identity and your MAIN address. It does NOT restore hidden addresses - the money seed card does that.', canSay: true },
     { done: st.seed, title: 'Set up your money seed card', where: 'Receive → Money seed', go: onReceive, why: 'Your hidden addresses (where your money lives) come from this card. Keep it with your QR cards - you need both.' },
     { done: st.anchor, title: 'Anchor your identity', where: 'Receive → Anchor identity', go: onReceive, why: 'A dated, on-chain proof that this identity is yours.' },
     { done: st.quantum, title: 'Commit your quantum-safe key', where: 'Profile → Identity Proof Kit', go: onProfile, why: 'Lets you hand your identity to a quantum-safe key later.' },
