@@ -174,3 +174,71 @@ export function tagsFromHtml(html: string): string[] {
   for (const raw of m[1].split(',')) { const t = raw.trim().toLowerCase().replace(/[^a-z0-9 -]/g, '').replace(/\s+/g, ' ').slice(0, 20); if (t.length >= 2 && out.indexOf(t) < 0 && (!scan || scan(t).ok !== false)) out.push(t); }
   return out.slice(0, 8);
 }
+
+// KV_WEBPAGE: a starter WEB PAGE - same rules as a game (one file, art in code, no internet, no pictures).
+export const KV_WEBPAGE_TEMPLATE = `<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mama Ada Kitchen</title>
+<meta name="kv-tags" content="website, food, local">
+<style>
+:root{--bg:#fbf7f0;--ink:#2a2118;--accent:#c2410c;--soft:#f3e6d3;--line:#e2d3bd}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+nav{position:sticky;top:0;display:flex;gap:6px;overflow-x:auto;padding:10px 16px;background:var(--ink);z-index:2}
+nav a{color:#fbf7f0;text-decoration:none;font-weight:700;font-size:14px;padding:8px 12px;border-radius:999px;white-space:nowrap}
+nav a:active{background:var(--accent)}
+header{position:relative;height:230px;overflow:hidden}
+header canvas{position:absolute;inset:0;width:100%;height:100%}
+header div{position:absolute;left:16px;right:16px;bottom:18px;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.5)}
+h1{margin:0;font-size:34px;line-height:1.05}header p{margin:6px 0 0;font-size:15px}
+section{padding:22px 16px;border-bottom:1px solid var(--line)}
+h2{margin:0 0 10px;font-size:22px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px dashed var(--line)}
+.row b{font-weight:700}.row span{color:var(--accent);font-weight:800;white-space:nowrap}
+.small{color:#7a6a58;font-size:14px}
+.card{background:var(--soft);border-radius:14px;padding:14px;margin-top:10px}
+button{font:inherit;font-weight:800;background:var(--accent);color:#fff;border:0;border-radius:12px;padding:14px;width:100%;margin-top:12px}
+footer{padding:22px 16px 40px;text-align:center;color:#7a6a58;font-size:13px}
+</style></head><body>
+<nav><a href="#menu">Menu</a><a href="#about">About</a><a href="#hours">Hours</a><a href="#contact">Contact</a></nav>
+<header><canvas id="sky"></canvas><div><h1>Mama Ada Kitchen</h1><p>Home cooking, made fresh every morning.</p></div></header>
+
+<section id="menu"><h2>Menu</h2>
+<div class="row"><b>Jollof rice &amp; chicken</b><span>12 KAS</span></div>
+<div class="row"><b>Egusi soup &amp; pounded yam</b><span>14 KAS</span></div>
+<div class="row"><b>Fried plantain</b><span>4 KAS</span></div>
+<div class="row"><b>Zobo drink</b><span>3 KAS</span></div>
+<p class="small">Sample menu - change it to yours.</p></section>
+
+<section id="about"><h2>About us</h2>
+<p>A family kitchen in the village. Every pot is cooked the way grandma taught us.</p>
+<div class="card"><b>Today's special:</b> <span id="special"></span></div></section>
+
+<section id="hours"><h2>Hours</h2>
+<div class="row"><b>Mon - Fri</b><span>8am - 7pm</span></div>
+<div class="row"><b>Saturday</b><span>9am - 5pm</span></div>
+<div class="row"><b>Sunday</b><span>Closed</span></div>
+<p class="small" id="open"></p></section>
+
+<section id="contact"><h2>Find us</h2>
+<p>12 Market Road, next to the blue gate.<br>Pay in the wallet: Pay Nearby, then scan our counter QR.</p>
+<button id="like">Like this page</button><p class="small" id="likes"></p></section>
+<footer>Made in KasVillage - one file, drawn in code.</footer>
+
+<script>
+// KasVillage web page starter: one file, art drawn in code, no network, no pictures.
+var c=document.getElementById('sky'),x=c.getContext('2d');
+function draw(){var W=c.width=c.clientWidth*2,H=c.height=c.clientHeight*2;
+var g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,'#f59e0b');g.addColorStop(1,'#c2410c');x.fillStyle=g;x.fillRect(0,0,W,H);
+x.fillStyle='rgba(255,240,200,.9)';x.beginPath();x.arc(W*.78,H*.3,H*.16,0,7);x.fill();
+var s=7;for(var i=0;i<26;i++){s=s*16807%2147483647;var px=(s%1000)/1000*W,h=H*(.25+((s>>3)%100)/400);
+x.fillStyle='rgba(60,25,10,'+(.35+((s>>5)%40)/100)+')';x.fillRect(px,H-h,W*.07,h);}
+x.fillStyle='#3b1a0a';x.fillRect(0,H*.88,W,H*.12);}
+addEventListener('resize',draw);draw();
+var sp=['Pepper soup','Moi moi','Suya plate','Ofada rice'];
+document.getElementById('special').textContent=sp[new Date().getDay()%sp.length];
+var d=new Date(),h=d.getHours(),day=d.getDay(),open=day>0&&(day<6?h>=8&&h<19:h>=9&&h<17);
+document.getElementById('open').textContent=open?'Open now':'Closed right now';
+var n=0;try{n=+localStorage.getItem('likes')||0}catch(e){}
+function show(){document.getElementById('likes').textContent=n?('You liked this '+n+' time'+(n>1?'s':'')):''}show();
+document.getElementById('like').onclick=function(){n++;try{localStorage.setItem('likes',n)}catch(e){}show()};
+</script></body></html>`;

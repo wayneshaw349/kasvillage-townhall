@@ -1008,6 +1008,7 @@ const KvChainGamePublish: React.FC = () => {
   // KV_DEV_ONBOARD: pick file / paste / link / template -> auto name -> checks -> test run -> PUBLISH & LIST
   const [gprog, setGprog] = useState<any>(null);
   const [preview, setPreview] = useState<any>(null);
+  useEffect(() => { (globalThis as any).__kvPreview = setPreview; return () => { if ((globalThis as any).__kvPreview === setPreview) (globalThis as any).__kvPreview = null; }; }, []); // KV_MAKE_PICKER: starters can open the real player
   const [guideOpen, setGuideOpen] = useState(false);
   const [openBook, setOpenBook] = useState<string | null>(null);
   const [myMeta, setMyMeta] = useState<any>({});
@@ -4613,7 +4614,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           {['brand', 'layout', 'fonts', 'items', 'coupons', 'dapps', 'academic', 'preview'].map(view => ( /* KV_NO_PAGE_TAB: custom HTML page removed for launch - stores are wallet-drawn */
             <TabButton
               key={view}
-              label={({ brand: '1 Brand', layout: '2 Layout', fonts: '3 Fonts', items: '4 Items', coupons: '5 Coupons', dapps: '🎮 Games & DApps', academic: '📚 Research', preview: '👁 Preview' } as any)[view] || view /* KV_WS_UI: numbered setup steps */}
+              label={({ brand: '1 Brand', layout: '2 Layout', fonts: '3 Fonts', items: '4 Items', coupons: '5 Coupons', dapps: '🌐 Sites, DApps & Games', academic: '📚 Research', preview: '👁 Preview' } as any)[view] || view /* KV_WS_UI: numbered setup steps */}
               active={activeView === view}
               onPress={() => setActiveView(view)}
             />
@@ -5309,7 +5310,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         
         {/* DApps Tab */}
         {activeView === 'dapps' && (
-          <SectionCard title="DApp & Game Management">
+          <SectionCard title="Websites, DApps & Games">
+            {(() => { const { KvMakePicker } = require('./kv_make_picker'); return <KvMakePicker onCopyDapp={handleCopyTemplate} />; })()}
             {(() => { const { KvPublishChecklist } = require('./kv_publish_checklist'); return <KvPublishChecklist onRunCheck={() => setShowQualityGate(true)} />; })()}
             <KvChainGamePublish />
             <Text style={wsStyles.sectionSubtitle}>
@@ -5477,14 +5479,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             
             {/* KV_SDK_MODULES: one must-have line, textures tip, the rest optional */}
             {(() => { const { KvSdkModules } = require('./kv_sdk_modules'); return <KvSdkModules />; })()}
-            <View style={wsStyles.templateBox}>
-              <Text style={wsStyles.templateTitle}>DApp Template</Text>
-              <Text style={wsStyles.templateSubtitle}>Copy the integration template to start building:</Text>
-              <TouchableOpacity style={wsStyles.copyTemplateBtn} onPress={handleCopyTemplate}>
-                <Code size={rs.s(14)} color={COLORS.purple800} />
-                <Text style={wsStyles.copyTemplateBtnText}>Copy Integration Template</Text>
-              </TouchableOpacity>
-            </View>
           </SectionCard>
         )}
         

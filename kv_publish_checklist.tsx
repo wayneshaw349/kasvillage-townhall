@@ -66,7 +66,7 @@ export const KvPublishChecklist: React.FC<{ onRunCheck?: () => void }> = ({ onRu
     </TouchableOpacity>
   );
   const steps: Array<{ title: string; sub: string; body: React.ReactNode }> = [
-    { title: 'Make your game', sub: 'One .html file, or a no-code Game JSON', body: (<>
+    { title: 'Make it', sub: 'A web page or game: one .html file', body: (<>
       <Text style={{ fontSize: 13, color: '#44403c', lineHeight: 19 }}>{'Your game is ONE .html file with everything inside it - or a no-code Game JSON (see "Publish Game JSON" below).\n\n• It must import at least one KasVillage module, e.g.\n   import { kvFetch } from \'./procedural_sdk\'\n• Draw textures with code: kasvillage_materials (bricks, cobble, wood, metal...). Real photos are not allowed.\n• Use kvFetch() instead of fetch().'}</Text>
       <Btn label={ready.made ? '✓ My game file is ready' : 'My game file is ready'} onPress={() => tick('made')} solid={!ready.made} />
     </>) },
@@ -99,7 +99,7 @@ export const KvPublishChecklist: React.FC<{ onRunCheck?: () => void }> = ({ onRu
   const allDone = done[0] && done[1] && done[2];
   return (
     <View style={{ backgroundColor: '#fff', borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 2, borderColor: allDone ? '#16a34a' : '#D4AF37' }}>
-      <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#1c1917' }}>🛠 Publish a game in 4 steps</Text>
+      <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#1c1917' }}>🛠 Publish in 4 steps</Text>
       <Text style={{ fontSize: 12, color: '#78716c', marginTop: 2 }}>Tap a step to open it. Nothing is spent until step 4.</Text>
       {steps.map((st, n) => {
         const isOpen = shown === n; const d = done[n];
