@@ -1340,6 +1340,23 @@ export function scanDAppCode(code: string, registeredDomains: string[] = []): Sc
     if (/OffscreenCanvas|getContext/.test(line)) { whitelistApplied++; }
   }
 
+  // KV_PIXEL_SMUGGLE: a photo hidden as a big blob of numbers or base64 and then painted pixel by pixel.
+  // Code-drawn textures (loops, noise) never need a huge literal blob, so blob + pixel sink = smuggled picture.
+  {
+    const sink = code.search(/putImageData|new\s+ImageData\s*\(|DataTexture\s*\(|texImage2D\s*\(|createImageBitmap\s*\(|type\s*:\s*['"`]image\//);
+    if (sink >= 0) {
+      const b64 = /['"`][A-Za-z0-9+\/=_-]{4000,}['"`]/.exec(code);
+      const nums = /\[\s*(?:-?\d{1,3}\s*,\s*){3000,}/.exec(code);
+      const hex = /['"`](?:[0-9a-fA-F]{2}){3000,}['"`]/.exec(code);
+      const hit = b64 || nums || hex;
+      if (hit) {
+        const ln = code.slice(0, hit.index).split('\n').length;
+        violations.push({ line: ln, pattern: 'pixel_smuggling', code: hit[0].slice(0, 80) + '…', severity: 'critical' });
+        warnings.push({ line: ln, pattern: 'pixel_smuggling', code: '', note: 'A large data blob is painted into pixels - that is a hidden picture. Draw textures with code (kasvillage_materials) or use the pinned texture library.' });
+      }
+    }
+  }
+
   // SDK IMPORT REQUIREMENT — must use at least one KasVillage module
   const hasSDKImport = REQUIRED_SDK_IMPORTS.some(mod => 
     code.includes("from './" + mod + "'") || code.includes("from '" + mod + "'") ||

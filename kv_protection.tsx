@@ -52,7 +52,7 @@ export const ProtectionCard: React.FC = () => {
             <View style={{ marginLeft: 28, marginTop: 4 }}>
               <Text style={{ color: '#cbd5e1', fontSize: 13, lineHeight: 18 }}>{'Protects against: ' + r.protects}</Text>
               <Text style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>{(r.on ? 'Where: ' : 'Turn it on: ') + r.todo}</Text>
-              <TouchableOpacity onPress={() => { try { require('./kv_guide').kvOpenGuide(r.id); } catch {} }} style={{ marginTop: 6, minHeight: 32, justifyContent: 'center' }}>
+              <TouchableOpacity onPress={() => { try { require('./kv_guide').kvOpenGuide(r.id); } catch {} }} style={{ marginTop: 6, minHeight: 44, justifyContent: 'center' }}>
                 <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>📖 How it works ›</Text>
               </TouchableOpacity>
             </View>
@@ -70,10 +70,10 @@ export const ProtectionCard: React.FC = () => {
             { text: 'Reset - ask me again', style: 'destructive', onPress: () => { EH.kvResetBalanceChoices(); } },
           ]);
         } catch {}
-      }} style={{ marginTop: 12, minHeight: 40, justifyContent: 'center' }}>
+      }} style={{ marginTop: 12, minHeight: 44, justifyContent: 'center' }}>
         <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>🎮 Games that can see your balance ›</Text>
       </TouchableOpacity>
-      <TouchableOpacity onPress={load} style={{ marginTop: 10, alignSelf: 'flex-end', minHeight: 32, justifyContent: 'center' }}>
+      <TouchableOpacity onPress={load} style={{ marginTop: 10, alignSelf: 'flex-end', minHeight: 44, justifyContent: 'center' }}>
         <Text style={{ color: '#64748b', fontSize: 12 }}>↻ Recheck</Text>
       </TouchableOpacity>
     </View>

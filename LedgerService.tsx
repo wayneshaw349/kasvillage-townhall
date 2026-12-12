@@ -80,7 +80,7 @@ export function LedgerService({ onRegister }: { onRegister?: () => void } = {}) 
     <View style={{ backgroundColor: C.card, borderColor: C.border, borderWidth: 1, borderRadius: 12, padding: 14, marginVertical: 8 }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text style={{ color: C.text, fontSize: 16, fontWeight: '700' }}>📒 Ledger Service</Text>
-        <TouchableOpacity onPress={load} disabled={loading}>
+        <TouchableOpacity onPress={load} disabled={loading} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={{ minHeight: 44, justifyContent: 'center' }}>
           <Text style={{ color: C.accent }}>{loading ? '…' : '↻ Refresh'}</Text>
         </TouchableOpacity>
       </View>

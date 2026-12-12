@@ -357,7 +357,7 @@ const RetirePledgeCard: React.FC = () => {
   const live = st?.state === 'live';
   return (
     <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: alarms.length ? '#7f1d1d' : '#333' }}>
-      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
         <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Retirement canary' : '\uD83D\uDEE1 Key early warning')}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
@@ -387,23 +387,23 @@ const RetirePledgeCard: React.FC = () => {
                   { text: 'Cancel', style: 'cancel' },
                   { text: 'Announce', style: 'destructive', onPress: async () => { const r = await require('./kv_retire_pledge').kvBreakPublish(net, alarm0); Alert.alert(r.error ? 'Not sent' : 'Announced', r.error || (r.already ? 'Already announced earlier.' : 'Notice is on the chain (tx ' + String(r.txId).slice(0, 10) + '\u2026).')); } },
                 ]);
-              }} style={{ marginTop: 8, backgroundColor: '#7f1d1d', borderRadius: 8, paddingVertical: 8, alignItems: 'center' }}>
+              }} style={{ marginTop: 8, backgroundColor: '#7f1d1d', borderRadius: 8, paddingVertical: 8, minHeight: 44, justifyContent: 'center', alignItems: 'center' }}>
                 <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Announce break</Text>
               </TouchableOpacity>
               {!live && <TouchableOpacity onPress={async () => { for (const a of alarms) await require('./kv_retire_pledge').kvKnownSendAdd(a.txId); load(); }}
-                style={{ marginTop: 8, borderWidth: 1, borderColor: '#888', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
+                style={{ marginTop: 8, borderWidth: 1, borderColor: '#888', borderRadius: 8, paddingVertical: 7, minHeight: 44, justifyContent: 'center', alignItems: 'center' }}>
                 <Text style={{ color: '#ccc', fontSize: 12 }}>This was me</Text>
               </TouchableOpacity>}
             </View>)
             : <Text style={{ color: '#10B981', fontSize: 12, marginTop: 6 }}>{live ? 'All clear \u2713 the tripwire coins have not moved' : 'All clear \u2713 every payment had your knock'}{' (' + (tw?.checked || 0) + ' checked)'}</Text>}
           <View style={{ flexDirection: 'row', marginTop: 8 }}>
-            <TouchableOpacity onPress={load} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, alignItems: 'center', marginRight: live ? 6 : 0 }}>
+            <TouchableOpacity onPress={load} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, minHeight: 44, justifyContent: 'center', alignItems: 'center', marginRight: live ? 6 : 0 }}>
               <Text style={{ color: '#D4AF37', fontSize: 12 }}>Check now</Text>
             </TouchableOpacity>
             {live && <TouchableOpacity onPress={async () => {
               const t = await require('./kv_retire_pledge').kvPledgeEvidence();
               if (t) { try { await require('react-native').Share.share({ message: t }); } catch {} }
-            }} style={{ flex: 1, borderWidth: 1, borderColor: '#555', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
+            }} style={{ flex: 1, borderWidth: 1, borderColor: '#555', borderRadius: 8, paddingVertical: 7, minHeight: 44, justifyContent: 'center', alignItems: 'center' }}>
               <Text style={{ color: '#ccc', fontSize: 12 }}>Export evidence</Text>
             </TouchableOpacity>}
           </View>
@@ -419,10 +419,10 @@ const IdentityToolsCard: React.FC = () => {
   const [pending, setPending] = React.useState<string>('');
   const net = require('./kv_net').KV_NET as string;
   const share = async (m: string) => { try { await require('react-native').Share.share({ message: m }); } catch {} };
-  const btn = { flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 8, alignItems: 'center' as const };
+  const btn = { flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 8, minHeight: 44, justifyContent: 'center' as const, alignItems: 'center' as const };
   return (
     <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#333' }}>
-      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
         <Text style={{ color: '#D4AF37', fontSize: 14 }}>{'\uD83E\uDEAA Identity Proof Kit'}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
@@ -513,7 +513,7 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
   };
   return (
     <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#333' }}>
-      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+      <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
         <Text style={{ color: '#D4AF37', fontSize: 14 }}>⛓ My Pledges</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
@@ -521,7 +521,7 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
       {open && (rows === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking your pledge addresses…</Text>
         : plErr ? (<View style={{ marginTop: 8 }}>
             <Text style={{ color: '#e06c5a', fontSize: 12 }}>{'Could not read the chain (rate-limited or offline). Your pledges are untouched - nothing reads as gone when the network fails.\n' + plErr}</Text>
-            <TouchableOpacity onPress={load} style={{ marginTop: 8, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
+            <TouchableOpacity onPress={load} style={{ marginTop: 8, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, minHeight: 44, justifyContent: 'center', alignItems: 'center' }}>
               <Text style={{ color: '#D4AF37', fontSize: 12 }}>Try again</Text>
             </TouchableOpacity>
           </View>)
@@ -539,7 +539,7 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
               <Text style={{ color: '#fff', fontSize: 13 }} numberOfLines={1}>{p.label}</Text>
               <Text style={{ color: '#10B981', fontSize: 12 }}>{hidden ? '••• KAS' : (Number(p.sompi) / 1e8).toFixed(2) + ' KAS'}</Text>
             </View>
-            <TouchableOpacity disabled={!!busy} onPress={() => go(p)} style={{ backgroundColor: busy === p.key ? '#444' : '#7f1d1d', borderRadius: 8, paddingVertical: 6, paddingHorizontal: 10 }}>
+            <TouchableOpacity disabled={!!busy} onPress={() => go(p)} style={{ backgroundColor: busy === p.key ? '#444' : '#7f1d1d', borderRadius: 8, paddingVertical: 6, paddingHorizontal: 14, minHeight: 44, justifyContent: 'center' }}>
               <Text style={{ color: '#fff', fontSize: 12 }}>{busy === p.key ? 'Sending…' : 'Reclaim'}</Text>
             </TouchableOpacity>
           </View>
@@ -557,7 +557,7 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
               } catch (e: any) { Alert.alert('Scan failed', String(e?.message || e)); }
             } },
           ], 'plain-text', ''); }}
-          style={{ marginTop: 8, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, alignItems: 'center' }}>
+          style={{ marginTop: 8, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, minHeight: 44, justifyContent: 'center', alignItems: 'center' }}>
           <Text style={{ color: '#D4AF37', fontSize: 12 }}>{'\uD83D\uDD0D Find a removed game\u2019s coins'}</Text>
         </TouchableOpacity>
       ) : null}

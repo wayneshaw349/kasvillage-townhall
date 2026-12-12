@@ -1272,7 +1272,7 @@ const WalletOverview: React.FC<{
       </Text>
       <View style={{ marginTop: 8 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert('All your KAS', 'Everything you hold on the Kaspa chain: free coins, coins locked in deals and coins set aside for IOUs.')}>All your KAS ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('All your KAS', 'Everything you hold on the Kaspa chain: free coins, coins locked in deals and coins set aside for IOUs.')}>All your KAS ⓘ</Text>
           <Text style={{ color: "#D4AF37", fontSize: 13, fontWeight: "bold" }}>{(Number(ds.totalBalanceSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <TouchableOpacity onPress={() => { loadCollat(); setCollatOpen(true); }} style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
@@ -1305,22 +1305,22 @@ const WalletOverview: React.FC<{
           </TouchableOpacity>
         </Modal>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert('Set aside for IOUs', "Coins held back for IOUs you wrote. They never leave your wallet; they are held so you can't spend money you promised, and freed when you pay or cancel.")}>Set aside for IOUs ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Set aside for IOUs', "Coins held back for IOUs you wrote. They never leave your wallet; they are held so you can't spend money you promised, and freed when you pay or cancel.")}>Set aside for IOUs ⓘ</Text>
           <Text style={{ color: "#E67E22", fontSize: 13 }}>{(Number(ds.iouAllocatedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert('You owe (IOUs)', 'What you still owe on IOUs, after subtracting what those same people owe you.')}>You owe (IOUs) ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('You owe (IOUs)', 'What you still owe on IOUs, after subtracting what those same people owe you.')}>You owe (IOUs) ⓘ</Text>
           <Text style={{ color: "#E74C3C", fontSize: 13 }}>{(Number(ds.iousOwedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         {ds.pendingProposals > 0 && (
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert('Deals waiting to start', 'Deals created but not yet accepted by the other person.')}>Deals waiting to start ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Deals waiting to start', 'Deals created but not yet accepted by the other person.')}>Deals waiting to start ⓘ</Text>
           <Text style={{ color: "#F59E0B", fontSize: 13, fontWeight: "bold" }}>{ds.pendingProposals}</Text>
         </View>
         )}
         {ds.acceptedProposals > 0 && (
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert('Deals in progress', 'Deals both sides accepted that are not finished yet.')}>Deals in progress ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Deals in progress', 'Deals both sides accepted that are not finished yet.')}>Deals in progress ⓘ</Text>
           <Text style={{ color: "#10B981", fontSize: 13, fontWeight: "bold" }}>{ds.acceptedProposals}</Text>
         </View>
         )}
@@ -1331,11 +1331,11 @@ const WalletOverview: React.FC<{
         </View>
         <View style={{ height: 1, backgroundColor: "#333", marginVertical: 8 }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert('Owed to you (IOUs)', 'What other people promised to pay you on IOUs you accepted.')}>Owed to you (IOUs) ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Owed to you (IOUs)', 'What other people promised to pay you on IOUs you accepted.')}>Owed to you (IOUs) ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.iousOwedToYouSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert("Coming back from deals", "Your own deposits that come back to you when your deals finish.")}>Coming back from deals ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert("Coming back from deals", "Your own deposits that come back to you when your deals finish.")}>Coming back from deals ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.agreementReturnsSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ height: 1, backgroundColor: "#333", marginVertical: 8 }} />
@@ -1345,11 +1345,11 @@ const WalletOverview: React.FC<{
         </View>
         <View style={{ height: 1, backgroundColor: "#555", marginVertical: 8 }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert("Sent from this app", "Payments you sent with this app on this phone. For every payment in and out, open History.")}>Sent from this app ({ds.sendCount}) ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert("Sent from this app", "Payments you sent with this app on this phone. For every payment in and out, open History.")}>Sent from this app ({ds.sendCount}) ⓘ</Text>
           <Text style={{ color: "#E74C3C", fontSize: 13 }}>-{(Number(ds.totalSentSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }} onPress={() => Alert.alert("Received (logged here)", "Payments this app logged on this phone. Money arriving at your hidden addresses is in your balance and in History even when it is not counted here.")}>Received, logged here ({ds.receiveCount}) ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert("Received (logged here)", "Payments this app logged on this phone. Money arriving at your hidden addresses is in your balance and in History even when it is not counted here.")}>Received, logged here ({ds.receiveCount}) ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.totalReceivedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
       </View>

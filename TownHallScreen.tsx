@@ -941,7 +941,7 @@ const TownHallBackground: React.FC = () => {
 // MAIN COMPONENT
 // ============================================================================
 export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavigateNodeRegister }) => {
-  const [thTab, setThTab] = React.useState<'check' | 'mine' | 'report'>('check'); // KV_TH_UI: three jobs, three tabs
+  const [thTab, setThTab] = React.useState<'check' | 'mine' | 'nodes' | 'report'>('check'); // KV_TH_UI: three jobs, three tabs
   // State
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -1518,8 +1518,8 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         <View style={{ backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: rs.s(14), padding: rs.s(12), marginBottom: rs.s(12) }}>
           <Text style={{ fontSize: rs.font(13), color: COLORS.stone800, lineHeight: rs.font(19) }}>The village's safety desk: check links, people, stores and DApps before you trust them - and get your own work verified.</Text>
           <View style={{ flexDirection: 'row', backgroundColor: '#f5f5f4', borderRadius: rs.s(10), padding: 3, marginTop: rs.s(10) }}>
-            {([['check', '🔍 Check'], ['mine', '🛡 Verify mine'], ['report', '🚨 Report']] as const).map(([k, l]) => (
-              <TouchableOpacity key={k} onPress={() => setThTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), borderRadius: rs.s(8), alignItems: 'center', backgroundColor: thTab === k ? (k === 'report' ? '#b91c1c' : COLORS.amber600) : 'transparent' }}>
+            {([['check', '🔍 Check'], ['mine', '🛡 Mine'], ['nodes', '🖥 Nodes'], ['report', '🚨 Report']] as const).map(([k, l]) => (
+              <TouchableOpacity key={k} onPress={() => setThTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), minHeight: 44, justifyContent: 'center', borderRadius: rs.s(8), alignItems: 'center', backgroundColor: thTab === k ? (k === 'report' ? '#b91c1c' : COLORS.amber600) : 'transparent' }}>
                 <Text style={{ color: thTab === k ? '#fff' : COLORS.stone500, fontWeight: 'bold', fontSize: rs.font(13) }}>{l}</Text>
               </TouchableOpacity>
             ))}
@@ -1922,6 +1922,13 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           </View>
         </View>
         
+        </>) : null}
+        {/* KV_TH_NODES: the ledger service gets its own tab */}
+        {thTab === 'nodes' ? (<>
+        <View style={[styles.card, { marginBottom: rs.s(10) }]}>
+          <Text style={styles.cardTitle}>🖥 Village nodes</Text>
+          <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'Computers that neighbors run to keep the village online. Run one yourself, or see who does. Nodes never hold your money or your keys.'}</Text>
+        </View>
         <LedgerService onRegister={onNavigateNodeRegister} />
         </>) : null}
         {thTab === 'check' ? (
