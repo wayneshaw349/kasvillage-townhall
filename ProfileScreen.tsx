@@ -361,18 +361,18 @@ const RetirePledgeCard: React.FC = () => {
         <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Retirement canary' : '\uD83D\uDEE1 Key early warning')}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
-      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Warns you if someone else spends from your main address.</Text>}
+      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a burglar alarm for your wallet: tells you if someone else spends your coins.</Text>}
       {open && (st === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking\u2026</Text> : (
         <View style={{ marginTop: 8 }}>
           <Text style={{ color: '#aaa', fontSize: 12 }}>
             {live
-              ? 'Retired. ' + (st.canaryKas ? st.canaryKas + ' KAS stay' : 'The coins stay') + ' at your old address as a canary. You will never move them. If they ever move, your old key was stolen - and your pledge, posted earlier, proves it was not you.'
-              : 'Every time YOU spend from your main address, the app adds a secret tag only your seed can make. If coins ever leave without that tag, someone else has your key - you will see a red alarm here.\n\nLater, when you switch to a quantum-safe key, a few coins stay here as a canary. If they ever move, that proves the old key was stolen.'}
+              ? 'Retired. ' + (st.canaryKas ? st.canaryKas + ' KAS stay' : 'The coins stay') + ' at your old address like a tripwire. You promised never to touch them. If they ever move, a thief did it - and your promise, posted earlier, proves it was not you.'
+              : 'Think of a house key and a secret knock.\n\nA thief might copy your key. But only you know the knock. Every time you send coins, this app quietly adds your knock.\n\nIf coins ever leave WITHOUT the knock, it was not you - a red alarm shows up here so you can act fast.\n\nLater, if you switch to a newer, safer key, you leave a few coins behind and promise never to touch them (like a tripwire). If they ever move, that proves a thief did it.'}
           </Text>
           {tw?.error ? <Text style={{ color: '#888', fontSize: 11, marginTop: 6 }}>{'Could not reach the chain (' + tw.error + ').'}</Text>
             : alarms.length ? (<View style={{ backgroundColor: '#331d1d', borderRadius: 8, padding: 8, marginTop: 8 }}>
-              <Text style={{ color: '#e06c5a', fontSize: 12, fontWeight: '700' }}>{live ? 'The canary moved.' : alarms.length + ' spend' + (alarms.length === 1 ? '' : 's') + ' from your key WITHOUT your seed link.'}</Text>
-              <Text style={{ color: '#caa', fontSize: 11, marginTop: 3 }}>{(live ? 'Your pledge said these coins would never move. This is evidence your key was cracked or stolen.\n' : 'If this was you on another phone or app, tap This was me. If not, your key is compromised - retire it.\n') + alarms.map((a: any) => '\u2022 ' + a.txId.slice(0, 16) + '\u2026').join('\n')}</Text>
+              <Text style={{ color: '#e06c5a', fontSize: 12, fontWeight: '700' }}>{live ? 'The canary moved.' : alarms.length + ' payment' + (alarms.length === 1 ? '' : 's') + ' left WITHOUT your secret knock.'}</Text>
+              <Text style={{ color: '#caa', fontSize: 11, marginTop: 3 }}>{(live ? 'You promised these coins would never move. This is proof your old key was stolen.\n' : 'Did you send it from another phone or app? Tap This was me. If not, someone has your key - switch to a new one.\n') + alarms.map((a: any) => '\u2022 ' + a.txId.slice(0, 16) + '\u2026').join('\n')}</Text>
               <TouchableOpacity onPress={async () => { // KV_BREAK + KV_BREAK_CHECK: rule out the innocent explanations first
                 const RPc = require('./kv_retire_pledge');
                 const ck = await RPc.kvBreakCheck(net);
@@ -395,7 +395,7 @@ const RetirePledgeCard: React.FC = () => {
                 <Text style={{ color: '#ccc', fontSize: 12 }}>This was me</Text>
               </TouchableOpacity>}
             </View>)
-            : <Text style={{ color: '#10B981', fontSize: 12, marginTop: 6 }}>{live ? 'All clear \u2713 canary has not moved' : 'All clear \u2713 no strange spends'}{' (' + (tw?.checked || 0) + ' checked)'}</Text>}
+            : <Text style={{ color: '#10B981', fontSize: 12, marginTop: 6 }}>{live ? 'All clear \u2713 the tripwire coins have not moved' : 'All clear \u2713 every payment had your knock'}{' (' + (tw?.checked || 0) + ' checked)'}</Text>}
           <View style={{ flexDirection: 'row', marginTop: 8 }}>
             <TouchableOpacity onPress={load} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, alignItems: 'center', marginRight: live ? 6 : 0 }}>
               <Text style={{ color: '#D4AF37', fontSize: 12 }}>Check now</Text>
@@ -426,9 +426,9 @@ const IdentityToolsCard: React.FC = () => {
         <Text style={{ color: '#D4AF37', fontSize: 14 }}>{'\uD83E\uDEAA Identity Proof Kit'}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
-      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Prove it is really you if someone doubts it.</Text>}
+      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a security question only you can answer: proves it is really you.</Text>}
       {open && (<View style={{ marginTop: 8 }}>
-        <Text style={{ color: '#aaa', fontSize: 12 }}>{'Someone doubts it\u2019s you? They send you a challenge code. You answer it using your seed - a thief who only has your key cannot.'}</Text>
+        <Text style={{ color: '#aaa', fontSize: 12 }}>{'Like when your bank asks a security question only you know.\n\nSomeone not sure it is really you? They send you a question code. Tap Prove it\u2019s me, paste it, and send back the answer. Only your seed can answer it - a thief with just your key cannot.'}</Text>
         <View style={{ flexDirection: 'row', marginTop: 10 }}>
           <TouchableOpacity style={[btn, { marginRight: 6 }]} onPress={() => {
             require('./kv_prompt').kvPrompt('Prove it\u2019s me', 'Paste the challenge you were sent (starts with KVCH1|).', [
@@ -517,7 +517,7 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
         <Text style={{ color: '#D4AF37', fontSize: 14 }}>⛓ My Pledges</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
-      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Coins you set aside when you published a game. Get them back here.</Text>}
+      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a security deposit: coins you locked when you published a game. Still yours - take them back here.</Text>}
       {open && (rows === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking your pledge addresses…</Text>
         : plErr ? (<View style={{ marginTop: 8 }}>
             <Text style={{ color: '#e06c5a', fontSize: 12 }}>{'Could not read the chain (rate-limited or offline). Your pledges are untouched - nothing reads as gone when the network fails.\n' + plErr}</Text>
