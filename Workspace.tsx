@@ -1760,7 +1760,7 @@ const QualityGateModal: React.FC<QualityGateModalProps> = ({ visible, onClose, o
                       <View style={{ marginTop: rs.s(4) }}>
                         <Text style={{ fontSize: rs.font(11), fontWeight: 'bold', color: COLORS.red800, marginBottom: 4 }}>Violations ({scanResult.violations.length}):</Text>
                         {scanResult.violations.slice(0, 10).map((v: any, i: number) => (
-                          <View key={i} style={{ backgroundColor: '#fff', borderRadius: 8, padding: 8, marginBottom: 4 }}>
+                          <View key={i} style={{ borderWidth: 1, borderColor: '#E7DCCB', backgroundColor: '#fff', borderRadius: 16, padding: 8, marginBottom: 4 }}>
                             <Text style={{ fontSize: rs.font(10), fontWeight: 'bold', color: COLORS.red700 }}>Line {v.line}: {v.pattern}</Text>
                             <Text style={{ fontSize: rs.font(9), fontFamily: 'monospace', color: COLORS.stone500 }} numberOfLines={1}>{v.code}</Text>
                             <Text style={{ fontSize: rs.font(8), color: v.severity === 'critical' ? COLORS.red600 : COLORS.amber600 }}>Severity: {v.severity}</Text>
@@ -3327,13 +3327,13 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
                     </View>
                     <Text style={{ fontSize: 13, color: COLORS.stone600, textAlign: 'center', marginBottom: 12 }}>Open the email you sent. Get the raw source:</Text>
                     <View style={{ backgroundColor: COLORS.stone50, borderRadius: 12, padding: 12, marginBottom: 12, gap: 8 }}>
-                      <View style={{ backgroundColor: '#fff', borderRadius: 8, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Gmail (phone)</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>Open email ? ? ? "Show original" → Copy</Text></View>
-                      <View style={{ backgroundColor: '#fff', borderRadius: 8, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Gmail (computer)</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>Open email ? ? ? "Show original" → Select all → Copy</Text></View>
-                      <View style={{ backgroundColor: '#fff', borderRadius: 8, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Outlook</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>Open email ? ··· ? "View message source" → Copy</Text></View>
-                      <View style={{ backgroundColor: '#fff', borderRadius: 8, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Apple Mail</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>View → Message → Raw Source → Copy</Text></View>
+                      <View style={{ borderWidth: 1, borderColor: '#E7DCCB', backgroundColor: '#fff', borderRadius: 16, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Gmail (phone)</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>Open email ? ? ? "Show original" → Copy</Text></View>
+                      <View style={{ borderWidth: 1, borderColor: '#E7DCCB', backgroundColor: '#fff', borderRadius: 16, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Gmail (computer)</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>Open email ? ? ? "Show original" → Select all → Copy</Text></View>
+                      <View style={{ borderWidth: 1, borderColor: '#E7DCCB', backgroundColor: '#fff', borderRadius: 16, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Outlook</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>Open email ? ··· ? "View message source" → Copy</Text></View>
+                      <View style={{ borderWidth: 1, borderColor: '#E7DCCB', backgroundColor: '#fff', borderRadius: 16, padding: 10 }}><Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone800 }}>✉️ Apple Mail</Text><Text style={{ fontSize: 11, color: COLORS.stone600 }}>View → Message → Raw Source → Copy</Text></View>
                     </View>
                     <Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.stone700, marginBottom: 6 }}>Paste everything here:</Text>
-                    <TextInput style={{ backgroundColor: '#fff', borderWidth: 2, borderColor: rawEmailHeaders.length > 200 ? COLORS.green500 : COLORS.stone300, borderRadius: 12, padding: 12, fontSize: 11, fontFamily: 'monospace', color: COLORS.stone700, minHeight: 100, textAlignVertical: 'top' }} value={rawEmailHeaders} onChangeText={setRawEmailHeaders} placeholder="Paste the full email source here..." placeholderTextColor={COLORS.stone400} multiline />
+                    <TextInput style={{ backgroundColor: '#fff', borderWidth: 2, borderColor: rawEmailHeaders.length > 200 ? COLORS.green500 : COLORS.stone300, borderRadius: 16, padding: 12, fontSize: 11, fontFamily: 'monospace', color: COLORS.stone700, minHeight: 100, textAlignVertical: 'top' }} value={rawEmailHeaders} onChangeText={setRawEmailHeaders} placeholder="Paste the full email source here..." placeholderTextColor={COLORS.stone400} multiline />
                     {rawEmailHeaders.length > 0 && <Text style={{ fontSize: 10, color: rawEmailHeaders.length > 200 ? COLORS.green600 : COLORS.amber600, marginTop: 4 }}>{rawEmailHeaders.length > 200 ? '? ' + rawEmailHeaders.length + ' chars pasted' : '✓ Keep pasting · need the full source'}</Text>}
                     {verificationError ? <Text style={{ fontSize: 11, color: COLORS.red600, marginTop: 8 }}>{verificationError}</Text> : null}
                     {dkimSteps && dkimSteps.length > 0 && (
@@ -3396,7 +3396,7 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
                     <View style={{ backgroundColor: COLORS.blue50, borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: COLORS.blue200 }}>
                       <Text style={{ fontSize: 12, fontWeight: 'bold', color: COLORS.blue800, marginBottom: 4 }}>🎬 Video Explainer (optional)</Text>
                       <Text style={{ fontSize: 10, color: COLORS.blue600, marginBottom: 8 }}>Short video on Instagram/TikTok explaining your research</Text>
-                      <TextInput style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.blue300, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 12, color: COLORS.stone800 }} value={abstractVideoUrl} onChangeText={setAbstractVideoUrl} placeholder="https://instagram.com/reel/..." placeholderTextColor={COLORS.stone400} keyboardType="url" autoCapitalize="none" />
+                      <TextInput style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.blue300, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, fontSize: 12, color: COLORS.stone800 }} value={abstractVideoUrl} onChangeText={setAbstractVideoUrl} placeholder="https://instagram.com/reel/..." placeholderTextColor={COLORS.stone400} keyboardType="url" autoCapitalize="none" />
                     </View>
                     <View style={{ backgroundColor: '#fef3c7', borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#f59e0b' }}>
                       <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#92400e', marginBottom: 4 }}>💬 How should people reach you?</Text>
@@ -3409,7 +3409,7 @@ const AcademicPanel: React.FC<AcademicPanelProps> = ({ visible, onClose }) => {
                           </TouchableOpacity>
                         ))}
                       </View>
-                      {qaChannel ? <TextInput style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#f59e0b', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 12, color: COLORS.stone800, marginTop: 8 }} value={qaHandle} onChangeText={setQaHandle} placeholder={QA_CHANNELS.find(c => c.id === qaChannel)?.placeholder || 'Your handle...'} placeholderTextColor={COLORS.stone400} autoCapitalize="none" /> : null}
+                      {qaChannel ? <TextInput style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#f59e0b', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, fontSize: 12, color: COLORS.stone800, marginTop: 8 }} value={qaHandle} onChangeText={setQaHandle} placeholder={QA_CHANNELS.find(c => c.id === qaChannel)?.placeholder || 'Your handle...'} placeholderTextColor={COLORS.stone400} autoCapitalize="none" /> : null}
                     </View>
                     <View style={{ backgroundColor: COLORS.red50, borderWidth: 1, borderColor: COLORS.red200, borderRadius: 12, padding: 14, marginBottom: 16 }}>
                       <Text style={{ fontSize: 11, fontWeight: 'bold', color: COLORS.red800, marginBottom: 8 }}>Required Attestations</Text>
@@ -5701,7 +5701,7 @@ const wsStyles = StyleSheet.create({
   layoutCard: {
     width: '47%',
     backgroundColor: COLORS.cardBg,
-    borderRadius: rs.s(12),
+    borderRadius: rs.s(16),
     padding: rs.s(12),
     borderWidth: 2,
     borderColor: COLORS.stone200,
@@ -5739,7 +5739,7 @@ const wsStyles = StyleSheet.create({
   fontCard: {
     width: '48%',
     backgroundColor: COLORS.cardBg,
-    borderRadius: rs.s(12),
+    borderRadius: rs.s(16),
     padding: rs.s(12),
     borderWidth: 2,
     borderColor: COLORS.stone100,
@@ -5769,7 +5769,7 @@ const wsStyles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     backgroundColor: COLORS.cardBg,
-    borderRadius: rs.s(12),
+    borderRadius: rs.s(16),
     padding: rs.s(14),
     marginBottom: rs.s(8),
     borderWidth: 1,

@@ -2217,9 +2217,11 @@ const styles = StyleSheet.create({
     marginBottom: rs.s(16),
     shadowColor: COLORS.black,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
+    shadowOpacity: 0.06,
     shadowRadius: 4,
     elevation: 3,
+    borderWidth: 1,
+    borderColor: '#E7DCCB',
   },
   cardTitle: {
     fontSize: rs.font(17),
@@ -2541,6 +2543,8 @@ const styles = StyleSheet.create({
     borderRadius: rs.s(16),
     padding: rs.s(18),
     marginBottom: rs.s(16),
+    borderWidth: 1,
+    borderColor: '#E7DCCB',
   },
   infoTitle: {
     fontSize: rs.font(14),
@@ -2805,9 +2809,11 @@ const styles = StyleSheet.create({
   },
   proofCard: {
     backgroundColor: COLORS.stone50,
-    borderRadius: rs.s(12),
+    borderRadius: rs.s(16),
     padding: rs.s(14),
     marginBottom: rs.s(12),
+    borderWidth: 1,
+    borderColor: '#E7DCCB',
   },
   proofHeader: {
     flexDirection: 'row',

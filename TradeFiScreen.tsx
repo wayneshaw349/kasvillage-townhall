@@ -531,13 +531,15 @@ const styles = StyleSheet.create({
   // Card
   card: {
     backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderRadius: rs(24),
+    borderRadius: rs(16),
     overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.06,
     shadowRadius: 12,
     elevation: 8,
+    borderWidth: 1,
+    borderColor: '#E7DCCB',
   },
   
   // Header
