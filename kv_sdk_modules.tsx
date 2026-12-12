@@ -13,10 +13,10 @@ export const KV_OPTIONAL_MODULES: Array<{ cat: string; mods: string[] }> = [
   { cat: '🖼️ Drawing', mods: ['canvas_renderer', 'ps1_engine', 'ps1_presets', 'board_renderer', 'camera_system', 'shaders', 'skia_adapter', 'detail_engine'] },
   { cat: '🥊 Fighting & controls', mods: ['touch_input', 'parry_system', 'enemy_combos', 'paint_v2'] },
   { cat: '🌍 World', mods: ['environments', 'particles', 'wave_spawner', 'difficulty', 'vagrant_preset', 'world_physics', 'shape_dictionary'] },
-  { cat: '🎵 Sound', mods: ['audio_ui', 'spotify_auth', 'spotify_sync', 'juice'] },
+  { cat: '🎵 Sound', mods: ['audio_ui', 'juice'] },
   { cat: '💎 Items & wallet', mods: ['item_library', 'wallet_bridge'] },
   { cat: '👥 Multiplayer', mods: ['multiplayer', 'tuned_config'] },
-  { cat: '📦 Docs', mods: ['engine_manual', 'sdk_complete_zip'] },
+  { cat: '📦 Docs', mods: ['engine_manual'] },
 ];
 
 const copy = (m: string) => {
