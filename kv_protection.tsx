@@ -10,12 +10,12 @@ export interface KvShield { id: string; icon: string; name: string; on: boolean;
 /** Pure: build the shield list from status flags. */
 export function kvShields(st: { backup: boolean; seed: boolean; anchor: boolean; quantum: boolean; watching: boolean; pledged: boolean }): KvShield[] {
   return [
-    { id: 'backup', icon: '💾', name: 'Main key backup (QR cards)', on: st.backup, protects: 'Losing your phone: restores your identity and main address.', todo: 'Profile → Security & Backup' },
-    { id: 'two-backups', icon: '🗝', name: 'Money seed card', on: st.seed, protects: 'Losing your phone: restores your hidden addresses (your money). Also keeps your money unfindable if your main key is ever cracked.', todo: 'Receive → Money seed' },
-    { id: 'anchor', icon: '⚓', name: 'Identity anchor', on: st.anchor, protects: 'Someone claiming your identity later: a dated on-chain proof, also stamped into Bitcoin, that it was yours first.', todo: 'Receive → Anchor identity' },
-    { id: 'quantum', icon: '🛡', name: 'Quantum-safe key', on: st.quantum, protects: 'Future quantum computers: lets you hand your identity to a quantum-safe key only you committed.', todo: 'Profile → Identity Proof Kit' },
-    { id: 'retire', icon: '🐤', name: st.pledged ? 'Retirement canary' : 'Key early warning', on: st.pledged || st.watching, protects: st.pledged ? 'A stolen retired key: if the canary coins ever move, it was not you - and your phone holds dated proof.' : 'A stolen key: warns you if your main address spends without you.', todo: 'Profile → ' + (st.pledged ? 'Retirement canary' : 'Key early warning') },
-    { id: 'send', icon: '🎯', name: 'Look-alike address check', on: true, protects: 'Address-poisoning scams: warns when an address looks like one you paid but differs in the middle.', todo: 'Always on (Send → Preview)' },
+    { id: 'backup', icon: '💾', name: 'Main key backup (QR cards)', on: st.backup, protects: 'Lost phone: brings back your identity and main address.', todo: 'Profile → Security & Backup' },
+    { id: 'two-backups', icon: '🗝', name: 'Money seed card', on: st.seed, protects: 'Lost phone: brings back your hidden addresses (where your money is).', todo: 'Receive → Money seed' },
+    { id: 'anchor', icon: '⚓', name: 'Identity anchor', on: st.anchor, protects: 'Someone pretending to be you: a dated proof (also saved in Bitcoin) that you were first.', todo: 'Receive → Anchor identity' },
+    { id: 'quantum', icon: '🛡', name: 'Quantum-safe key', on: st.quantum, protects: 'Future quantum computers: lets you move your identity to a safer key.', todo: 'Profile → Identity Proof Kit' },
+    { id: 'retire', icon: '🐤', name: st.pledged ? 'Retirement canary' : 'Key early warning', on: st.pledged || st.watching, protects: st.pledged ? 'A stolen old key: if the canary coins move, you have dated proof it was not you.' : 'A stolen key: warns you if your main address spends without you.', todo: 'Profile → ' + (st.pledged ? 'Retirement canary' : 'Key early warning') },
+    { id: 'send', icon: '🎯', name: 'Look-alike address check', on: true, protects: 'Fake look-alike addresses: warns you before you pay one.', todo: 'Always on (Send → Preview)' },
   ];
 }
 
@@ -40,7 +40,7 @@ export const ProtectionCard: React.FC = () => {
         <Text style={{ color: '#fff', fontSize: 16, fontWeight: 'bold' }}>🛡 Your protection</Text>
         <Text style={{ color: on === rows.length ? '#10B981' : '#D4AF37', fontWeight: 'bold' }}>{on + ' of ' + rows.length + ' on'}</Text>
       </View>
-      <Text style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>Tap a shield to see what it guards against and how to turn it on.</Text>
+      <Text style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>Green ✓ = on. Tap any line to see what it does and how to turn it on.</Text>
       {rows.map((r) => (
         <TouchableOpacity key={r.id + r.name} onPress={() => setOpen(open === r.name ? '' : r.name)} style={{ marginTop: 10, minHeight: 44 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>

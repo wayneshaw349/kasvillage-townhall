@@ -177,35 +177,36 @@ const XpProgressBar: React.FC<{ xp: number }> = ({ xp }) => {
         <View style={[styles.xpBarFill, { width: `${progress}%`, backgroundColor: current.color }]} />
       </View>
       <Text style={styles.xpNextText}>
-        {next.threshold - xp} XP to {next.name}
+        {next.threshold - xp} more XP to reach {next.name}
       </Text>
+      <Text style={[styles.xpNextText, { textAlign: 'left', marginTop: 2 }]}>Earn XP by finishing deals and helping neighbors.</Text>
     </View>
   );
 };
 
 const BayesianCard: React.FC<{ stats: UserStats }> = ({ stats }) => (
   <View style={styles.bayesianCard}>
-    <Text style={styles.cardTitle}>🧠 Bayesian Trust Analysis</Text>
-    <Text style={styles.bayesianSubtitle}>Laplace Smoothing</Text>
+    <Text style={styles.cardTitle}>🤝 Trust score</Text>
+    <Text style={[styles.bayesianSubtitle, { textTransform: 'none' }]}>What others see: how likely your deals end well, from your past deals.</Text>
     
     <View style={styles.bayesianGrid}>
       <View style={styles.bayesianStat}>
         <Text style={styles.bayesianValue}>
-          {stats.p_complete < 0 ? 'N/A' : (stats.p_complete * 100).toFixed(1)}%
+          {stats.p_complete < 0 ? '–' : (stats.p_complete * 100).toFixed(0) + '%'}
         </Text>
-        <Text style={styles.bayesianLabel}>P(Success)</Text>
+        <Text style={styles.bayesianLabel}>End well</Text>
       </View>
       <View style={styles.bayesianStat}>
         <Text style={[styles.bayesianValue, { color: '#F59E0B' }]}>
-          {stats.p_dispute < 0 ? 'N/A' : (stats.p_dispute * 100).toFixed(1)}%
+          {stats.p_dispute < 0 ? '–' : (stats.p_dispute * 100).toFixed(0) + '%'}
         </Text>
-        <Text style={styles.bayesianLabel}>P(Dispute)</Text>
+        <Text style={styles.bayesianLabel}>Disputed</Text>
       </View>
       <View style={styles.bayesianStat}>
         <Text style={[styles.bayesianValue, { color: '#EF4444' }]}>
-          {(stats.p_deadlock < 0 ? 'N/A' : (stats.p_deadlock < 0 ? 'N/A' : (stats.p_deadlock * 100).toFixed(2)))}%
+          {stats.p_deadlock < 0 ? '–' : (stats.p_deadlock * 100).toFixed(0) + '%'}
         </Text>
-        <Text style={styles.bayesianLabel}>P(Deadlock)</Text>
+        <Text style={styles.bayesianLabel}>Unresolved</Text>
       </View>
     </View>
 
@@ -216,7 +217,7 @@ const BayesianCard: React.FC<{ stats: UserStats }> = ({ stats }) => (
     </View>
     
     <Text style={styles.bayesianFooter}>
-      {stats.transactions_completed} samples • Rating: {stats.risk_rating}
+      Based on {stats.transactions_completed} deal{stats.transactions_completed === 1 ? '' : 's'} · {stats.risk_rating}
     </Text>
   </View>
 );
@@ -225,21 +226,21 @@ const StatsGrid: React.FC<{ stats: UserStats }> = ({ stats }) => (
   <View style={styles.statsGrid}>
     <View style={styles.statBox}>
       <Text style={styles.statValue}>{stats.transactions_completed}</Text>
-      <Text style={styles.statLabel}>Transactions</Text>
+      <Text style={styles.statLabel}>Deals</Text>
     </View>
     <View style={styles.statBox}>
       <Text style={styles.statValue}>{stats.successful_completions}</Text>
-      <Text style={styles.statLabel}>Completed</Text>
+      <Text style={styles.statLabel}>Finished</Text>
     </View>
     <View style={styles.statBox}>
       <Text style={[styles.statValue, stats.deadlock_count > 0 && { color: '#EF4444' }]}>
         {stats.deadlock_count}
       </Text>
-      <Text style={styles.statLabel}>Deadlocks</Text>
+      <Text style={styles.statLabel}>Unresolved</Text>
     </View>
     <View style={styles.statBox}>
       <Text style={styles.statValue}>{stats.storefront_count}</Text>
-      <Text style={styles.statLabel}>Storefronts</Text>
+      <Text style={styles.statLabel}>Stores</Text>
     </View>
   </View>
 );
@@ -250,19 +251,19 @@ const CitadelStatus: React.FC<{ traitCount: number }> = ({ traitCount }) => {
   
   return (
     <View style={styles.citadelCard}>
-      <Text style={styles.cardTitle}>🏰 Citadel Status</Text>
+      <Text style={styles.cardTitle}>🏰 What you can do</Text>
       
       <View style={styles.citadelRow}>
         <View style={[styles.citadelBadge, isBuyer && styles.citadelActive]}>
           <Text style={styles.citadelIcon}>🛒</Text>
           <Text style={styles.citadelText}>Resident</Text>
-          <Text style={styles.citadelReq}>{traitCount}/5 traits</Text>
+          <Text style={styles.citadelReq}>{isBuyer ? '✓ Can buy' : traitCount + ' of ' + CITADEL_BUYER_THRESHOLD + ' traits'}</Text>
         </View>
         
         <View style={[styles.citadelBadge, isSeller && styles.citadelActive]}>
           <Text style={styles.citadelIcon}>🛍️</Text>
           <Text style={styles.citadelText}>Passport</Text>
-          <Text style={styles.citadelReq}>{traitCount}/6 traits</Text>
+          <Text style={styles.citadelReq}>{isSeller ? '✓ Can sell' : traitCount + ' of ' + CITADEL_SELLER_THRESHOLD + ' traits'}</Text>
         </View>
       </View>
       
@@ -360,12 +361,13 @@ const RetirePledgeCard: React.FC = () => {
         <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Retirement canary' : '\uD83D\uDEE1 Key early warning')}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
+      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Warns you if someone else spends from your main address.</Text>}
       {open && (st === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking\u2026</Text> : (
         <View style={{ marginTop: 8 }}>
           <Text style={{ color: '#aaa', fontSize: 12 }}>
             {live
-              ? 'Retired. ' + (st.canaryKas ? st.canaryKas + ' KAS stay' : 'The coins stay') + ' at your old address forever as a canary. You will never move them, so if they ever move, the key was cracked or stolen - and your pledge, published first, says so.'
-              : 'Your spends from your main address carry your seed\u2019s hash link. A spend WITHOUT it means someone has your key but not your seed. When you retire this key (Kaspa\u2019s quantum switch), the pledge goes on the chain and the coins left here become the canary.'}
+              ? 'Retired. ' + (st.canaryKas ? st.canaryKas + ' KAS stay' : 'The coins stay') + ' at your old address as a canary. You will never move them. If they ever move, your old key was stolen - and your pledge, posted earlier, proves it was not you.'
+              : 'Every time YOU spend from your main address, the app adds a secret tag only your seed can make. If coins ever leave without that tag, someone else has your key - you will see a red alarm here.\n\nLater, when you switch to a quantum-safe key, a few coins stay here as a canary. If they ever move, that proves the old key was stolen.'}
           </Text>
           {tw?.error ? <Text style={{ color: '#888', fontSize: 11, marginTop: 6 }}>{'Could not reach the chain (' + tw.error + ').'}</Text>
             : alarms.length ? (<View style={{ backgroundColor: '#331d1d', borderRadius: 8, padding: 8, marginTop: 8 }}>
@@ -393,7 +395,7 @@ const RetirePledgeCard: React.FC = () => {
                 <Text style={{ color: '#ccc', fontSize: 12 }}>This was me</Text>
               </TouchableOpacity>}
             </View>)
-            : <Text style={{ color: '#10B981', fontSize: 12, marginTop: 6 }}>{live ? 'Canary untouched \u2713' : 'No unlinked spends \u2713'}{' (' + (tw?.checked || 0) + ' checked)'}</Text>}
+            : <Text style={{ color: '#10B981', fontSize: 12, marginTop: 6 }}>{live ? 'All clear \u2713 canary has not moved' : 'All clear \u2713 no strange spends'}{' (' + (tw?.checked || 0) + ' checked)'}</Text>}
           <View style={{ flexDirection: 'row', marginTop: 8 }}>
             <TouchableOpacity onPress={load} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 7, alignItems: 'center', marginRight: live ? 6 : 0 }}>
               <Text style={{ color: '#D4AF37', fontSize: 12 }}>Check now</Text>
@@ -424,8 +426,9 @@ const IdentityToolsCard: React.FC = () => {
         <Text style={{ color: '#D4AF37', fontSize: 14 }}>{'\uD83E\uDEAA Identity Proof Kit'}</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
+      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Prove it is really you if someone doubts it.</Text>}
       {open && (<View style={{ marginTop: 8 }}>
-        <Text style={{ color: '#aaa', fontSize: 12 }}>{'Someone doubts it\u2019s you? They send a challenge, you answer it with a fresh link from your seed\u2019s hash chain - something a stolen key alone cannot produce.'}</Text>
+        <Text style={{ color: '#aaa', fontSize: 12 }}>{'Someone doubts it\u2019s you? They send you a challenge code. You answer it using your seed - a thief who only has your key cannot.'}</Text>
         <View style={{ flexDirection: 'row', marginTop: 10 }}>
           <TouchableOpacity style={[btn, { marginRight: 6 }]} onPress={() => {
             require('./kv_prompt').kvPrompt('Prove it\u2019s me', 'Paste the challenge you were sent (starts with KVCH1|).', [
@@ -514,6 +517,7 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
         <Text style={{ color: '#D4AF37', fontSize: 14 }}>⛓ My Pledges</Text>
         <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
       </TouchableOpacity>
+      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Coins you set aside when you published a game. Get them back here.</Text>}
       {open && (rows === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking your pledge addresses…</Text>
         : plErr ? (<View style={{ marginTop: 8 }}>
             <Text style={{ color: '#e06c5a', fontSize: 12 }}>{'Could not read the chain (rate-limited or offline). Your pledges are untouched - nothing reads as gone when the network fails.\n' + plErr}</Text>
@@ -990,38 +994,20 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
         {(() => { const { ProtectionCard } = require('./kv_protection'); return <ProtectionCard />; })()}
         {(() => { const { KvGuideModal } = require('./kv_guide'); return <KvGuideModal />; })()}
         {/* KV_RECLAIM */}
-        <MyPledgesCard hidden={__sm} />
-        <RetirePledgeCard />
-        <IdentityToolsCard />
-
-        {/* XP Progress */}
-        <XpProgressBar xp={stats.xp} />
-
-        {/* Bayesian Trust */}
-        <BayesianCard stats={stats} />
-
-        {/* Quick Stats */}
-        <StatsGrid stats={stats} />
-
-        {/* Citadel Status */}
-        <CitadelStatus traitCount={traitCount} />
-
-        {/* Avatar Traits */}
-        {/* Avatar traits hidden - quiz answers */}
 
         {/* Security & Backup */}
         <View style={styles.securityCard}>
-          <Text style={styles.cardTitle}>🔐 Security & Backup</Text>
+          <Text style={styles.cardTitle}>🔐 Backup & savings</Text>
 
           {/* KV_SAVINGS_UI: only the current options - hot wallet backup (pick one) + Savings vault */}
-          <Text style={[styles.seedExportSub, { marginTop: rs(4), marginBottom: rs(6), fontWeight: '700' }]}>HOT WALLET BACKUP - pick one (or both)</Text>
+          <Text style={[styles.seedExportSub, { marginTop: rs(4), marginBottom: rs(6), fontWeight: '700' }]}>IF YOU LOSE THIS PHONE - pick at least one</Text>
           <TouchableOpacity
             style={styles.seedExportButton}
             onPress={() => onNavigateVaultBackup?.()}
           >
             <View style={{ flex: 1 }}>
-              <Text style={styles.seedExportText}>🔐 QR Backup Cards (safest)</Text>
-              <Text style={styles.seedExportSub}>4 cards, any 2 restore THIS wallet. Store them in different places.</Text>
+              <Text style={styles.seedExportText}>🔐 QR backup cards (best)</Text>
+              <Text style={styles.seedExportSub}>4 cards. Any 2 bring this wallet back. Keep them in different places.</Text>
             </View>
           </TouchableOpacity>
           {seedWordsOk && (
@@ -1031,33 +1017,33 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
           >
             <Text style={styles.seedExportIcon}>🗝️</Text>
             <View style={{ flex: 1 }}>
-              <Text style={styles.seedExportText}>Seed Words (mnemonic)</Text>
-              <Text style={styles.seedExportSub}>Your 12 words. Write them by hand - never photograph them.</Text>
+              <Text style={styles.seedExportText}>Seed words</Text>
+              <Text style={styles.seedExportSub}>12 words. Write them on paper. Never take a photo.</Text>
             </View>
             <Text style={styles.seedExportArrow}>›</Text>
           </TouchableOpacity>
           )}
           {!seedWordsOk && (
-            <Text style={[styles.seedExportSub, { marginBottom: rs(6) }]}>This wallet's key does not come from seed words - the QR Backup Cards above (key cards) are its backup. Your money seed card is separate.</Text>
+            <Text style={[styles.seedExportSub, { marginBottom: rs(6) }]}>This wallet has no seed words - the QR backup cards above are its backup. Your money seed card (Receive → Money seed) is a separate backup.</Text>
           )}
           <TouchableOpacity
             style={styles.seedExportButton}
             onPress={() => onNavigateVaultRestore?.()}
           >
             <View style={{ flex: 1 }}>
-              <Text style={styles.seedExportText}>Restore from Cards</Text>
-              <Text style={styles.seedExportSub}>Scan 2 backup cards to bring a wallet back</Text>
+              <Text style={styles.seedExportText}>♻️ Bring a wallet back</Text>
+              <Text style={styles.seedExportSub}>Scan any 2 of your backup cards.</Text>
             </View>
           </TouchableOpacity>
 
-          <Text style={[styles.seedExportSub, { marginTop: rs(12), marginBottom: rs(6), fontWeight: '700' }]}>SAVINGS</Text>
+          <Text style={[styles.seedExportSub, { marginTop: rs(12), marginBottom: rs(6), fontWeight: '700' }]}>PUT MONEY AWAY</Text>
           <TouchableOpacity
             style={styles.seedExportButton}
             onPress={() => onNavigateSavings?.()}
           >
             <View style={{ flex: 1 }}>
               <Text style={styles.seedExportText}>🧾 Savings Vault</Text>
-              <Text style={styles.seedExportSub}>Move KAS into printed QR slips. No keys are kept: the vault is just a tally of what you have and what is spent. Scan a slip to move it back to your hot wallet.</Text>
+              <Text style={styles.seedExportSub}>Print KAS onto QR slips to keep it off your phone. Scan a slip to spend it again.</Text>
               {(() => { const { KvSavingsTally } = require('./SavingsQRScreen'); return <KvSavingsTally style={{ marginTop: rs(6) }} />; })()}
             </View>
           </TouchableOpacity>
@@ -1067,7 +1053,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
           >
             <View style={{ flex: 1 }}>
               <Text style={styles.seedExportText}>{'\uD83D\uDCC4 Paper Wallet'}</Text>
-              <Text style={styles.seedExportSub}>Print KAS to paper - for savings, backup or gifts. Whoever holds the paper can sweep it. Also: check or sweep a paper wallet someone gave you.</Text>
+              <Text style={styles.seedExportSub}>Print KAS on paper to keep or give. Whoever holds the paper can spend it. You can also check or claim one you were given.</Text>
             </View>
           </TouchableOpacity>
           <TouchableOpacity
@@ -1078,8 +1064,8 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
             ])}
           >
             <View style={{ flex: 1 }}>
-              <Text style={styles.seedExportText}>🧊 2-of-2 Cold Wallet (two phones)</Text>
-              <Text style={styles.seedExportSub}>Cold storage you can still send from. Set up on the Dashboard: press FROST (lower right corner).</Text>
+              <Text style={styles.seedExportText}>🧊 Two-phone wallet (cold)</Text>
+              <Text style={styles.seedExportSub}>Both phones must say yes to send. Set up: Dashboard → FROST button (bottom right).</Text>
             </View>
           </TouchableOpacity>
           {hasOldVault ? (
@@ -1099,14 +1085,14 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
 
           {/* Hardware Attestation — Serial Bind */}
           <View style={{ marginTop: rs(12), backgroundColor: '#1A2A3A', borderRadius: rs(12), padding: rs(14), borderWidth: 1, borderColor: '#4A90D9' }}>
-            <Text style={{ color: '#4A90D9', fontSize: rs(14), fontWeight: 'bold', marginBottom: rs(4) }}>🔒 Hardware Bind (bind device to avatar)</Text>
+            <Text style={{ color: '#4A90D9', fontSize: rs(14), fontWeight: 'bold', marginBottom: rs(4) }}>🔒 Tie this wallet to this phone</Text>
             <Text style={{ color: '#AAA', fontSize: rs(11), lineHeight: rs(16), marginBottom: rs(8) }}>
-              Bind this wallet to your physical device. Your serial is NEVER stored or transmitted — only a one-way hash is kept locally on your device.
+              Proves this wallet lives on this phone. Only a scrambled code of the serial number is kept - never the number itself.
             </Text>
             {serialHashed ? (
               <>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Text style={{ color: '#4CAF50', fontSize: rs(13), fontWeight: '600' }}>✓ Device hardware-bound</Text>
+                <Text style={{ color: '#4CAF50', fontSize: rs(13), fontWeight: '600' }}>✓ Tied to this phone</Text>
                 <Text style={{ color: '#666', fontSize: rs(10) }}>{existingSerialHash?.slice(0, 12)}...</Text>
               </View>
 
@@ -1160,9 +1146,30 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
           </View>
         </View>
 
+        {/* KV_PROFILE_UI: identity tools, then your record */}
+        <Text style={{ color: '#888', fontSize: 12, fontWeight: '700', marginHorizontal: 4, marginTop: 8, marginBottom: 6 }}>{'IDENTITY TOOLS (ADVANCED)'}</Text>
+        <MyPledgesCard hidden={__sm} />
+        <RetirePledgeCard />
+        <IdentityToolsCard />
+        <Text style={{ color: '#888', fontSize: 12, fontWeight: '700', marginHorizontal: 4, marginTop: 8, marginBottom: 6 }}>{'YOUR RECORD'}</Text>
+        {/* XP Progress */}
+        <XpProgressBar xp={stats.xp} />
+
+        {/* Bayesian Trust */}
+        <BayesianCard stats={stats} />
+
+        {/* Quick Stats */}
+        <StatsGrid stats={stats} />
+
+        {/* Citadel Status */}
+        <CitadelStatus traitCount={traitCount} />
+
+        {/* Avatar Traits */}
+        {/* Avatar traits hidden - quiz answers */}
+
         {/* Quick Actions */}
         <View style={styles.actionsCard}>
-          <Text style={styles.cardTitle}>⚡ Quick Actions</Text>
+          <Text style={styles.cardTitle}>⚡ More</Text>
           
           <TouchableOpacity 
             style={styles.actionButton}
