@@ -35,12 +35,12 @@ export const ProtectionCard: React.FC = () => {
   if (!rows) return null;
   const on = rows.filter((r) => r.on).length;
   return (
-    <View style={{ backgroundColor: '#0f172a', borderRadius: 14, padding: 14, marginHorizontal: 16, marginBottom: 14, borderWidth: 1, borderColor: on === rows.length ? '#10B981' : '#D4AF37' }}>
+    <View style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginHorizontal: 16, marginBottom: 16, borderWidth: 1, borderColor: '#44403C', borderLeftWidth: 4, borderLeftColor: on === rows.length ? '#10B981' : '#D4AF37' }}>{/* KV_UI card */}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Text style={{ color: '#fff', fontSize: 16, fontWeight: 'bold' }}>🛡 Your protection</Text>
+        <Text style={{ color: '#fff', fontSize: 17, fontWeight: '800' }}>🛡 Your protection</Text>
         <Text style={{ color: on === rows.length ? '#10B981' : '#D4AF37', fontWeight: 'bold' }}>{on + ' of ' + rows.length + ' on'}</Text>
       </View>
-      <Text style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>Green ✓ = on. Tap any line to see what it does and how to turn it on.</Text>
+      <Text style={{ color: '#A8A29E', fontSize: 12, lineHeight: 17, marginTop: 4 }}>Green ✓ = on. Tap any line to see what it does and how to turn it on.</Text>
       {rows.map((r) => (
         <TouchableOpacity key={r.id + r.name} onPress={() => setOpen(open === r.name ? '' : r.name)} style={{ marginTop: 10, minHeight: 44 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -51,7 +51,7 @@ export const ProtectionCard: React.FC = () => {
           {open === r.name ? (
             <View style={{ marginLeft: 28, marginTop: 4 }}>
               <Text style={{ color: '#cbd5e1', fontSize: 13, lineHeight: 18 }}>{'Protects against: ' + r.protects}</Text>
-              <Text style={{ color: '#94a3b8', fontSize: 12, marginTop: 4 }}>{(r.on ? 'Where: ' : 'Turn it on: ') + r.todo}</Text>
+              <Text style={{ color: '#A8A29E', fontSize: 12, lineHeight: 17, marginTop: 4 }}>{(r.on ? 'Where: ' : 'Turn it on: ') + r.todo}</Text>
               <TouchableOpacity onPress={() => { try { require('./kv_guide').kvOpenGuide(r.id); } catch {} }} style={{ marginTop: 6, minHeight: 44, justifyContent: 'center' }}>
                 <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>📖 How it works ›</Text>
               </TouchableOpacity>

@@ -356,12 +356,12 @@ const RetirePledgeCard: React.FC = () => {
   const alarms = (tw?.alarms || []).filter((a: any) => a.kind !== 'pre-spent-sent');
   const live = st?.state === 'live';
   return (
-    <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: alarms.length ? '#7f1d1d' : '#333' }}>
+    <View style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: alarms.length ? '#EF4444' : '#44403C', borderLeftWidth: alarms.length ? 4 : 1 }}>{/* KV_UI card */}
       <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
-        <Text style={{ color: alarms.length ? '#e06c5a' : '#D4AF37', fontSize: 14 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Tripwire coins' : '\uD83D\uDEE1 Key early warning')}</Text>
-        <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
+        <Text style={{ color: alarms.length ? '#EF4444' : '#FFFFFF', fontSize: 17, fontWeight: '800', flex: 1 }}>{alarms.length ? '\u26A0 Key alarm' : (live ? '\uD83D\uDC24 Tripwire coins' : '\uD83D\uDEE1 Key early warning')}</Text>
+        <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: '700' }}>{open ? 'Hide ▴' : 'Show ▾'}</Text>
       </TouchableOpacity>
-      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a burglar alarm for your wallet: tells you if someone else spends your coins.</Text>}
+      {!open && <Text style={{ color: '#A8A29E', fontSize: 12, lineHeight: 17, marginTop: 2 }}>Like a burglar alarm for your wallet: tells you if someone else spends your coins.</Text>}
       {open && (st === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking\u2026</Text> : (
         <View style={{ marginTop: 8 }}>
           <Text style={{ color: '#aaa', fontSize: 12 }}>
@@ -421,12 +421,12 @@ const IdentityToolsCard: React.FC = () => {
   const share = async (m: string) => { try { await require('react-native').Share.share({ message: m }); } catch {} };
   const btn = { flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 8, minHeight: 44, justifyContent: 'center' as const, alignItems: 'center' as const };
   return (
-    <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#333' }}>
+    <View style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#44403C' }}>{/* KV_UI card */}
       <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
-        <Text style={{ color: '#D4AF37', fontSize: 14 }}>{'\uD83E\uDEAA Identity Proof Kit'}</Text>
-        <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
+        <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '800', flex: 1 }}>{'\uD83E\uDEAA Identity Proof Kit'}</Text>
+        <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: '700' }}>{open ? 'Hide ▴' : 'Show ▾'}</Text>
       </TouchableOpacity>
-      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a security question only you can answer: proves it is really you.</Text>}
+      {!open && <Text style={{ color: '#A8A29E', fontSize: 12, lineHeight: 17, marginTop: 2 }}>Like a security question only you can answer: proves it is really you.</Text>}
       {open && (<View style={{ marginTop: 8 }}>
         <Text style={{ color: '#aaa', fontSize: 12 }}>{'Like when your bank asks a security question only you know.\n\nSomeone not sure it is really you? They send you a question code. Tap Prove it\u2019s me, paste it, and send back the answer. Only your seed can answer it - a thief with just your key cannot.'}</Text>
         <View style={{ flexDirection: 'row', marginTop: 10 }}>
@@ -512,12 +512,12 @@ const MyPledgesCard: React.FC<{ hidden: boolean }> = ({ hidden }) => {
     ]);
   };
   return (
-    <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#333' }}>
+    <View style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#44403C' }}>{/* KV_UI card */}
       <TouchableOpacity onPress={() => setOpen(!open)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }}>
-        <Text style={{ color: '#D4AF37', fontSize: 14 }}>⛓ My Pledges</Text>
-        <Text style={{ color: '#888', fontSize: 12 }}>{open ? 'Hide' : 'Show'}</Text>
+        <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '800', flex: 1 }}>⛓ My Pledges</Text>
+        <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: '700' }}>{open ? 'Hide ▴' : 'Show ▾'}</Text>
       </TouchableOpacity>
-      {!open && <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Like a security deposit: coins you locked when you published a game. Still yours - take them back here.</Text>}
+      {!open && <Text style={{ color: '#A8A29E', fontSize: 12, lineHeight: 17, marginTop: 2 }}>Like a security deposit: coins you locked when you published a game. Still yours - take them back here.</Text>}
       {open && (rows === null ? <Text style={{ color: '#888', fontSize: 12, marginTop: 8 }}>Checking your pledge addresses…</Text>
         : plErr ? (<View style={{ marginTop: 8 }}>
             <Text style={{ color: '#e06c5a', fontSize: 12 }}>{'Could not read the chain (rate-limited or offline). Your pledges are untouched - nothing reads as gone when the network fails.\n' + plErr}</Text>
@@ -984,7 +984,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
 
         {/* KAS Balance */}
         {kasBalance > 0 && (
-          <View style={{ backgroundColor: '#1A1A1A', borderRadius: 8, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#333' }}>
+          <View style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#44403C' }}>{/* KV_UI card */}
             <Text style={{ color: '#888', fontSize: 12 }}>Balance</Text>
             <Text style={{ color: '#10B981', fontSize: 18, fontWeight: 'bold' }}>{__sm ? STREAMER_BAL : kasBalance.toFixed(4) + ' KASPA'}</Text>
           </View>
@@ -1084,8 +1084,8 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
           ) : null}
 
           {/* Hardware Attestation — Serial Bind */}
-          <View style={{ marginTop: rs(12), backgroundColor: '#1A2A3A', borderRadius: rs(12), padding: rs(14), borderWidth: 1, borderColor: '#4A90D9' }}>
-            <Text style={{ color: '#4A90D9', fontSize: rs(14), fontWeight: 'bold', marginBottom: rs(4) }}>🔒 Tie this wallet to this phone</Text>
+          <View style={{ marginTop: rs(8), backgroundColor: '#1C1917', borderRadius: rs(12), padding: rs(14) }}>
+            <Text style={{ color: '#FFFFFF', fontSize: rs(14), fontWeight: '700', marginBottom: rs(4) }}>🔒 Tie this wallet to this phone</Text>
             <Text style={{ color: '#AAA', fontSize: rs(11), lineHeight: rs(16), marginBottom: rs(8) }}>
               Proves this wallet lives on this phone. Only a scrambled code of the serial number is kept - never the number itself.
             </Text>
@@ -1112,7 +1112,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
                   />
                   {serialInput.length >= 5 && (
                     <TouchableOpacity
-                      style={{ backgroundColor: '#4A90D9', borderRadius: 8, paddingHorizontal: rs(14), justifyContent: 'center' }}
+                      style={{ backgroundColor: '#D4AF37', borderRadius: 12, paddingHorizontal: rs(14), minHeight: 44, justifyContent: 'center' }}
                       onPress={async () => {
                         try {
                           const hash = await storeSerialHash(serialInput);
@@ -1237,7 +1237,7 @@ const styles = StyleSheet.create({
     marginBottom: rs(16),
   },
   headerTitle: {
-    fontSize: rs(28),
+    fontSize: rs(22),
     fontWeight: '900',
     color: '#FFFFFF',
   },
@@ -1295,22 +1295,22 @@ const styles = StyleSheet.create({
 
   // Bayesian Card
   bayesianCard: {
-    backgroundColor: '#1E1B18',
+    backgroundColor: '#292524',
     borderRadius: rs(16),
     padding: rs(16),
     marginBottom: rs(16),
     borderWidth: 1,
-    borderColor: '#3B82F6',
+    borderColor: '#44403C',
   },
   cardTitle: {
-    fontSize: rs(14),
+    fontSize: rs(17),
     fontWeight: '900',
     color: '#FFFFFF',
     marginBottom: rs(4),
   },
   bayesianSubtitle: {
-    fontSize: rs(10),
-    color: '#60A5FA',
+    fontSize: rs(12),
+    color: '#A8A29E',
     marginBottom: rs(12),
     textTransform: 'uppercase',
   },
@@ -1514,7 +1514,7 @@ const styles = StyleSheet.create({
     padding: rs(16),
     marginBottom: rs(16),
     borderWidth: 1,
-    borderColor: '#EF4444',
+    borderColor: '#44403C',
   },
   seedExportButton: {
     flexDirection: 'row',
@@ -1534,7 +1534,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   seedExportSub: {
-    fontSize: rs(10),
+    fontSize: rs(12),
     color: '#A8A29E',
     marginTop: rs(2),
   },
@@ -1549,6 +1549,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#292524',
     borderRadius: rs(16),
     padding: rs(16),
+    marginBottom: rs(16),
     borderWidth: 1,
     borderColor: '#44403C',
   },
@@ -1565,8 +1566,8 @@ const styles = StyleSheet.create({
     fontSize: rs(20),
   },
   actionText: {
-    fontSize: rs(14),
-    fontWeight: '600',
+    fontSize: rs(15),
+    fontWeight: '700',
     color: '#FFFFFF',
   },
 });
