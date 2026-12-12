@@ -5475,48 +5475,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               <Text style={wsStyles.bookShelfBtnText}>📚 Book Shelf (Academic Research P2P)</Text>
             </TouchableOpacity>
             
-            {/* Template */}
-            <View style={{ backgroundColor: '#fef2f2', borderRadius: rs.s(12), padding: rs.s(12), marginBottom: rs.s(12), borderWidth: 1, borderColor: '#fca5a5' }}>
-              <Text style={{ fontSize: rs.font(12), fontWeight: 'bold', color: '#991b1b', marginBottom: rs.s(6) }}>🧩 Required SDK Modules</Text>
-              <Text style={{ fontSize: rs.font(10), color: '#b91c1c', marginBottom: rs.s(8) }}>Your DApp MUST import from at least one KasVillage SDK module. No SDK import = scan fails.</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: rs.s(4) }}>
-                {(() => {
-                const sdkModules = [
-                  { cat: '⚙️ Core Engine', mods: ['procedural_sdk', 'game_v1', 'game_loop', 'game_input'] },
-                  { cat: '🧑 Avatar & Identity', mods: ['avatar_engine', 'player_sprite', 'enemy_avatars'] },
-                  { cat: '🧱 Materials (realistic surfaces from code)', mods: ['materials'] },
-                  { cat: '🖼️ Rendering', mods: ['canvas_renderer', 'ps1_engine', 'ps1_presets', 'board_renderer', 'camera_system', 'shaders', 'skia_adapter', 'detail_engine'] },
-                  { cat: '🥊 Combat & Input', mods: ['touch_input', 'parry_system', 'enemy_combos', 'paint_v2'] },
-                  { cat: '🌍 World', mods: ['environments', 'particles', 'wave_spawner', 'difficulty', 'vagrant_preset', 'world_physics', 'shape_dictionary'] },
-                  { cat: '📦 Docs & Bundle', mods: ['engine_manual', 'sdk_complete_zip'] },
-                  { cat: '🎵 Audio & Music', mods: ['audio_ui', 'spotify_auth', 'spotify_sync', 'juice'] },
-                  { cat: '💎 Items & Economy', mods: ['item_library', 'wallet_bridge'] },
-                  { cat: '👥 Multiplayer', mods: ['multiplayer', 'tuned_config'] },
-                ];
-                return sdkModules.map(group => (
-                  <View key={group.cat} style={{ marginBottom: rs.s(8) }}>
-                    <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: '#78350f', marginBottom: rs.s(4) }}>{group.cat}</Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: rs.s(4) }}>
-                      {group.mods.map(m => (
-                        <TouchableOpacity key={m} onPress={() => {
-                          const nameMap: Record<string, string> = { 'procedural_sdk': 'procedural_sdk.ts', 'game_input': 'kasvillage_game_input_paint.ts', 'engine_manual': 'kasvillage_engine_manual_rev2.md', 'sdk_complete_zip': 'kasvillage_sdk_complete.zip' };
-                          const fileName = nameMap[m] || ('kasvillage_' + m + '.ts');
-                          const rawUrl = 'https://raw.githubusercontent.com/wayneshaw349/kasvillage-townhall/main/' + fileName;
-                          Clipboard.setStringAsync('Fetch this file and use it to build: ' + rawUrl);
-                          Alert.alert('Copied!', fileName + '\nGitHub URL on clipboard.\nPaste into Claude Code.');
-                        }} style={{ backgroundColor: '#fff', paddingHorizontal: rs.s(6), paddingVertical: rs.s(3), borderRadius: rs.s(5), borderWidth: 1, borderColor: '#fca5a5' }} activeOpacity={0.6}>
-                          <Text style={{ fontSize: rs.font(8), fontFamily: 'monospace', color: '#991b1b' }}>• {m}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  </View>
-                ));
-              })()}
-              <Text style={{ fontSize: rs.font(8), color: '#b91c1c', marginTop: rs.s(4), fontStyle: 'italic' }}>Tap any module → copies import + procedural_sdk to clipboard</Text>
-              <Text style={{ fontSize: rs.font(7), color: '#78716c', marginTop: rs.s(2) }}>{(() => { let c = 0; [4,3,5,4,5,4,2,2].forEach(n => c += n); return c; })()} modules across 8 categories</Text>
-              </View>
-              <Text style={{ fontSize: rs.font(9), color: '#b91c1c', marginTop: rs.s(6) }}>Use kvFetch() instead of raw fetch() · blocks image responses at runtime.</Text>
-            </View>
+            {/* KV_SDK_MODULES: one must-have line, textures tip, the rest optional */}
+            {(() => { const { KvSdkModules } = require('./kv_sdk_modules'); return <KvSdkModules />; })()}
             <View style={wsStyles.templateBox}>
               <Text style={wsStyles.templateTitle}>DApp Template</Text>
               <Text style={wsStyles.templateSubtitle}>Copy the integration template to start building:</Text>
