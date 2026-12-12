@@ -1930,6 +1930,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'Neighbors\u2019 computers that keep the village online and keep copies of its records, so history is never lost. They never touch your money or your keys.'}</Text>
         </View>
         <LedgerService onRegister={onNavigateNodeRegister} />
+        {(() => { const { KvMyRelayCard } = require('./kv_my_relay_card'); return <KvMyRelayCard />; })()}
         </>) : null}
         {thTab === 'check' ? (
           <TouchableOpacity onPress={() => setThTab('report')} style={{ alignSelf: 'center', paddingVertical: rs.s(10), minHeight: 44, justifyContent: 'center' }}>

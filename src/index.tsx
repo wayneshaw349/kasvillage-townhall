@@ -16,6 +16,7 @@ if (typeof globalThis.crypto.getRandomValues === 'undefined') {
 
 // KV_FRIENDLY_ERRORS: plain words on raw error alerts (originals kept as Details)
 try { require('../kv_friendly_errors').kvInstallFriendlyAlerts(); } catch {}
+try { require('../kv_my_relay').kvInstallRelayRewrite(); } catch {} // KV_MY_RELAY: use your own relay if you set one
 
 // Use require() so polyfill runs BEFORE these modules initialize
 const { registerRootComponent } = require('expo');
