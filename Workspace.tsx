@@ -585,7 +585,7 @@ const gateStyles = StyleSheet.create({
     marginTop: rs.s(4),
   },
   tierLabel: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone400,
   },
   missingBox: {
@@ -620,7 +620,7 @@ const gateStyles = StyleSheet.create({
     color: COLORS.red600,
   },
   footer: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     color: COLORS.stone400,
     textAlign: 'center',
     marginTop: rs.s(24),
@@ -650,15 +650,16 @@ const TabButton: React.FC<TabButtonProps> = ({ label, active, onPress }) => (
 
 const tabStyles = StyleSheet.create({
   button: {
+    minHeight: 44,
     paddingHorizontal: rs.s(12),
     paddingVertical: rs.s(10),
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
   },
   buttonActive: {
     backgroundColor: COLORS.cardBg,
   },
   label: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.amber700,
     textTransform: 'capitalize',
@@ -751,7 +752,7 @@ const inputStyles = StyleSheet.create({
     marginBottom: rs.s(12),
   },
   label: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.stone500,
     textTransform: 'uppercase',
@@ -774,7 +775,7 @@ const inputStyles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   note: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone400,
     fontStyle: 'italic',
     marginTop: rs.s(4),
@@ -1986,7 +1987,7 @@ const qgStyles = StyleSheet.create({
     color: COLORS.amber500,
   },
   headerSubtext: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     color: COLORS.stone400,
     marginTop: rs.s(4),
   },
@@ -2002,10 +2003,11 @@ const qgStyles = StyleSheet.create({
     marginBottom: rs.s(8),
   },
   categoryBtn: {
+    minHeight: 44,
     flex: 1,
     paddingVertical: rs.s(10),
     backgroundColor: COLORS.stone100,
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
     alignItems: 'center',
   },
   categoryBtnActive: {
@@ -2022,7 +2024,7 @@ const qgStyles = StyleSheet.create({
     color: COLORS.amber800,
   },
   categoryNote: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone400,
     marginBottom: rs.s(16),
   },
@@ -2059,8 +2061,8 @@ const qgStyles = StyleSheet.create({
     marginBottom: rs.s(16),
   },
   sectionTitle: {
-    fontSize: rs.font(12),
-    fontWeight: 'bold',
+    fontSize: rs.font(13),
+    fontWeight: '700',
     color: COLORS.stone900,
     textTransform: 'uppercase',
     marginBottom: rs.s(8),
@@ -2082,6 +2084,7 @@ const qgStyles = StyleSheet.create({
     color: COLORS.stone700,
   },
   urlButton: {
+    minHeight: 44,
     backgroundColor: COLORS.stone900,
     borderRadius: rs.s(12),
     paddingHorizontal: rs.s(16),
@@ -2130,6 +2133,7 @@ const qgStyles = StyleSheet.create({
     color: COLORS.stone700,
   },
   proceedBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.stone900,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
@@ -2167,7 +2171,7 @@ const qgStyles = StyleSheet.create({
     alignItems: 'center',
   },
   xpLabel: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.amber700,
     textTransform: 'uppercase',
@@ -2184,10 +2188,11 @@ const qgStyles = StyleSheet.create({
     gap: rs.s(8),
   },
   xpBtn: {
+    minHeight: 44,
     paddingHorizontal: rs.s(16),
     paddingVertical: rs.s(10),
     backgroundColor: COLORS.stone100,
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
   },
   xpBtnActive: {
     backgroundColor: COLORS.amber500,
@@ -2213,7 +2218,7 @@ const qgStyles = StyleSheet.create({
     marginBottom: rs.s(4),
   },
   boardDesc: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     textAlign: 'center',
   },
@@ -2222,6 +2227,7 @@ const qgStyles = StyleSheet.create({
     gap: rs.s(12),
   },
   backBtn: {
+    minHeight: 44,
     flex: 1,
     paddingVertical: rs.s(14),
     borderWidth: 1,
@@ -2235,6 +2241,7 @@ const qgStyles = StyleSheet.create({
     color: COLORS.stone600,
   },
   stakeBtn: {
+    minHeight: 44,
     flex: 2,
     paddingVertical: rs.s(14),
     backgroundColor: COLORS.green600,
@@ -2270,6 +2277,7 @@ const qgStyles = StyleSheet.create({
     marginBottom: rs.s(24),
   },
   doneBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.indigo600,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
@@ -3607,7 +3615,7 @@ const acStyles = StyleSheet.create({
     color: COLORS.amber900,
   },
   headerSubtitle: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     color: COLORS.amber700,
     marginTop: rs.s(4),
   },
@@ -3681,6 +3689,7 @@ const acStyles = StyleSheet.create({
     lineHeight: rs.font(18),
   },
   acceptBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.amber600,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
@@ -3731,8 +3740,8 @@ const acStyles = StyleSheet.create({
     paddingVertical: rs.s(32),
   },
   sectionTitle: {
-    fontSize: rs.font(18),
-    fontWeight: '900',
+    fontSize: rs.font(13),
+    fontWeight: '700',
     color: COLORS.amber900,
     marginBottom: rs.s(4),
   },
@@ -3747,6 +3756,7 @@ const acStyles = StyleSheet.create({
     marginBottom: rs.s(12),
   },
   verifyBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.amber700,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
@@ -3778,7 +3788,7 @@ const acStyles = StyleSheet.create({
     marginBottom: rs.s(16),
   },
   linkLabel: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.blue800,
     marginBottom: rs.s(8),
@@ -3790,12 +3800,13 @@ const acStyles = StyleSheet.create({
     marginBottom: rs.s(12),
   },
   copyBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(8),
     backgroundColor: COLORS.blue600,
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(10),
   },
   copyBtnText: {
@@ -3858,6 +3869,7 @@ const acStyles = StyleSheet.create({
     lineHeight: rs.font(16),
   },
   submitBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.amber700,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
@@ -3883,7 +3895,7 @@ const acStyles = StyleSheet.create({
     marginBottom: rs.s(4),
   },
   serviceSubtitle: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     color: COLORS.amber700,
     marginBottom: rs.s(12),
   },
@@ -3973,7 +3985,7 @@ const acStyles = StyleSheet.create({
     color: COLORS.green700,
   },
   statLabel: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.green600,
     marginTop: rs.s(4),
@@ -5625,10 +5637,11 @@ const wsStyles = StyleSheet.create({
     gap: rs.s(8),
   },
   toggleBtn: {
+    minHeight: 44,
     flex: 1,
     paddingVertical: rs.s(10),
     backgroundColor: COLORS.stone50,
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
     alignItems: 'center',
   },
   toggleBtnActive: {
@@ -5663,7 +5676,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.stone700,
   },
   commNote: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     color: COLORS.stone600,
     marginBottom: rs.s(12),
   },
@@ -5704,7 +5717,7 @@ const wsStyles = StyleSheet.create({
     marginBottom: rs.s(4),
   },
   layoutDesc: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     marginBottom: rs.s(12),
   },
@@ -5736,7 +5749,7 @@ const wsStyles = StyleSheet.create({
     backgroundColor: COLORS.amber50,
   },
   fontLabel: {
-    fontSize: rs.font(9),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.stone400,
     textTransform: 'uppercase',
@@ -5784,6 +5797,7 @@ const wsStyles = StyleSheet.create({
     paddingVertical: rs.s(24),
   },
   addItemBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -5810,6 +5824,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.red700,
   },
   ideBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -5825,6 +5840,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.white,
   },
   publishBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -5840,6 +5856,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.white,
   },
   bookShelfBtn: {
+    minHeight: 44,
     borderWidth: 1,
     borderColor: COLORS.indigo300,
     backgroundColor: COLORS.indigo50,
@@ -5868,17 +5885,18 @@ const wsStyles = StyleSheet.create({
     marginBottom: rs.s(4),
   },
   templateSubtitle: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     marginBottom: rs.s(12),
   },
   copyTemplateBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(8),
     backgroundColor: COLORS.purple100,
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(10),
   },
   copyTemplateBtnText: {
@@ -5887,6 +5905,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.purple800,
   },
   academicBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -5931,6 +5950,7 @@ const wsStyles = StyleSheet.create({
     marginTop: rs.s(16),
   },
   visitBtn: {
+    minHeight: 44,
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
@@ -5946,6 +5966,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.white,
   },
   saveBtn: {
+    minHeight: 44,
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
@@ -5961,7 +5982,7 @@ const wsStyles = StyleSheet.create({
     color: COLORS.white,
   },
   publishNote: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     textAlign: 'center',
     marginTop: rs.s(8),

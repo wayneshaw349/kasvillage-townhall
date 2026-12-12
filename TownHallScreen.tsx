@@ -2212,7 +2212,7 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: COLORS.white,
     borderRadius: rs.s(16),
-    padding: rs.s(18),
+    padding: rs.s(16),
     marginBottom: rs.s(16),
     shadowColor: COLORS.black,
     shadowOffset: { width: 0, height: 2 },
@@ -2221,8 +2221,8 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   cardTitle: {
-    fontSize: rs.font(16),
-    fontWeight: 'bold',
+    fontSize: rs.font(17),
+    fontWeight: '800',
     color: COLORS.stone800,
     marginBottom: rs.s(6),
   },
@@ -2336,12 +2336,13 @@ const styles = StyleSheet.create({
     color: COLORS.stone500,
   },
   resultVerifyBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(8),
     backgroundColor: COLORS.green600,
-    borderRadius: rs.s(10),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(10),
     marginTop: rs.s(12),
   },
@@ -2390,7 +2391,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   identityLabel: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     marginBottom: rs.s(2),
   },
@@ -2405,6 +2406,7 @@ const styles = StyleSheet.create({
     color: COLORS.stone700,
   },
   copyBtn: {
+    minHeight: 44,
     padding: rs.s(8),
   },
   statusRow: {
@@ -2416,7 +2418,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   statusLabel: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     marginBottom: rs.s(2),
   },
@@ -2440,6 +2442,7 @@ const styles = StyleSheet.create({
     gap: rs.s(12),
   },
   actionBtn: {
+    minHeight: 44,
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
@@ -2464,6 +2467,7 @@ const styles = StyleSheet.create({
     marginVertical: rs.s(10),
   },
   downloadBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: rs.s(8),
@@ -2491,12 +2495,13 @@ const styles = StyleSheet.create({
     color: COLORS.green700,
   },
   verifyBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(10),
     backgroundColor: COLORS.green600,
-    borderRadius: rs.s(14),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
   },
   verifyBtnText: {
@@ -2588,14 +2593,14 @@ const styles = StyleSheet.create({
     color: COLORS.amber600,
   },
   statLabel: {
-    fontSize: rs.font(9),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     marginTop: rs.s(2),
   },
   // Proof section
   proofSectionTitle: {
-    fontSize: rs.font(11),
-    fontWeight: 'bold',
+    fontSize: rs.font(13),
+    fontWeight: '700',
     color: COLORS.stone600,
     marginBottom: rs.s(8),
     marginTop: rs.s(4),
@@ -2604,7 +2609,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.indigo600,
   },
   proofNote: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     textAlign: 'center',
     marginTop: rs.s(8),
@@ -2695,13 +2700,14 @@ const styles = StyleSheet.create({
     marginBottom: rs.s(20),
   },
   typeBtn: {
+    minHeight: 44,
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(6),
     backgroundColor: COLORS.stone100,
-    borderRadius: rs.s(10),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(12),
   },
   typeBtnActive: {
@@ -2716,7 +2722,7 @@ const styles = StyleSheet.create({
     color: COLORS.white,
   },
   inputLabel: {
-    fontSize: rs.font(11),
+    fontSize: rs.font(12),
     fontWeight: 'bold',
     color: COLORS.stone600,
     marginBottom: rs.s(6),
@@ -2737,7 +2743,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   inputHint: {
-    fontSize: rs.font(10),
+    fontSize: rs.font(12),
     color: COLORS.stone500,
     marginTop: rs.s(-10),
     marginBottom: rs.s(14),
@@ -2759,12 +2765,13 @@ const styles = StyleSheet.create({
     color: COLORS.stone600,
   },
   submitBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(10),
     backgroundColor: COLORS.green600,
-    borderRadius: rs.s(14),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(16),
     marginTop: rs.s(10),
   },
@@ -2838,12 +2845,13 @@ const styles = StyleSheet.create({
     color: COLORS.stone600,
   },
   downloadProofBtn: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: rs.s(6),
     backgroundColor: COLORS.indigo500,
-    borderRadius: rs.s(8),
+    borderRadius: rs.s(12),
     paddingVertical: rs.s(10),
     marginBottom: rs.s(8),
   },
@@ -2858,6 +2866,7 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   closeModalBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.stone200,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(14),
@@ -2892,6 +2901,7 @@ const styles = StyleSheet.create({
     lineHeight: rs.font(20),
   },
   altAptBtn: {
+    minHeight: 44,
     backgroundColor: COLORS.amber100,
     borderRadius: rs.s(12),
     paddingVertical: rs.s(14),

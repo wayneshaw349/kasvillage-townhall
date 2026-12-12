@@ -843,7 +843,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingHorizontal: rs(16), paddingVertical: rs(12),
   },
-  backBtn: { padding: rs(8) },
+  backBtn: { minHeight: 44, padding: rs(8) },
   backText: { color: '#F59E0B', fontSize: rs(16) },
   title: { color: '#FFF', fontSize: rs(20), fontWeight: '900' },
   scroll: { flex: 1 },
@@ -858,7 +858,7 @@ const styles = StyleSheet.create({
     marginBottom: rs(12), borderWidth: 1, borderColor: '#333',
   },
   modeIcon: { fontSize: rs(32) },
-  modeCardTitle: { color: '#FFF', fontSize: rs(16), fontWeight: '700' },
+  modeCardTitle: { color: '#FFF', fontSize: rs(17), fontWeight: '800' },
   modeCardSub: { color: '#888', fontSize: rs(12), marginTop: rs(2) },
 
   // Hotspot
@@ -884,7 +884,7 @@ const styles = StyleSheet.create({
   identityName: { color: '#D4AF37', fontSize: rs(18), fontWeight: '900' },
   identityApt: { color: '#F59E0B', fontSize: rs(24), fontWeight: '900', marginTop: rs(4) },
   identityAddr: { color: '#888', fontSize: rs(11), marginTop: rs(4), fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
-  copyHint: { color: '#555', fontSize: rs(10), marginTop: rs(4) },
+  copyHint: { color: '#555', fontSize: rs(12), marginTop: rs(4) },
 
   // Amount
   amountCard: {
@@ -892,7 +892,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#1A1A2E', borderRadius: rs(12), padding: rs(14),
     marginTop: rs(12), width: '100%',
   },
-  amountLabel: { color: '#888', fontSize: rs(11), position: 'absolute', top: rs(4), left: rs(14) },
+  amountLabel: { color: '#888', fontSize: rs(12), position: 'absolute', top: rs(4), left: rs(14) },
   amountInput: {
     flex: 1, color: '#FFF', fontSize: rs(24), fontWeight: '700',
     paddingTop: rs(16), textAlign: 'center',
@@ -901,6 +901,7 @@ const styles = StyleSheet.create({
 
   // Share
   shareBtn: {
+    minHeight: 44,
     backgroundColor: '#F59E0B', borderRadius: rs(12), padding: rs(14),
     alignItems: 'center', marginTop: rs(12), width: '100%',
   },
@@ -926,12 +927,14 @@ const styles = StyleSheet.create({
   },
   pasteButtons: { flexDirection: 'row', gap: rs(8), marginTop: rs(10) },
   pasteBtn: {
-    flex: 1, backgroundColor: '#333', borderRadius: rs(8),
+    minHeight: 44,
+    flex: 1, backgroundColor: '#333', borderRadius: rs(12),
     padding: rs(12), alignItems: 'center',
   },
   pasteBtnText: { color: '#FFF', fontSize: rs(14), fontWeight: '600' },
   lookupBtn: {
-    flex: 1, backgroundColor: '#F59E0B', borderRadius: rs(8),
+    minHeight: 44,
+    flex: 1, backgroundColor: '#F59E0B', borderRadius: rs(12),
     padding: rs(12), alignItems: 'center',
   },
   lookupBtnText: { color: '#000', fontSize: rs(14), fontWeight: '700' },
@@ -947,7 +950,8 @@ const styles = StyleSheet.create({
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   sendBtn: {
-    backgroundColor: '#10B981', borderRadius: rs(10), padding: rs(14),
+    minHeight: 44,
+    backgroundColor: '#10B981', borderRadius: rs(12), padding: rs(14),
     alignItems: 'center', marginTop: rs(12),
   },
   sendBtnText: { color: '#FFF', fontSize: rs(16), fontWeight: '700' },
@@ -960,7 +964,7 @@ const styles = StyleSheet.create({
   },
   cameraIcon: { fontSize: rs(40), marginBottom: rs(8) },
   cameraText: { color: '#666', fontSize: rs(14) },
-  cameraSub: { color: '#444', fontSize: rs(11), marginTop: rs(4) },
+  cameraSub: { color: '#444', fontSize: rs(12), marginTop: rs(4) },
 });
 
 export default QRPayNearby;
