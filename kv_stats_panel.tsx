@@ -230,8 +230,8 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
         <View style={{ flex: 1, marginHorizontal: 10, marginTop: 8, borderWidth: 10, borderColor: '#e8e9eb', borderRadius: 18, backgroundColor: '#0c110b', overflow: 'hidden' }}>
         <ScrollView style={{ flex: 1, padding: 14 }}>
           <Text style={{ color: C.mut, fontSize: 12, lineHeight: 17, marginBottom: 12 }}>
-            Every number below is re-derived from Kaspa L1 or from dual-signed deal records - nothing is
-            self-reported. Keeps cost the keeper KAS; sales are escrow deals co-signed by the buyer.
+            Every number here comes straight from the Kaspa chain or from deals both people signed - nobody can fake them.
+            Sales only count when the buyer signed off on the agreement.
           </Text>
           <Text style={{ color: '#a3b18a', fontSize: 11, fontStyle: 'italic', textAlign: 'center', marginBottom: 12 }}>
             {'“…yin na yang — ọnụahịa na-arị elu na ọnụahịa na-ada — na ike nhọrọ nke ndị mmadụ…”'}{'\n'}
@@ -316,7 +316,7 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
                   <View style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 2, backgroundColor: C.pink }} />{/* pink break-even line */}
                 </View>
                 <Text style={{ color: '#a39a86', fontSize: 11, marginTop: 3, textAlign: 'center' }}>red = losing money · pink line = even · green = making money</Text>
-                {usdPer <= 0 ? <Text style={{ color: '#D4AF37', fontSize: 11, marginTop: 6 }}>KAS price not loaded yet - open the Dashboard once, then re-derive.</Text> : null}
+                {usdPer <= 0 ? <Text style={{ color: '#D4AF37', fontSize: 11, marginTop: 6 }}>KAS price not loaded yet - open the Dashboard once, then tap Refresh.</Text> : null}
                 <Text style={{ color: col, fontWeight: 'bold', fontSize: 15, marginTop: 8 }}>
                   {P.state === 'green' ? 'Making money' : P.state === 'red' ? 'Losing money' : 'Even'}: {usd(P.expected)}/mo
                 </Text>
@@ -442,35 +442,26 @@ export default function KvStatsPanel({ visible, onClose }: { visible: boolean; o
         {/* KV_MONITOR: neck + base, then the keyboard on the desk */}
         <View style={{ alignSelf: 'center', width: 76, height: 20, backgroundColor: '#d6d7da' }} />
         <View style={{ alignSelf: 'center', width: 190, height: 12, backgroundColor: '#c9cbcf', borderRadius: 7, marginBottom: 8 }} />
-          {/* KV_KEYBOARD: the terminal's keyboard. Spacebar re-derives; ESC closes. */}
+          {/* KV_KEYBOARD_PLAIN: the desk keyboard is now three labelled keys - every key does something. */}
           {(() => {
-            const cap = { backgroundColor: '#241f18', borderWidth: 1, borderColor: '#3a3128', borderRadius: 4, margin: 2, flex: 1, alignItems: 'center' as const, paddingVertical: 7 };
-            const leg = { color: '#b8ab92', fontSize: 9, fontFamily: 'monospace' as const };
-            // KV_KEY_GLOW: action keys read like a backlit gaming keyboard - bright pink underglow + bold legend
-            const glow = { backgroundColor: '#3a0f2b', borderColor: '#ff5ec8', borderWidth: 1.5, shadowColor: '#ff3db8', shadowOpacity: 0.95, shadowRadius: 7, shadowOffset: { width: 0, height: 0 }, elevation: 10 };
-            const glowLeg = { color: '#ffa8de', fontWeight: 'bold' as const, fontSize: 10, textShadowColor: '#ff2fae', textShadowRadius: 8, textShadowOffset: { width: 0, height: 0 } };
-            const Key = ({ k, onPress, pink, flex }: any) => (
-              <TouchableOpacity disabled={!onPress} onPress={onPress} style={[cap, flex ? { flex } : null, pink ? glow : null]}>
-                <Text style={[leg, pink ? glowLeg : null]}>{k}</Text>
+            const Key = ({ icon, label, sub, onPress, main }: { icon: string; label: string; sub: string; onPress: () => void; main?: boolean }) => (
+              <TouchableOpacity onPress={onPress} activeOpacity={0.7}
+                style={{ flex: main ? 1.6 : 1, minHeight: 64, margin: 3, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingVertical: 8,
+                  backgroundColor: main ? '#3a0f2b' : '#241f18', borderWidth: main ? 1.5 : 1, borderColor: main ? '#ff5ec8' : '#3a3128',
+                  shadowColor: main ? '#ff3db8' : '#000', shadowOpacity: main ? 0.8 : 0.3, shadowRadius: main ? 7 : 2, shadowOffset: { width: 0, height: 0 }, elevation: main ? 8 : 2 }}>
+                <Text style={{ fontSize: 18 }}>{icon}</Text>
+                <Text style={{ color: main ? '#ffd1ee' : '#e9e2d0', fontWeight: 'bold', fontSize: 14, marginTop: 2 }}>{label}</Text>
+                <Text style={{ color: main ? '#ffa8de' : '#a39a86', fontSize: 10, marginTop: 1 }} numberOfLines={1}>{sub}</Text>
               </TouchableOpacity>
-            );
-            const row = (keys: string[]) => (
-              <View style={{ flexDirection: 'row' }}>
-                {keys.map((k) => k === 'ESC' ? <Key key={k} k="ESC" onPress={onClose} pink /> : k === '↻' ? <Key key={k} k="↻" onPress={load} pink /> : <Key key={k} k={k} />)}
-              </View>
             );
             return (
               <View style={{ backgroundColor: '#d6d7da', borderWidth: 1, borderColor: '#b3b6bb', borderRadius: 10, padding: 6, marginHorizontal: 10, marginBottom: 8 }}>
-                {row(['ESC', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0'])}
-                {row(['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'])}
-                {row(['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', '↻'])}
-                {row(['☯', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '₭'])}
                 <View style={{ flexDirection: 'row' }}>
-                  <Key k="FN" /><Key k="ALT" />
-                  <Key k={busy ? '· · · DERIVING · · ·' : '↻  RE-DERIVE FROM CHAIN'} onPress={load} pink flex={5} />
-                  <Key k="ALT" /><Key k="⎙PRT" onPress={exportReport} pink />
+                  <Key icon="✕" label="Close" sub="back to wallet" onPress={onClose} />
+                  <Key icon={busy ? '⏳' : '↻'} label={busy ? 'Updating…' : 'Refresh'} sub="read latest from Kaspa" onPress={load} main />
+                  <Key icon="📤" label="Share" sub="send a summary" onPress={exportReport} />
                 </View>
-                {lastDerive ? <Text style={{ color: '#6b6354', fontSize: 8, fontFamily: 'monospace', textAlign: 'center', marginTop: 3 }}>{'⏱ last derive ' + lastDerive}</Text> : null}
+                <Text style={{ color: '#55504a', fontSize: 11, textAlign: 'center', marginTop: 4 }}>{lastDerive ? '⏱ Last updated ' + lastDerive : 'Tap Refresh to load your numbers'}</Text>
               </View>
             );
           })()}
