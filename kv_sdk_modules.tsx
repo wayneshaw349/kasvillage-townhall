@@ -21,7 +21,7 @@ export const KV_OPTIONAL_MODULES: Array<{ cat: string; mods: string[] }> = [
 
 const copy = (m: string) => {
   const f = kvModuleFile(m);
-  const br = m === 'materials' ? 'sdk57-upgrade' : 'main'; // materials lives on the app branch until the next merge
+  const br = 'main';
   Clipboard.setStringAsync('Fetch this file and use it to build: https://raw.githubusercontent.com/wayneshaw349/kasvillage-townhall/' + br + '/' + f);
   Alert.alert('Copied', f + '\nIts link is on your clipboard.');
 };
