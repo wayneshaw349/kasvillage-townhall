@@ -184,7 +184,11 @@ async function loadMainWallet(): Promise<{ privKeyHex: string; address: string; 
   const privKeyHex = await SecureStore.getItemAsync('kv_private_key')
     || await SecureStore.getItemAsync('kasvillage_private_key')
     || '';
-  const address = await SecureStore.getItemAsync('kaspa_address_tutorial')
+  // KV_MODE_SENDER: the sender follows the Dashboard toggle. Real mode spends from the mainnet
+  // address derived on Go Real; tutorial mode keeps the practice wallet (its sends are simulated).
+  const _real = !require('./kv_tutorial').kvIsTutorial();
+  const address = (_real ? await SecureStore.getItemAsync('kaspa_address_real') : null)
+    || await SecureStore.getItemAsync('kaspa_address_tutorial')
     || await SecureStore.getItemAsync('kaspa_address')
     || '';
   if (!privKeyHex || !address) return null;
@@ -276,6 +280,7 @@ function pubkeyToKaspaAddress(pubkey: Uint8Array, network: KaspaNetwork): string
 
 function isValidKaspaAddress(address: string): boolean {
   if (!address) return false;
+  try { if (!require('./kaspa_rest_tx').kvAddressValid(address.trim())) return false; } catch {} // KV_ADDR_UI
   return ['kaspa:', 'kaspatest:', 'kaspadev:'].some(p => address.startsWith(p));
 }
 
@@ -327,7 +332,7 @@ async function decryptKey(encryptedHex: string): Promise<Uint8Array> {
 }
 
 // ============================================================================
-// SCHNORR KEY MANAGER (ephemeral � for Lamport attestation, NOT for L1 sends)
+// SCHNORR KEY MANAGER (ephemeral · for Lamport attestation, NOT for L1 sends)
 // ============================================================================
 
 class SchnorrKeyManager {
@@ -657,6 +662,13 @@ async function getNeighborAgreementInfo(agreementId: string): Promise<NeighborAg
 async function lockToNeighborAgreement(
   config: NeighborAgreementConfig, myRole: 'buyer' | 'seller'
 ): Promise<{ agreement: NeighborAgreement; lockTxId: string } | { error: string }> {
+  // [KV_MUTUAL_RELEASE_NI] the 2-of-2 address below is malformed (20-byte hash,
+  // not a 32-byte Kaspa P2SH) and there is no working release path — funds
+  // sent here could never come back. Refuse before any KAS moves.
+  const NEIGHBOR_P2SH_IMPLEMENTED: boolean = false; // flip only with a real 32-byte P2SH + release tx
+  if (!NEIGHBOR_P2SH_IMPLEMENTED) {
+    return { error: 'Neighbor 2-of-2 lock is not implemented (malformed P2SH, no release path)' };
+  }
   const authOk = await biometricAuth.authenticate('Collateralize funds for Agreement');
   if (!authOk) return { error: 'Authentication failed' };
 
@@ -669,7 +681,7 @@ async function lockToNeighborAgreement(
     );
     const lockAmount = myRole === 'buyer' ? config.buyerLockSompi : config.sellerLockSompi;
 
-    const restResult = await sendKaspaViaRest({
+    const restResult = await sendKaspaViaRest({ preview: 'You - agreement lock', /* KV_TX_SIM */
       senderAddress: wallet.address,
       recipientAddress: address,
       amountSompi: lockAmount,
@@ -730,22 +742,12 @@ async function requestMutualRelease(
 async function completeMutualRelease(
   agreementId: string, recipientAddress: string
 ): Promise<{ txId: string } | { error: string }> {
-  const agreement = await getNeighborAgreementInfo(agreementId);
-  if (!agreement) return { error: 'Agreement not found' };
-  if (!agreement.buyerSignedRelease || !agreement.sellerSignedRelease) {
-    return { error: 'Both parties must sign before release' };
-  }
-  try {
-    const combinedScriptSig = combineMultisigSignatures(
-      agreement.buyerSignedRelease, agreement.sellerSignedRelease, agreement.redeemScriptHex
-    );
-    const mockTxId = `release_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    agreement.status = 'released';
-    agreement.releasedAt = Date.now();
-    agreement.releaseTxId = mockTxId;
-    await storeAgreement(agreement);
-    return { txId: mockTxId };
-  } catch (e: any) { return { error: e.message }; }
+  // [KV_MUTUAL_RELEASE_NI] This used to mark the agreement 'released' with a
+  // MOCK txid and never built/broadcast a real spend (the 2-of-2 address it
+  // targets is also a malformed 20-byte-hash P2SH). It has no callers; it now
+  // throws so it can never be wired up by accident and report fake success.
+  void agreementId; void recipientAddress;
+  throw new Error('completeMutualRelease: not implemented (no real release tx is built; refusing to fake success)');
 }
 
 async function getActiveAgreements(): Promise<NeighborAgreement[]> {
@@ -760,7 +762,7 @@ async function getActiveAgreements(): Promise<NeighborAgreement[]> {
 async function storeTransaction(entry: Omit<TransactionHistoryEntry, 'fee'>): Promise<void> {
   const historyJson = await SecureStore.getItemAsync(STORE.TX_HISTORY);
   let history: any[] = historyJson ? JSON.parse(historyJson) : [];
-  history.unshift({ ...entry, amountSompi: entry.amountSompi.toString() });
+  history.unshift({ ...entry, amountSompi: entry.amountSompi.toString(), network: require('./kv_net').KV_NET }); // KV_NET_SCOPE: stats are per-network
   if (history.length > 100) history = history.slice(0, 100);
   await SecureStore.setItemAsync(STORE.TX_HISTORY, JSON.stringify(history));
 }
@@ -773,7 +775,7 @@ async function getTransactionHistory(): Promise<TransactionHistoryEntry[]> {
 }
 
 // ============================================================================
-// SEND WITH HYBRID SIG (REST API � main wallet signs L1, ephemeral for attestation)
+// SEND WITH HYBRID SIG (REST API · main wallet signs L1, ephemeral for attestation)
 // ============================================================================
 
 async function sendKASWithHybridSig(
@@ -790,7 +792,7 @@ async function sendKASWithHybridSig(
 
   try {
     console.log('[SendKAS] Sending from main wallet via REST...');
-    const restResult = await sendKaspaViaRest({
+    const restResult = await sendKaspaViaRest({ preview: 'You - Send KAS', /* KV_TX_SIM */
       senderAddress: wallet.address,
       recipientAddress,
       amountSompi,
@@ -867,6 +869,23 @@ export async function vaultGoCold(): Promise<{ success: boolean; error?: string 
   return { success: true };
 }
 
+/** KV_CARD_PAPER_VAULT: the card-vault key, for a card + paper vault spend. Face ID first; the
+ *  vault must be warm (restored from cards) exactly like a normal vault send. */
+export async function vaultCardKeyHex(): Promise<string> {
+  biometricAuth.clearCache();
+  const authOk = await biometricAuth.authenticate('Vault: sign with the vault key');
+  if (!authOk) throw new Error('Authentication failed');
+  const mnemonic = await SecureStore.getItemAsync('kv_vault_mnemonic');
+  if (!mnemonic) throw new Error('Vault is COLD: key is not on this device. Use Profile > Restore from Cards to load it, send, then Go Cold again.');
+  const { mnemonicToSeedV2, deriveKaspaHDKeyV2 } = await import('./bip39_v2');
+  const { previewAddressFromMnemonic } = await import('./wallet_registration_v2');
+  const preview = await previewAddressFromMnemonic(mnemonic, require('./kv_vault_active').kvActiveNet());
+  const storedPub = (await SecureStore.getItemAsync('kv_vault_pubkey')) || '';
+  if (!preview || (storedPub && preview.publicKeyHex.toLowerCase() !== storedPub.toLowerCase())) throw new Error('Vault key does not match stored vault. Re-scan cards.');
+  const hd = deriveKaspaHDKeyV2(await mnemonicToSeedV2(mnemonic, ''));
+  return bytesToHex(hd.privateKey);
+}
+
 export async function vaultIsWarm(): Promise<boolean> {
   return !!(await SecureStore.getItemAsync('kv_vault_mnemonic'));
 }
@@ -879,6 +898,7 @@ export async function vaultIsWarm(): Promise<boolean> {
 async function sendKASFromVault(
   recipientAddress: string, amountSompi: bigint, memo?: string
 ): Promise<TransactionResult> {
+  biometricAuth.clearCache(); /* KV_VAULT_FRESH: never reuse the hot-wallet unlock */
   const authOk = await biometricAuth.authenticate('Vault: send ' + formatKAS(amountSompi) + ' KASPA');
   if (!authOk) return { success: false, error: 'Authentication failed' };
 
@@ -892,13 +912,21 @@ async function sendKASFromVault(
     const { mnemonicToSeedV2: mnemonicToSeed, deriveKaspaHDKeyV2: deriveKaspaHDKey } = await import('./bip39_v2');
     const { previewAddressFromMnemonic } = await import('./wallet_registration_v2');
 
+    // KV_VAULT_ACTIVE: spend on the network the toggle is on; the vault key is the same on both
+    const network: KaspaNetwork = require('./kv_vault_active').kvActiveNet();
     const storedVaultAddr = (await SecureStore.getItemAsync('kv_vault_address')) || '';
-    const network: KaspaNetwork = storedVaultAddr.startsWith('kaspa:') ? 'mainnet' : 'testnet-10';
+    const storedVaultPub = (await SecureStore.getItemAsync('kv_vault_pubkey')) || '';
 
     const preview = await previewAddressFromMnemonic(mnemonic, network);
     if (!preview) return { success: false, error: 'Vault key derivation failed' };
-    if (storedVaultAddr && preview.address !== storedVaultAddr) {
-      return { success: false, error: 'Vault key does not match stored vault address. Re-scan cards.' };
+    // KV_VAULT_P2SH: a hashed vault's coins sit at the P2SH form of this same key
+    const _vaultP2sh = (await SecureStore.getItemAsync('kv_vault_p2sh')) === '1';
+    const _hashedAddr = require('./kv_savings_core').sqP2shAddress(preview.publicKeyHex.slice(2), network);
+    const _sameKey = storedVaultPub
+      ? preview.publicKeyHex.toLowerCase() === storedVaultPub.toLowerCase()
+      : (!storedVaultAddr || preview.address === storedVaultAddr || _hashedAddr === storedVaultAddr);
+    if (!_sameKey) {
+      return { success: false, error: 'Vault key does not match stored vault. Re-scan cards.' };
     }
 
     const seed = await mnemonicToSeed(mnemonic, '');
@@ -906,9 +934,10 @@ async function sendKASFromVault(
     hdPriv = hdKey.privateKey;
     const privKeyHex = bytesToHex(hdPriv);
 
-    console.log('[VaultSend] Sending from vault', preview.address.slice(0, 22), 'via REST...');
-    const restResult = await sendKaspaViaRest({
-      senderAddress: preview.address,
+    const _fromAddr = _vaultP2sh ? _hashedAddr : preview.address; // KV_VAULT_P2SH
+    console.log('[VaultSend] Sending from vault', _fromAddr.slice(0, 22), 'via REST...');
+    const restResult = await sendKaspaViaRest({ preview: 'You - send from vault', /* KV_TX_SIM */
+      senderAddress: _fromAddr,
       recipientAddress,
       amountSompi,
       privateKeyHex: privKeyHex,
@@ -940,7 +969,7 @@ async function sendKASFromVault(
 }
 
 // ============================================================================
-// SEND INSCRIPTION TX (REST API � main wallet)
+// SEND INSCRIPTION TX (REST API · main wallet)
 // ============================================================================
 
 async function sendInscriptionTx(payloadHex: string, toAddress: string): Promise<string> {

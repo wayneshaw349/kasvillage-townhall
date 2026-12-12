@@ -1,0 +1,11 @@
+(globalThis as any).__DEV__ = false;
+const Mod = require('module'); const _ol = Mod._load; Mod._load = function (r: string, ...a: any[]) { if (r === 'react-native' || r.startsWith('expo-') || r.startsWith('@react-native')) return new Proxy({}, { get: (_t, k) => k === '__esModule' ? false : (k === 'default' ? {} : () => {}) }); return _ol.call(this, r, ...a); };
+const T = require('./kv_tutorial');
+let pass = 0, fail = 0; const ok = (c: any, m: string) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+T.kvPracticeReset(); ok(T.kvPracticeBalance() === 1000, 'starts at 1000');
+T.kvPracticeRecord('send', 10, 'Kofi'); ok(T.kvPracticeBalance() === 990, 'send deducts');
+T.kvPracticeRecord('receive', 25, 'Ade'); ok(T.kvPracticeBalance() === 1015, 'receive adds');
+ok(T.kvPracticeState().txs.length === 2 && T.kvPracticeState().txs[0].id.startsWith('TUTORIAL'), 'history, fake ids');
+T.kvPracticeRecord('send', 99999, 'x'); ok(T.kvPracticeBalance() === 0, 'never negative');
+const a = T.kvPracticeAddress('mainnet'); ok(/^kaspa:q[0-9a-z]{60,}$/.test(a), 'practice address format ' + a);
+console.log(`practice: ${pass} passed, ${fail} failed`); if (fail) process.exit(1);

@@ -34,3 +34,15 @@ kascity_preview.html
 *_test.json
 make_evil_test.cjs
 *.bak*
+
+proof.txt
+headers.txt
+*.eml
+kv_cold_key_SECRET_qr.png
+
+# moderator key material, never commit
+modkey_qr.png
+*_qr.png
+
+# Dev/test browser copies of KasCity - never publish (standing rule)
+dev_*_browser.html

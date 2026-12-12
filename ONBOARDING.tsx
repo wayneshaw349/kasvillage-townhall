@@ -426,7 +426,7 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({ onComplete, onFail
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={COLORS.amber600} />
         <Text style={styles.loadingTitle}>{walletCreating ? 'Securing Your Wallet...' : isReturningUser ? 'Welcome Back!' : 'Entering the Village...'}</Text>
-        <Text style={styles.loadingSubtitle}>{walletCreating ? 'Deriving keys from your avatar' : isReturningUser ? 'Quick verification' : 'Preparing your apartment application'}</Text>
+        <Text style={styles.loadingSubtitle}>{walletCreating ? 'Deriving keys from your avatar' : isReturningUser ? 'Quick check' : 'Preparing your apartment application'}</Text>
       </View>
     );
   }
@@ -439,7 +439,7 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({ onComplete, onFail
   if (step === 'failed') return (
     <View style={styles.failedContainer}><View style={styles.failedCard}>
       <AlertTriangle size={rs.s(64)} color={COLORS.red600} />
-      <Text style={styles.failedTitle}>Verification Failed</Text>
+      <Text style={styles.failedTitle}>Check did not pass</Text>
       <Text style={styles.failedText}>{walletError || `${ONBOARDING_MAX_ATTEMPTS - failAttempts} attempt(s) remaining`}</Text>
       <TouchableOpacity style={styles.retryButton} onPress={handleTryAgain}><Text style={styles.retryButtonText}>Try Again</Text></TouchableOpacity>
     </View></View>

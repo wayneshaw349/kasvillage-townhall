@@ -49,7 +49,7 @@ const STEP_ORDER: Record<AgrStep, number> = {
 
 /** Ceremony payloads captured to the on-device dossier. PUBLIC text only:
  *  proposal body, base64 templates/cosig/response, kill tx JSON. NEVER nonces/keys. */
-export type PayloadKind = 'proposal' | 'templates' | 'cosig' | 'response' | 'kill';
+export type PayloadKind = 'proposal' | 'templates' | 'cosig' | 'response' | 'kill' | 'refund'; // 'refund' = the co-signed timelocked refund (public, no keys)
 
 export interface PastedPayload {
   text: string;                 // raw payload exactly as pasted or created

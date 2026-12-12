@@ -163,8 +163,16 @@ export interface TxTemplate {
   o: TxTemplateOutput[];  // Outputs [buyer, seller]
   f: string;              // Fee sompi
 R: string[];            // Buyer R nonces - ONE PER INPUT, aligned with u[]
+  R2?: string[];          // KV_MUSIG2: buyer's SECOND nonce per input (present = two-nonce signing)
   agr: string;            // Agreement ID
   lt?: string;            // lockTime (DAA) — '0' for release/cancel, set for refund
+  ux?: string;            // KV_USD_DEAL: '1' = USD-priced release split (not signed; changes how the co-signer checks it)
+  px?: string;            // KV_USD_DEAL: KAS/USD price the builder used (display only)
+  pda?: string;           // KV_PAYOUT_HOME: party A's (buyer's) payout declaration - a KVHA1 owner
+  pdb?: string;           //   proof (addr|identity xonly|schnorr sig) for a hidden seed home. Not in
+                          //   the signed bytes: it only EXPLAINS a P2SH output; the co-signer verifies
+                          //   the proof (and, for their own output, that THEIR wallet owns the address)
+                          //   before signing - a tampered declaration just fails verification.
 }
 
 // ============================================================================
@@ -173,6 +181,7 @@ R: string[];            // Buyer R nonces - ONE PER INPUT, aligned with u[]
 
 export interface SellerResponse {
 R: string[];     // Seller R nonces - ONE PER INPUT, aligned with the template u[]
+  R2?: string[];   // KV_MUSIG2: seller's SECOND nonce per input
   s: string[];     // Partial s values (one per input, hex)
   ss?: string;     // StatSig attestation (KVSTAT3 schnorr sig) - transport only, NOT in signed bytes
 }
@@ -182,7 +191,40 @@ R: string[];     // Seller R nonces - ONE PER INPUT, aligned with the template u
 // ============================================================================
 
 /** How funds leave the FROST address */
-export type ReleaseMode = 'release' | 'cancel' | 'refund';
+export type ReleaseMode = 'release' | 'cancel' | 'refund' | 'usd';
+
+// ============================================================================
+// KV_PAYOUT_HOME - agreement payouts land on hidden seed homes, not the exposed
+// identity address. A party DECLARES where their money should go with a KVHA1
+// owner proof: their identity key signs the hidden address, so the counterparty
+// can check "this P2SH output really belongs to the person I'm paying" without
+// ever learning which key controls it. Declarations ride the ceremony messages
+// and the template (pda/pdb); they are advisory - the money only moves when the
+// receiving party CO-SIGNS, and that party checks the address is their own.
+// No declaration -> classic identity p2pk, exactly as before (old apps unchanged).
+// ============================================================================
+
+/** Verify a KVHA1 payout declaration against the party's identity x-only key.
+ *  Returns the declared address + its output script hex, or null when anything fails:
+ *  wrong signer, bad signature, invalid address. Classic (kaspa:q) declarations are
+ *  refused - a payout declaration exists to move money AWAY from exposed keys. */
+export function kvPayoutScript(decl: string | undefined, partyXOnly: string): { address: string; scriptHex: string } | null {
+  try {
+    const m = String(decl || '').match(/KVHA1\|(kaspa(?:test)?:[a-z0-9]+)\|([0-9a-f]{64})\|([0-9a-f]{128})/i);
+    if (!m) return null;
+    const [, address, xonlyRaw, sig] = m;
+    const xonly = xonlyRaw.toLowerCase();
+    const want = (partyXOnly.length === 66 ? partyXOnly.slice(2) : partyXOnly).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(want) || xonly !== want) return null;
+    const msg = sha256(new TextEncoder().encode('KVHA1|' + address + '|' + xonly)); // same message kv_home_lane signs
+    if (!schnorr.verify(hexToBytes(sig), msg, hexToBytes(xonly))) return null;
+    const { kvAddressValid, kvAddressScriptHex } = require('./kaspa_rest_tx');
+    if (!kvAddressValid(address)) return null;
+    const scriptHex = String(kvAddressScriptHex(address) || '').toLowerCase();
+    if (!/^aa20[0-9a-f]{64}87$/.test(scriptHex)) return null; // hashed (P2SH) only
+    return { address, scriptHex };
+  } catch { return null; }
+}
 
 /**
  * Compute outputs for each release mode.
@@ -199,10 +241,14 @@ export function computeReleaseOutputs(
   partyB_depositSompi: bigint,
   partyA_xOnly: string,
   partyB_xOnly: string,
+  usdSellerOwedSompi?: bigint,
+  // KV_PAYOUT_HOME: already-VERIFIED declared output scripts (kvPayoutScript); fall back to classic p2pk
+  payoutScriptA?: string,
+  payoutScriptB?: string,
 ): { outputs: TxTemplateOutput[]; description: string } {
   const net = totalIn - fee;
-  const scriptA = p2pkScript(partyA_xOnly);
-  const scriptB = p2pkScript(partyB_xOnly);
+  const scriptA = payoutScriptA || p2pkScript(partyA_xOnly);
+  const scriptB = payoutScriptB || p2pkScript(partyB_xOnly);
 
   switch (mode) {
     case 'refund': {
@@ -218,6 +264,21 @@ export function computeReleaseOutputs(
       return {
         outputs: [{ v: net.toString(), s: scriptB }],
         description: 'Agreement complete: ' + (Number(net) / 1e8).toFixed(4) + ' KAS released',
+      };
+    }
+    case 'usd': {
+      // KV_USD_DEAL: seller (B) gets the dollar amount's worth + their deposit; buyer (A) gets the rest.
+      // If KAS fell further than the buffer, the seller gets the whole escrow. Tiny refunds go to the seller.
+      const owed = usdSellerOwedSompi ?? 0n;
+      let bGets = owed < net ? owed : net;
+      let aGets = net - bGets;
+      if (aGets < 20_000_000n) { bGets = net; aGets = 0n; }
+      const outs: TxTemplateOutput[] = [];
+      if (aGets > 0n) outs.push({ v: aGets.toString(), s: scriptA });
+      outs.push({ v: bGets.toString(), s: scriptB });
+      return {
+        outputs: outs,
+        description: 'USD release: seller receives ' + (Number(bGets) / 1e8).toFixed(4) + ' KAS' + (aGets > 0n ? ', buyer gets back ' + (Number(aGets) / 1e8).toFixed(4) + ' KAS' : ' (whole escrow)'),
       };
     }
     case 'cancel': {
@@ -261,7 +322,15 @@ export function buildReleaseTemplate(params: {
   sellerPubkey: string;
   counter: number;
   agrId: string;
+  usdSellerOwedSompi?: bigint;   // KV_USD_DEAL: required when mode === 'usd'
+  usdPrice?: number;             // KV_USD_DEAL: price used (display only)
+  payoutA?: string;              // KV_PAYOUT_HOME: party A's KVHA1 declaration (hidden seed home)
+  payoutB?: string;              // KV_PAYOUT_HOME: party B's KVHA1 declaration
 }): { template: TxTemplate; description: string; nonces: FrostNonce[] } {
+  if (params.mode === 'usd' && !(params.usdSellerOwedSompi && params.usdSellerOwedSompi > 0n)) throw new Error('USD release needs the amount owed to the seller');
+  // KV_PAYOUT_HOME: a declaration is honored only when its proof verifies against THAT party's key
+  const pdA = kvPayoutScript(params.payoutA, params.partyA_xOnly);
+  const pdB = kvPayoutScript(params.payoutB, params.partyB_xOnly);
   const sorted = [...params.utxos].sort((a, b) => a.txId.localeCompare(b.txId));
   const totalIn = sorted.reduce((s, u) => s + BigInt(u.amount), 0n);
   const numOutputs = params.mode === 'release' ? 1 : 2;
@@ -276,6 +345,9 @@ export function buildReleaseTemplate(params: {
     params.mode, totalIn, fee,
     params.partyA_depositSompi, params.partyB_depositSompi,
     params.partyA_xOnly, params.partyB_xOnly,
+    params.usdSellerOwedSompi,
+    pdA ? pdA.scriptHex : undefined,
+    pdB ? pdB.scriptHex : undefined,
   );
 
   return {
@@ -284,7 +356,11 @@ export function buildReleaseTemplate(params: {
       o: outputs,
       f: fee.toString(),
       R: nonces.map((n) => n.R_hex),
+      R2: nonces.map((n) => n.R2_hex as string), // KV_MUSIG2
       agr: params.agrId,
+      ...(params.mode === 'usd' && outputs.length === 2 ? { ux: '1', px: String(params.usdPrice || '') } : {}),
+      ...(pdA ? { pda: params.payoutA } : {}), // KV_PAYOUT_HOME: carry the proofs so the co-signer can verify
+      ...(pdB ? { pdb: params.payoutB } : {}),
     },
     description,
     nonces,
@@ -301,7 +377,7 @@ export const MIN_FEE_SOMPI = 300000n;         // KIP-9 safe minimum (above Tocca
 // Toccata-compatible: fetch fee estimate from REST API
 // Falls back to hardcoded formula if API unavailable
 export async function fetchFeeEstimate(
-  network: 'mainnet' | 'testnet-10' = 'testnet-10'
+  network: 'mainnet' | 'testnet-10' = require('./kv_net').KV_NET
 ): Promise<bigint> {
   const api = network === 'mainnet' ? 'api.kaspa.org' : 'api-tn10.kaspa.org';
   try {
@@ -317,8 +393,8 @@ export async function fetchFeeEstimate(
   } catch {
     // Toccata fallback formula: fee = 100 * max(compute_grams, 2 * tx_bytes)
     // Typical FROST tx: 2 inputs, 2 outputs
-    // tx_bytes � 35 + 2*(41+65) + 2*(9+34) = 333 bytes
-    // compute_grams � 333 + 2*340 + 2*1000 = 3013
+    // tx_bytes · 35 + 2*(41+65) + 2*(9+34) = 333 bytes
+    // compute_grams · 333 + 2*340 + 2*1000 = 3013
     // fee = 100 * max(3013, 2*333) = 100 * 3013 = 301300 sompi
     const txBytes = 333; // typical FROST 2-in-2-out
     const computeGrams = txBytes + 2 * 340 + 2 * 1000;
@@ -405,6 +481,19 @@ export function p2pkScript(xOnlyHex: string): string {
   return '20' + xOnlyHex + 'ac';
 }
 
+/** KV_VAULT_P2SH: the hashed (P2SH) wrap of this key's P2PK script - unkeyed blake2b-256,
+ *  OpBlake2b <hash32> OpEqual (rusty-kaspa standard.rs). The chain shows only the hash. */
+export function p2shOfP2pk(xOnlyHex: string): string {
+  const { bytesToHex: b2h, hexToBytes: h2b } = require('@noble/hashes/utils');
+  return 'aa20' + b2h(blake2b(h2b(p2pkScript(xOnlyHex)), { dkLen: 32 })) + '87';
+}
+
+/** KV_ESCROW_P2SH: the escrow script in the form the given ADDRESS uses (hashed 'kaspa:p…' or classic). */
+export function escrowScriptForAddress(aggXOnlyHex: string, address: string): string {
+  const first = (String(address || '').split(':')[1] || '')[0];
+  return first === 'p' ? p2shOfP2pk(aggXOnlyHex) : p2pkScript(aggXOnlyHex);
+}
+
 /**
  * [L-GUARD] Assert the signing-side aggregate key matches the escrow script being spent.
  * If the counter (or pubkey set) used at signing diverges from the one used at address
@@ -420,9 +509,10 @@ export function assertLMatch(
   counter?: number
 ): void {
   const expected = p2pkScript(agg.aggXOnly);
+  const expectedP2sh = p2shOfP2pk(agg.aggXOnly); // KV_VAULT_P2SH: hashed vaults bind to the same key
   for (let gi = 0; gi < templateInputs.length; gi++) {
     const got = (templateInputs[gi] && templateInputs[gi].s) || '';
-    if (got !== expected) {
+    if (got !== expected && got !== expectedP2sh) {
       throw new Error(
         '[L-MISMATCH] ' + fnName + ': input ' + gi + ' escrow script does not match the aggregate key derived at signing time. ' +
         'counter=' + String(counter) + ' derived=' + expected.slice(0, 20) + '... input=' + got.slice(0, 20) + '... ' +
@@ -590,6 +680,8 @@ export interface FrostNonce {
   k: bigint;           // PRIVATE — never leaves device, destroyed after use
   d_tweaked: bigint;   // PRIVATE — binding-adjusted private key
   R_hex: string;       // PUBLIC — shared via clipboard
+  k2?: bigint;         // KV_MUSIG2: PRIVATE second nonce (same lifetime rules as k)
+  R2_hex?: string;     // KV_MUSIG2: PUBLIC second nonce point
 }
 
 /**
@@ -624,10 +716,17 @@ export function generateNonce(
 
   const R = G.multiply(k);
 
+  // KV_MUSIG2: an independent second nonce. Every signing step (release, refund, kill)
+  // is two-nonce; k2 has exactly the same never-reuse rule as k.
+  let k2 = mod(BigInt('0x' + bytesToHex((secp256k1 as any).utils.randomPrivateKey())), N);
+  if (k2 === 0n) k2 = 1n;
+
   return {
     k,
     d_tweaked: d,
     R_hex: bytesToHex(R.toRawBytes(true)),
+    k2,
+    R2_hex: bytesToHex(G.multiply(k2).toRawBytes(true)),
   };
 }
 
@@ -673,6 +772,44 @@ export function partialSign(
     s_hex: s.toString(16).padStart(64, '0'),
     R_agg_x_hex: bytesToHex(Rx),
   };
+}
+
+/**
+ * KV_MUSIG2 — two-nonce partial signature (MuSig2, Nick/Ruffing/Seurin 2021).
+ * Each signer contributes (R1, R2). The effective nonce is R = R1agg + b·R2agg with
+ * b = H(R1agg || R2agg || P || m). Because b depends on BOTH parties' nonces, the
+ * party who answers second can no longer steer the challenge the first party signs
+ * under — this is what defeats the Wagner/ROS concurrent-session forgery that plain
+ * two-round Schnorr (partialSign) is exposed to when many inputs are signed at once.
+ *   s_i = (k1 + b·k2) [negated if R has odd y] + e·d_tweaked
+ */
+export function musig2NonceCoef(R1agg: Uint8Array, R2agg: Uint8Array, aggXOnly: string, sighash_hex: string): bigint {
+  const tag = sha256(new TextEncoder().encode('KasVillage/MuSig2/noncecoef'));
+  return mod(BigInt('0x' + bytesToHex(sha256(new Uint8Array([...tag, ...tag, ...R1agg, ...R2agg, ...hexToBytes(aggXOnly), ...hexToBytes(sighash_hex)])))), N);
+}
+
+export function partialSign2(
+  nonce: FrostNonce,
+  counterpartyR1_hex: string,
+  counterpartyR2_hex: string,
+  aggXOnly: string,
+  sighash_hex: string
+): { s_hex: string; R_agg_x_hex: string } {
+  if (nonce.k2 === undefined || !nonce.R2_hex) throw new Error('two-nonce signing needs k2');
+  const R1agg: any = (G.multiply(nonce.k) as any).add(secp256k1.ProjectivePoint.fromHex(counterpartyR1_hex)); // type-only cast; runtime proven
+  const R2agg: any = (G.multiply(nonce.k2) as any).add(secp256k1.ProjectivePoint.fromHex(counterpartyR2_hex));
+  const _Z = (secp256k1.ProjectivePoint as any).ZERO;
+  if (R1agg.equals(_Z) || R2agg.equals(_Z)) throw new Error('counterparty nonce cancels ours - refusing; build a fresh template');
+  const b = musig2NonceCoef(R1agg.toRawBytes(true), R2agg.toRawBytes(true), aggXOnly, sighash_hex);
+  let R: any = R1agg.add(R2agg.multiply(b));
+  if (R.equals((secp256k1.ProjectivePoint as any).ZERO)) throw new Error('degenerate aggregate nonce - rebuild');
+  let k = mod(nonce.k + mod(b * nonce.k2, N), N);
+  if (R.toRawBytes(true)[0] === 0x03) { k = mod(N - k, N); R = R.negate(); }
+  const Rx = R.toRawBytes(true).slice(1);
+  const tag = sha256(new TextEncoder().encode('BIP0340/challenge'));
+  const e = mod(BigInt('0x' + bytesToHex(sha256(new Uint8Array([...tag, ...tag, ...Rx, ...hexToBytes(aggXOnly), ...hexToBytes(sighash_hex)])))), N);
+  const s = mod(k + mod(e * nonce.d_tweaked, N), N);
+  return { s_hex: s.toString(16).padStart(64, '0'), R_agg_x_hex: bytesToHex(Rx) };
 }
 
 /**
@@ -774,20 +911,33 @@ export function parseTemplate(b64: string): TxTemplate | null {
  */
 export function verifyTemplate(
   template: TxTemplate,
-  myXOnly: string
-): { valid: boolean; myOutputIdx: number; myAmount: bigint; error?: string } {
+  myXOnly: string,
+  expected?: { buyerXOnly?: string; buyerAmountSompi?: bigint; sellerAmountSompi?: bigint; usdMinSellerSompi?: bigint }
+): { valid: boolean; myOutputIdx: number; myAmount: bigint; error?: string; myPayoutAddress?: string } {
+  // KV_PAYOUT_HOME: a template may carry payout declarations. Each is honored ONLY
+  // when its KVHA1 proof verifies against the right party's identity key - mine for
+  // my output, the buyer's for theirs. An unverifiable declaration is ignored, and
+  // any output script it was meant to explain then fails the covenant check below.
+  const myDecl = kvPayoutScript(template.pdb, myXOnly) || kvPayoutScript(template.pda, myXOnly);
+  const buyerDecl = expected && expected.buyerXOnly
+    ? (kvPayoutScript(template.pda, expected.buyerXOnly) || kvPayoutScript(template.pdb, expected.buyerXOnly))
+    : null;
+
   // Find my output
   const myScript = p2pkScript(myXOnly);
-  const myIdx = template.o.findIndex((o) => o.s === myScript);
+  const myIdx = template.o.findIndex((o) => o.s === myScript || (myDecl !== null && o.s === myDecl.scriptHex));
   if (myIdx < 0) {
     return { valid: false, myOutputIdx: -1, myAmount: 0n, error: 'Your output not found in template' };
   }
 
   const myAmount = BigInt(template.o[myIdx].v);
+  const myPayoutAddress = myDecl && template.o[myIdx].s === myDecl.scriptHex ? myDecl.address : undefined;
 
-  // Check all outputs are pure P2PK
+  // Check all outputs are pure P2PK, or the exact script of a VERIFIED payout declaration
   for (let i = 0; i < template.o.length; i++) {
-    if (!isPureP2PK(template.o[i].s)) {
+    const s = template.o[i].s;
+    const declared = (myDecl !== null && s === myDecl.scriptHex) || (buyerDecl !== null && s === buyerDecl.scriptHex);
+    if (!isPureP2PK(s) && !declared) {
       return {
         valid: false,
         myOutputIdx: myIdx,
@@ -804,6 +954,14 @@ export function verifyTemplate(
   if (totalOut + fee > totalIn) {
     return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Inflation: outputs + fee exceed inputs' };
   }
+  // KV_TMPL_AMOUNTS: the stated fee must be the REAL fee. Any gap between inputs and
+  // outputs+fee is silently paid to miners on top of the stated fee.
+  if (totalOut + fee !== totalIn) {
+    return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Outputs + fee (' + (totalOut + fee) + ') do not equal the escrow input total (' + totalIn + ') - hidden fee of ' + (totalIn - totalOut - fee) + ' sompi' };
+  }
+  if (fee > MAX_TEMPLATE_FEE_SOMPI) {
+    return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Fee too high: ' + fee + ' sompi > max ' + MAX_TEMPLATE_FEE_SOMPI };
+  }
 
   // Check fee is reasonable
   const dynamicMinFee = BigInt(template.u.length * 115000 + template.o.length * 48000 + 5000);
@@ -811,7 +969,79 @@ export function verifyTemplate(
     return { valid: false, myOutputIdx: myIdx, myAmount, error: `Fee too low: ${fee} < ${dynamicMinFee}` };
   }
 
-  return { valid: true, myOutputIdx: myIdx, myAmount };
+  // KV_TMPL_AMOUNTS: check the split against the agreed amounts (when the caller knows them).
+  if (expected) {
+    const kind = classifyTemplateOutputs(template, myXOnly, expected.buyerXOnly);
+    const bAmt = expected.buyerAmountSompi ?? 0n;
+    const sAmt = expected.sellerAmountSompi ?? 0n;
+    if (kind === 'release') {
+      if (myAmount < sAmt) {
+        return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Release pays you ' + myAmount + ' sompi, less than your agreed ' + sAmt + ' sompi' };
+      }
+    } else if (kind === 'cancel' && template.ux === '1') {
+      // KV_USD_DEAL: a USD release - the co-signer must get at least the dollar amount's worth
+      // (at ITS OWN price, minus the agreed tolerance) or the whole escrow if that is less.
+      if (expected.usdMinSellerSompi === undefined) {
+        return { valid: false, myOutputIdx: myIdx, myAmount, error: 'This is a USD-priced release, but this agreement has no USD terms on this phone - refusing' };
+      }
+      const net = totalIn - fee;
+      const need = expected.usdMinSellerSompi < net ? expected.usdMinSellerSompi : net;
+      if (myAmount < need) {
+        return { valid: false, myOutputIdx: myIdx, myAmount, error: 'USD release pays you ' + (Number(myAmount) / 1e8).toFixed(4) + ' KAS, less than the agreed dollar amount at your price (' + (Number(need) / 1e8).toFixed(4) + ' KAS) - refusing' };
+      }
+    } else if (kind === 'cancel') {
+      const totalDeposit = bAmt + sAmt;
+      if (totalDeposit > 0n) {
+        const net = totalIn - fee;
+        const wantBuyer = (net * bAmt) / totalDeposit;
+        const wantSeller = net - wantBuyer;
+        const buyerIdx = myIdx === 0 ? 1 : 0;
+        const gotBuyer = BigInt(template.o[buyerIdx].v);
+        const tol = CANCEL_SPLIT_TOLERANCE_SOMPI;
+        const diff = (a: bigint, b: bigint) => (a > b ? a - b : b - a);
+        if (diff(myAmount, wantSeller) > tol || diff(gotBuyer, wantBuyer) > tol) {
+          return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Cancel split does not match the agreed amounts: you ' + myAmount + ' (expected ' + wantSeller + '), buyer ' + gotBuyer + ' (expected ' + wantBuyer + ') sompi' };
+        }
+      }
+    } else {
+      return { valid: false, myOutputIdx: myIdx, myAmount, error: 'Template outputs are neither a release (1 output to you) nor a cancel (1 to buyer + 1 to you) - refusing' };
+    }
+  }
+
+  return { valid: true, myOutputIdx: myIdx, myAmount, myPayoutAddress };
+}
+
+/** KV_TMPL_AMOUNTS: max fee a co-signer will accept on a release/cancel template (0.1 KAS). */
+export const MAX_TEMPLATE_FEE_SOMPI = 10_000_000n;
+/** KV_TMPL_AMOUNTS: rounding slack for the proportional cancel split (KAS float -> sompi). */
+export const CANCEL_SPLIT_TOLERANCE_SOMPI = 1000n;
+
+/**
+ * KV_TMPL_AMOUNTS: label a template by its ACTUAL outputs, not by output count.
+ * release = exactly one output, paying me (the seller).
+ * cancel  = exactly two outputs, one paying me and one paying the buyer.
+ * other   = anything else (unknown payee, extra outputs, ...).
+ */
+export function classifyTemplateOutputs(
+  template: TxTemplate,
+  myXOnly: string,
+  buyerXOnly?: string,
+): 'release' | 'cancel' | 'other' {
+  // KV_PAYOUT_HOME: an output is "mine"/"the buyer's" when it pays the classic p2pk
+  // OR the address of a payout declaration that VERIFIES against that party's key.
+  const myDecl = kvPayoutScript(template.pdb, myXOnly) || kvPayoutScript(template.pda, myXOnly);
+  const buyerDecl = buyerXOnly ? (kvPayoutScript(template.pda, buyerXOnly) || kvPayoutScript(template.pdb, buyerXOnly)) : null;
+  const myScript = p2pkScript(myXOnly);
+  const isMine = (s: string) => s === myScript || (myDecl !== null && s === myDecl.scriptHex);
+  const isBuyers = (s: string) => !buyerXOnly || s === p2pkScript(buyerXOnly) || (buyerDecl !== null && s === buyerDecl.scriptHex);
+  const o = template.o || [];
+  if (o.length === 1 && isMine(o[0].s)) return 'release';
+  if (o.length === 2) {
+    const mine = o.filter((x) => isMine(x.s)).length;
+    const other = o.find((x) => !isMine(x.s));
+    if (mine === 1 && other && isBuyers(other.s)) return 'cancel';
+  }
+  return 'other';
 }
 
 /**
@@ -892,8 +1122,9 @@ export function classifyScript(scriptPubKey: string): {
  * Build Kaspa signatureScript from a 64-byte Schnorr signature.
  * Format: 0x41 (length=65) + 64-byte sig + 0x01 (SIGHASH_ALL)
  */
-export function buildSignatureScript(sigHex: string): string {
-  return '41' + sigHex + '01';
+export function buildSignatureScript(sigHex: string, redeemHex?: string): string {
+  // KV_VAULT_P2SH: a hashed input reveals its script after the signature (sig push, script push)
+  return '41' + sigHex + '01' + (redeemHex ? '22' + redeemHex : '');
 }
 
 /**
@@ -901,14 +1132,15 @@ export function buildSignatureScript(sigHex: string): string {
  */
 export function buildTxBody(
   template: TxTemplate,
-  signatures: string[]  // one sigHex per input
+  signatures: string[],  // one sigHex per input
+  redeemHex?: string     // KV_VAULT_P2SH: set for hashed-vault inputs
 ): object {
   return {
     transaction: {
       version: 0,
       inputs: template.u.map((u, i) => ({
         previousOutpoint: { transactionId: u.t, index: u.i },
-        signatureScript: buildSignatureScript(signatures[i]),
+        signatureScript: buildSignatureScript(signatures[i], redeemHex),
         sequence: '0',
         sigOpCount: 1,
       })),
@@ -993,6 +1225,8 @@ export function buildSellerRefund(params: {
   fundDAA: bigint;
   N: bigint;              // timeout window in DAA (from proposal)
   agrId: string;
+  refundTo?: string;      // KV_DEAL_KEYS: the seller's IDENTITY key - the refund must pay a
+                          // watched address even when the ceremony runs on one-time keys
 }): { template: TxTemplate; templateB64: string; nonces: FrostNonce[]; sighashes: string[] } {
   return buyerBuildTemplate({
     privateKeyHex: params.sellerPrivKeyHex,
@@ -1004,6 +1238,7 @@ export function buildSellerRefund(params: {
     releaseMode: 'refund',
     lockTime: params.fundDAA + params.N,
     agrId: params.agrId,
+    outA: params.refundTo,
   });
 }
 
@@ -1019,6 +1254,10 @@ export function buyerBuildTemplate(params: {
   fee?: bigint;
   agrId: string;
   lockTime?: bigint;
+  payoutA?: string;   // KV_PAYOUT_HOME: buyer-slot KVHA1 declaration
+  payoutB?: string;   // KV_PAYOUT_HOME: seller-slot KVHA1 declaration
+  outA?: string;      // KV_DEAL_KEYS: buyer-slot OUTPUT key (identity xonly) when the ceremony runs on one-time keys
+  outB?: string;      // KV_DEAL_KEYS: seller-slot OUTPUT key - payouts must never land on a throwaway ceremony key
 }): {
   template: TxTemplate;
   templateB64: string;
@@ -1045,10 +1284,21 @@ export function buyerBuildTemplate(params: {
     generateNonce(params.privateKeyHex, params.buyerPubkey, params.sellerPubkey, params.counter)
   );
 
+  // KV_DEAL_KEYS: when the ceremony runs on one-time keys, the OUTPUTS still pay the
+  // parties' identity keys (or declared homes) - never the throwaway ceremony keys.
+  const outAX = params.outA ? (params.outA.length === 66 ? params.outA.slice(2) : params.outA) : buyerXOnly;
+  const outBX = params.outB ? (params.outB.length === 66 ? params.outB.slice(2) : params.outB) : sellerXOnly;
+  // KV_PAYOUT_HOME: honor verified declarations only; refund templates stay classic
+  // (they are built before funding and pay the refunder's own collateral back).
+  const pdA = mode === 'refund' ? null : kvPayoutScript(params.payoutA, outAX);
+  const pdB = mode === 'refund' ? null : kvPayoutScript(params.payoutB, outBX);
   const { outputs } = computeReleaseOutputs(
     mode, totalIn, fee,
     params.buyerAmountSompi, sellerDeposit,
-    buyerXOnly, sellerXOnly,
+    outAX, outBX,
+    undefined,
+    pdA ? pdA.scriptHex : undefined,
+    pdB ? pdB.scriptHex : undefined,
   );
 
   const template: TxTemplate = {
@@ -1056,8 +1306,11 @@ export function buyerBuildTemplate(params: {
     o: outputs,
     f: fee.toString(),
     R: nonces.map((n) => n.R_hex),
+    R2: nonces.map((n) => n.R2_hex as string), // KV_MUSIG2
     agr: params.agrId,
     lt: (params.lockTime ?? 0n).toString(),
+    ...(pdA ? { pda: params.payoutA } : {}),
+    ...(pdB ? { pdb: params.payoutB } : {}),
   };
 
   const inputs: CanonicalInput[] = template.u.map((u) => ({
@@ -1096,6 +1349,12 @@ export function sellerSignTemplate(params: {
   buyerPubkey: string;
   counter: number;
   template: TxTemplate;
+  // KV_TMPL_AMOUNTS: agreed amounts; when given, the split is checked before signing.
+  expectedBuyerAmountSompi?: bigint;
+  expectedSellerAmountSompi?: bigint;
+  usdMinSellerSompi?: bigint;   // KV_USD_DEAL
+  myOutXOnly?: string;          // KV_DEAL_KEYS: my IDENTITY key for the "pays me" check when
+  buyerOutXOnly?: string;       //   the ceremony keys are one-time; same for the buyer's output
 }): {
   response: SellerResponse;
   responseB64: string;
@@ -1108,10 +1367,23 @@ export function sellerSignTemplate(params: {
   if (!Array.isArray(template.R) || template.R.length !== template.u.length) {
     return { error: 'Template carries ' + (Array.isArray(template.R) ? template.R.length : 1) + ' R nonce(s) for ' + template.u.length + ' input(s). One k per input is required - refusing to sign. Ask for a fresh template.' };
   }
+  // KV_MUSIG2: release/cancel templates must carry the second nonce set. A one-nonce
+  // template is the old scheme (exposed to concurrent-session forgery) - both phones update.
+  if (!Array.isArray(template.R2) || template.R2.length !== template.u.length) {
+    return { error: 'This template uses the old one-nonce signing. Both of you need the latest KasVillage - ask your counterparty to update and build a fresh template.' };
+  }
 
+  // KV_DEAL_KEYS: outputs pay IDENTITY keys (or declared homes) even when the
+  // ceremony signs with one-time keys - verify "pays me" against the right key.
+  const _myOut = params.myOutXOnly || sellerPubkey;
   const sellerXOnly =
-    sellerPubkey.length === 66 ? sellerPubkey.slice(2) : sellerPubkey;
-  const verification = verifyTemplate(template, sellerXOnly);
+    _myOut.length === 66 ? _myOut.slice(2) : _myOut;
+  const _buyOut = params.buyerOutXOnly || buyerPubkey;
+  const buyerXOnlyForCheck = _buyOut.length === 66 ? _buyOut.slice(2) : _buyOut;
+  const verification = verifyTemplate(template, sellerXOnly,
+    (params.expectedBuyerAmountSompi !== undefined || params.expectedSellerAmountSompi !== undefined)
+      ? { buyerXOnly: buyerXOnlyForCheck || undefined, buyerAmountSompi: params.expectedBuyerAmountSompi, sellerAmountSompi: params.expectedSellerAmountSompi, usdMinSellerSompi: params.usdMinSellerSompi }
+      : undefined);
   if (!verification.valid) {
     return { error: verification.error || 'Template verification failed' };
   }
@@ -1132,16 +1404,18 @@ export function sellerSignTemplate(params: {
 
   const partials: string[] = [];
   const myR: string[] = [];
+  const myR2: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
-    // Fresh k for THIS input only. Born and dies inside this loop iteration.
+    // Fresh (k, k2) for THIS input only. Born and die inside this loop iteration.
     const nonce = generateNonce(privateKeyHex, buyerPubkey, sellerPubkey, counter);
     myR.push(nonce.R_hex);
+    myR2.push(nonce.R2_hex as string);
     const shHex = bytesToHex(computeSighash(inputs, outputs, i, BigInt(template.lt || '0')));
-    const ps = partialSign(nonce, template.R[i], agg.aggXOnly, shHex);
+    const ps = partialSign2(nonce, template.R[i], (template.R2 as string[])[i], agg.aggXOnly, shHex);
     partials.push(ps.s_hex);
   }
 
-  const response: SellerResponse = { R: myR, s: partials };
+  const response: SellerResponse = { R: myR, R2: myR2, s: partials };
 
   return {
     response,
@@ -1179,6 +1453,20 @@ export function buyerAggregate(params: {
   if (sellerResponse.s.length !== template.u.length) {
     return { error: 'Counterparty sent ' + sellerResponse.s.length + ' partial(s) for ' + template.u.length + ' input(s).' };
   }
+  const _twoNonce = Array.isArray(template.R2);
+  if (!_twoNonce) return { error: 'This template uses the old one-nonce signing - build a fresh one (both phones on the latest KasVillage).' };
+  {
+    if (template.R2!.length !== template.u.length) return { error: 'Template carries the wrong number of second nonces - refusing.' };
+    if (!Array.isArray(sellerResponse.R2) || sellerResponse.R2.length !== template.u.length) {
+      return { error: 'Counterparty answered with the old one-nonce signing. Do NOT broadcast - ask them to update KasVillage and sign again.' };
+    }
+    if (nonces.some((n) => n.k2 === undefined)) return { error: 'Stored nonces are missing the second nonce - tap Build TX Template again.' };
+    // The stored nonces must be exactly the ones published in this template (a crash between
+    // the two writes could pair fresh nonces with an older template).
+    for (let i = 0; i < nonces.length; i++) {
+      if (nonces[i].R_hex !== template.R[i] || nonces[i].R2_hex !== template.R2![i]) return { error: 'Stored nonces do not match this template - tap Build TX Template again.' };
+    }
+  }
 
   const agg = deriveAggregateKey(buyerPubkey, sellerPubkey, counter);
   assertLMatch(agg, template.u, 'sellerSignTemplate/buyerAggregate', counter); // [L-GUARD]
@@ -1200,7 +1488,10 @@ export function buyerAggregate(params: {
     const shHex = bytesToHex(computeSighash(inputs, outputs, i, BigInt(template.lt || '0')));
 
     // nonces[i] signed input i and nothing else.
-    const buyerPartial = partialSign(nonces[i], sellerResponse.R[i], agg.aggXOnly, shHex);
+    // KV_MUSIG2: a two-nonce template must get a two-nonce answer; never fall back.
+    const buyerPartial = _twoNonce
+      ? partialSign2(nonces[i], sellerResponse.R[i], (sellerResponse.R2 as string[])[i], agg.aggXOnly, shHex)
+      : partialSign(nonces[i], sellerResponse.R[i], agg.aggXOnly, shHex);
 
     const sigHex = aggregateSigs(
       buyerPartial.R_agg_x_hex,
@@ -1215,8 +1506,11 @@ export function buyerAggregate(params: {
     signatures.push(sigHex);
   }
 
+  // KV_ESCROW_P2SH: a hashed escrow's inputs must reveal the aggregate-key script at spend time.
+  // The template's own input script says which form this escrow is - no flags to trust.
+  const _redeem = template.u.length && template.u[0].s === p2shOfP2pk(agg.aggXOnly) ? p2pkScript(agg.aggXOnly) : undefined;
   return {
-    txBody: buildTxBody(template, signatures),
+    txBody: buildTxBody(template, signatures, _redeem),
     signatures,
   };
 }
@@ -1289,14 +1583,22 @@ export function cosignRefundTemplate(params: {
   counter: number;
   template: TxTemplate;
   expected: { predictedTxId: string; escrowScript: string; N: bigint; currentDAA: bigint; slackDAA?: bigint; minRemainingDAA?: bigint };
+  funderOutXOnly?: string; // KV_DEAL_KEYS: the funder's IDENTITY key the refund output must pay
+                           // (the ceremony funderPubkey may be a one-time deal key)
 }): { response: SellerResponse; responseB64: string } | { error: string } {
   const { privateKeyHex, myPubkey, funderPubkey, counter, template } = params;
 
   if (!Array.isArray(template.R) || template.R.length !== template.u.length) {
     return { error: 'Refund template carries ' + (Array.isArray(template.R) ? template.R.length : 1) + ' R nonce(s) for ' + template.u.length + ' input(s). One k per input is required - refusing to sign.' };
   }
+  // KV_MUSIG2: two-nonce only. The first signer's nonces are mixed with ours through a
+  // hash of all four, so neither side can steer the other's challenge.
+  if (!Array.isArray(template.R2) || template.R2.length !== template.u.length) {
+    return { error: 'This refund template uses the old one-nonce signing. Both of you need the latest KasVillage - update and re-accept.' };
+  }
 
-  const funderXOnly = funderPubkey.length === 66 ? funderPubkey.slice(2) : funderPubkey;
+  const _fOut = params.funderOutXOnly || funderPubkey;
+  const funderXOnly = _fOut.length === 66 ? _fOut.slice(2) : _fOut;
   const v = verifyRefundTemplate(template, funderXOnly, params.expected);
   if (!v.valid) return { error: v.error || 'Refund verification failed' };
 
@@ -1308,14 +1610,15 @@ export function cosignRefundTemplate(params: {
 
   const partials: string[] = [];
   const myR: string[] = [];
+  const myR2: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
-    const nonce = generateNonce(privateKeyHex, funderPubkey, myPubkey, counter);  // fresh k per input
-    myR.push(nonce.R_hex);
+    const nonce = generateNonce(privateKeyHex, funderPubkey, myPubkey, counter);  // fresh (k, k2) per input
+    myR.push(nonce.R_hex); myR2.push(nonce.R2_hex as string);
     const shHex = bytesToHex(computeSighash(inputs, outputs, i, BigInt(template.lt || '0')));
-    partials.push(partialSign(nonce, template.R[i], agg.aggXOnly, shHex).s_hex);
+    partials.push(partialSign2(nonce, template.R[i], (template.R2 as string[])[i], agg.aggXOnly, shHex).s_hex);
   }
 
-  const response: SellerResponse = { R: myR, s: partials };
+  const response: SellerResponse = { R: myR, R2: myR2, s: partials };
   return { response, responseB64: encodeResponse(response) };
 }
 
@@ -1360,6 +1663,7 @@ export function buildKillTx(params: {
     o: [{ v: (totalIn - fee).toString(), s: u.scriptPubKey }],  // back to the escrow
     f: fee.toString(),
     R: nonces.map((n) => n.R_hex),
+    R2: nonces.map((n) => n.R2_hex as string),                  // KV_MUSIG2
     agr: params.agrId,
     lt: '0',                                                    // spendable immediately
   };
@@ -1387,7 +1691,9 @@ if (template.u.length !== 1) return { valid: false, error: 'Kill must spend exac
   if (template.o.length !== 1) return { valid: false, error: 'Kill must have exactly 1 output, saw ' + template.o.length };
   // THE point of the whole tx: the output goes back to escrow, not to a party.
   if (template.o[0].s !== expected.escrowScript) return { valid: false, error: 'Kill output does not return to the escrow — it pays someone' };
-  if (!isPureP2PK(template.o[0].s)) return { valid: false, error: 'Kill output is not standard P2PK' };
+  // KV_ESCROW_P2SH: the line above already pins the output to THIS deal's escrow script -
+  // for a hashed escrow that script is the aa20…87 wrap, which is exactly right, not a covenant.
+  if (!isPureP2PK(template.o[0].s) && template.o[0].s !== expected.escrowScript) return { valid: false, error: 'Kill output is not standard P2PK' };
 
   if (BigInt(template.lt || '0') !== 0n) return { valid: false, error: 'Kill must have no lockTime — it has to be broadcastable at once' };
 
@@ -1415,6 +1721,11 @@ export function cosignKillTemplate(params: {
   if (!Array.isArray(template.R) || template.R.length !== template.u.length) {
     return { error: 'Kill template carries ' + (Array.isArray(template.R) ? template.R.length : 1) + ' R nonce(s) for ' + template.u.length + ' input(s). One k per input is required - refusing to sign.' };
   }
+  // KV_MUSIG2: two-nonce only. The first signer's nonces are mixed with ours through a
+  // hash of all four, so neither side can steer the other's challenge.
+  if (!Array.isArray(template.R2) || template.R2.length !== template.u.length) {
+    return { error: 'This kill template uses the old one-nonce signing. Both of you need the latest KasVillage - update and re-accept.' };
+  }
 
   const v = verifyKillTemplate(template, params.expected);
   if (!v.valid) return { error: v.error || 'Kill verification failed' };
@@ -1427,14 +1738,15 @@ export function cosignKillTemplate(params: {
 
   const partials: string[] = [];
   const myR: string[] = [];
+  const myR2: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
-    const nonce = generateNonce(privateKeyHex, funderPubkey, myPubkey, counter);  // fresh k per input
-    myR.push(nonce.R_hex);
+    const nonce = generateNonce(privateKeyHex, funderPubkey, myPubkey, counter);  // fresh (k, k2) per input
+    myR.push(nonce.R_hex); myR2.push(nonce.R2_hex as string);
     const shHex = bytesToHex(computeSighash(inputs, outputs, i, 0n));
-    partials.push(partialSign(nonce, template.R[i], agg.aggXOnly, shHex).s_hex);
+    partials.push(partialSign2(nonce, template.R[i], (template.R2 as string[])[i], agg.aggXOnly, shHex).s_hex);
   }
 
-  const response: SellerResponse = { R: myR, s: partials };
+  const response: SellerResponse = { R: myR, R2: myR2, s: partials };
   return { response, responseB64: encodeResponse(response) };
 }
 

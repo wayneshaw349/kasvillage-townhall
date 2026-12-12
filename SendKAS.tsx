@@ -20,6 +20,7 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import * as SecureStore from 'expo-secure-store';
 import { useKaspaPrice } from './useKaspaPrice';
+import KvQuote from './kv_quotes'; // KV_QUOTES
 import {
   X,
   Send,
@@ -120,6 +121,9 @@ export interface SendKASProps {
   initialAddress?: string;
   initialAmount?: number;
   myAddress: string;
+  onOpenSavings?: (mode: 'scan' | 'add', amountKas?: string) => void; // KV_SAVINGS_UI
+  onOpenFrostSend?: (prefill: { to: string; kas: string }) => void; // KV_SEND_FROST: opens the two-phone FROST send screen
+  onOpenCashNote?: (mode: 'make' | 'redeem', amountKas?: string) => void; // KV_CASH_NOTE
 }
 
 type SendStep = 'input' | 'preview' | 'sending' | 'success' | 'error';
@@ -153,7 +157,15 @@ function isValidKaspaAddress(input: string): boolean {
 }
 
 function kasToSompi(kas: number): bigint {
-  return BigInt(Math.floor(kas * 100_000_000));
+  return BigInt(Math.round(kas * 100_000_000)); // KV_SOMPI_ROUND
+}
+
+// [KV_AMOUNT_COMMA] accept "1,5" (comma decimal locales) as 1.5; junk -> 0 (never NaN -> BigInt throw)
+export function parseKasAmount(text: string | null | undefined): number {
+  const t = String(text || '').trim().replace(/\s+/g, '').replace(',', '.');
+  if (!/^\d*\.?\d*$/.test(t) || t === '' || t === '.') return 0;
+  const n = parseFloat(t);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 function sompiToKas(sompi: bigint): number {
@@ -188,7 +200,11 @@ export const SendKAS: React.FC<SendKASProps> = ({
   initialAddress,
   initialAmount,
   myAddress,
+  onOpenSavings,
+  onOpenFrostSend,
+  onOpenCashNote,
 }) => {
+  const [frostTwoPhone, setFrostTwoPhone] = useState(false); // KV_SEND_FROST
   const [recipientInput, setRecipientInput] = useState(initialAddress || '');
   const [vaultAddr, setVaultAddr] = useState<string | null>(null);
   const [sendSource, setSendSource] = useState<'hot' | 'vault'>('hot');
@@ -221,6 +237,8 @@ export const SendKAS: React.FC<SendKASProps> = ({
   
   useEffect(() => {
     const loadBalance = async () => {
+      // KV_PRACTICE: Tutorial spends the pretend balance, never the real one
+      if (require('./kv_tutorial').kvIsTutorial()) { setBalance(BigInt(Math.round(require('./kv_tutorial').kvPracticeBalance() * 1e8))); return; }
       const srcAddr = sendSource === 'vault' ? (vaultAddr || '') : myAddress;
       if (srcAddr) {
         try {
@@ -233,12 +251,16 @@ export const SendKAS: React.FC<SendKASProps> = ({
             // Get spendable from ledger (excludes committed + IOU)
             if (sendSource === 'vault') {
               setBalance(total); // vault: raw balance only - never sync shared ledger to vault addr
-            } else try {
-              const { syncLedger } = await import('./utxo_ledger');
-              const ledger = await syncLedger(srcAddr);
-              setBalance(ledger.spendableBalance > 0n ? ledger.spendableBalance : total);
-            } catch {
-              setBalance(total); // fallback to raw
+            } else {
+              let _extra = 0n; // KV_HOME_LANE: hot wallet coins behind hashes spend together with the identity coins
+              try { _extra = await require('./kv_home_lane').kvLaneExtraSompi(srcAddr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); } catch {}
+              try {
+                const { syncLedger } = await import('./utxo_ledger');
+                const ledger = await syncLedger(srcAddr);
+                setBalance(ledger.spendableBalance > 0n ? ledger.spendableBalance : total + _extra); // ledger already counts hidden coins (KV_HOME_LANE)
+              } catch {
+                setBalance(total + _extra); // fallback to raw
+              }
             }
           }
         } catch (e) {
@@ -261,27 +283,24 @@ export const SendKAS: React.FC<SendKASProps> = ({
       setError(null);
       
       if (isStealthInput(recipientInput)) {
-        const stealthParts = parseStealthInput(recipientInput);
-        if (stealthParts) {
-          try {
-            const payment = await createStealthPayment(stealthParts.scanPubkey, stealthParts.spendPubkey);
-            setstealthData(payment);
-            setResolved({
-              type: 'stealth',
-              address: payment.oneTimeAddress,
-              scanPubkey: stealthParts.scanPubkey,
-              spendPubkey: stealthParts.spendPubkey,
-              stealthPayment: payment,
-            });
-          } catch {
-            setError('Invalid PO Box address');
-            setResolved(null);
-          }
-        }
+        // [KV_STEALTH_DISABLED] the send path never publishes the ephemeral
+        // pubkey, so the recipient could never find/spend the funds. Block it.
+        setError('Stealth sends are disabled');
+        setResolved(null);
+        setstealthData(null);
         setIsResolving(false);
         return;
       }
-      
+      // KV_ADDR_PROOF: a pasted KasVillage share message - verify the owner proof, send to its address
+      if (/KVHA1\|/.test(recipientInput)) {
+        const _pf = require('./kv_home_lane').kvParseAddrProof(recipientInput);
+        if (!_pf) { setError('That owner proof does not check out - do not trust this address.'); setResolved(null); setIsResolving(false); return; }
+        try { await require('./tx_preview').rememberAddrProof(_pf.address, _pf.publicAddress); } catch {}
+        setRecipientInput(_pf.address);
+        setResolved({ type: 'address', address: _pf.address });
+        setIsResolving(false);
+        return;
+      }
       if (isValidKaspaAddress(recipientInput)) {
         setResolved({ type: 'address', address: recipientInput });
         setIsResolving(false);
@@ -322,14 +341,16 @@ export const SendKAS: React.FC<SendKASProps> = ({
   useEffect(() => {
     (async () => {
       try {
-        const [v, h, fr] = await Promise.all([
-          SecureStore.getItemAsync('kv_vault_address'),
+        const _va = require('./kv_vault_active'); // KV_VAULT_ACTIVE: vault addresses follow the toggle
+        const [v, h, frv] = await Promise.all([
+          _va.kvVaultAddrActive(),
           SecureStore.getItemAsync('kv_kaspa_address'),
-          SecureStore.getItemAsync('kv_frost_vault_address'),
+          _va.kvFrostVaultActive(),
         ]);
-        setVaultAddr(v);
-        setHotAddr(h);
-        setFrostAddr(fr);
+        setVaultAddr(v || null);
+        setHotAddr(_va.kvActiveNet() === 'mainnet' ? ((await SecureStore.getItemAsync('kaspa_address_real')) || h) : h);
+        setFrostAddr(frv ? frv.address : null);
+        setFrostTwoPhone(!!frv && !frv.paperCosign); // card + paper vaults are not the two-phone FROST vault
       } catch {}
     })();
   }, [visible]);
@@ -339,11 +360,12 @@ export const SendKAS: React.FC<SendKASProps> = ({
     if (text) setRecipientInput(text.trim());
   };
   
-  const amountSompi = kasToSompi(parseFloat(amountKas || '0'));
+  const amountSompi = kasToSompi(parseKasAmount(amountKas));
   const canProceed = inputValid && amountSompi > 0n && amountSompi <= balance && !isResolving;
   
   const handlePreview = async () => {
     if (!resolved?.address) return;
+    if (resolved.type === 'stealth' || isStealthInput(recipientInput)) { setError('Stealth sends are disabled'); return; }
     
     setIsLoading(true);
     setError(null);
@@ -363,14 +385,31 @@ export const SendKAS: React.FC<SendKASProps> = ({
       amountKas: sompiToKas(amountSompi),
       estimatedFee,
       total,
-      isStealthPayment: resolved.type === 'stealth',
+      isStealthPayment: false, // KV_STEALTH_DISABLED: stealth recipients are rejected above
     });
+    // KV_SEND_CHECK: is this a look-alike of someone already paid?
+    try { const _sc = require('./kv_send_check'); const _paid = await _sc.kvPaidList(); setSendCheck({ lookAlike: _sc.kvLookAlike(resolved.address, _paid), paidBefore: _sc.kvPaidBefore(resolved.address, _paid) }); } catch { setSendCheck(null); }
     setStep('preview');
     setIsLoading(false);
   };
+  const [sendCheck, setSendCheck] = useState<{ lookAlike: string | null; paidBefore: boolean } | null>(null);
   
+  // KV_CARD_PAPER_VAULT: a card + paper vault signs on the vault screen (card key + scan the paper)
+  const [paperSign, setPaperSign] = useState<any>(null);
   const handleSend = async () => {
     if (!preview || !resolved?.address) return;
+    if (sendSource === 'vault') {
+      const _va = require('./kv_vault_active');
+      if ((await _va.kvVaultKind()) === 'cards_paper') {
+        const fv = await _va.kvFrostVaultActive();
+        if (!fv) { setError('Vault not found on this phone - restore it from your paper first.'); setStep('error'); return; }
+        setPaperSign({ vault: fv, to: resolved.address, kas: sompiToKas(amountSompi) });
+        return;
+      }
+    }
+    if (resolved.type === 'stealth' || preview.isStealthPayment || isStealthInput(recipientInput)) {
+      setError('Stealth sends are disabled'); setStep('error'); return;
+    }
     
     setStep('sending');
     setIsLoading(true);
@@ -385,6 +424,8 @@ export const SendKAS: React.FC<SendKASProps> = ({
       );
       
       if (result.success && result.kaspaTxId) {
+        try { require('./kv_send_check').kvPaidAdd(resolved.address); } catch {} // KV_SEND_CHECK: remember who was paid (look-alike check)
+        try { const _tu = require('./kv_tutorial'); if (_tu.kvIsTutorial()) { const _pa = _tu.kvPracticeAddress(resolved.address.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); _tu.kvPracticeRecord('send', sompiToKas(amountSompi), resolved.address === _pa ? 'Kofi the Baker' : resolved.address.slice(0, 18) + '…', memo || ''); } } catch {} // KV_PRACTICE
         setTxId(result.kaspaTxId);
         setStep('success');
         if (onSuccess) onSuccess(result.kaspaTxId);
@@ -426,6 +467,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
   };
   
   return (
+    <>
     <Modal visible={visible} animationType="slide" transparent>
       <View style={styles.overlay} onStartShouldSetResponder={() => { Keyboard.dismiss(); return false; }}>
         <View style={styles.modal}>
@@ -457,6 +499,16 @@ export const SendKAS: React.FC<SendKASProps> = ({
           {/* Step: Input */}
           {step === 'input' && (
             <View style={styles.content}>
+              {/* KV_PRACTICE: Tutorial send - pretend coins, a pretend neighbor */}
+              {require('./kv_tutorial').kvIsTutorial() ? (
+                <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 10, padding: 12, marginBottom: 12 }}>
+                  <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>🎓 Practice send - pretend coins</Text>
+                  <Text style={{ color: '#e9dfc0', fontSize: 12, marginTop: 4, lineHeight: 17 }}>{'Pay Kofi the Baker for bread. 1) Fill in his address. 2) Enter 10. 3) Tap Preview and check the bold start and end. 4) Confirm & Send. Nothing real moves.'}</Text>
+                  <TouchableOpacity onPress={() => { const a = require('./kv_tutorial').kvPracticeAddress(myAddress && myAddress.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet'); if (a) setRecipientInput(a); if (!amountKas) setAmountKas('10'); }} style={{ marginTop: 8, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}>
+                    <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 13 }}>Fill in Kofi's address</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Send From</Text>
                 <View style={styles.sendToChips}>
@@ -473,7 +525,31 @@ export const SendKAS: React.FC<SendKASProps> = ({
                     </TouchableOpacity>
                     ) : null
                   ))}
+                  {/* KV_SEND_FROST: spend from the two-phone FROST vault on its own screen (second phone cosigns) */}
+                  {onOpenFrostSend && frostTwoPhone ? (
+                    <TouchableOpacity style={styles.sendToChip} onPress={() => {
+                      const to = /^kaspa(test)?:/.test(recipientInput.trim()) ? recipientInput.trim() : (resolved?.address || '');
+                      Alert.alert('Send from FROST (two phones)', 'This opens the FROST send screen' + (to ? ' with your recipient' + (amountKas ? ' and amount' : '') + ' filled in' : '') + '. Your second phone must cosign by scanning QR codes.', [
+                        { text: 'Cancel', style: 'cancel' }, { text: 'Open FROST send', onPress: () => onOpenFrostSend({ to, kas: String(amountKas || '').trim().replace(',', '.') }) }]);
+                    }}>
+                      <Text style={styles.sendToChipText}>FROST (2 phones)</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {/* KV_CASH_NOTE: redeem a transferable note (you choose where it goes) */}
+                  {onOpenCashNote ? (
+                    <TouchableOpacity style={styles.sendToChip} onPress={() => onOpenCashNote('redeem')}>
+                      <Text style={styles.sendToChipText}>Sweep a paper wallet</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {/* KV_SAVINGS_UI: Savings QRs can only pay the hot wallet -> scan one, then send from Hot Wallet */}
+                  {onOpenSavings ? (
+                    <TouchableOpacity style={styles.sendToChip} onPress={() => Alert.alert('Spend from Savings', 'A Savings QR can only move its coins into your hot wallet. Scan one now; then send from Hot Wallet as usual.', [
+                      { text: 'Cancel', style: 'cancel' }, { text: 'Scan a Savings QR', onPress: () => onOpenSavings('scan') }])}>
+                      <Text style={styles.sendToChipText}>Savings</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
+                {onOpenSavings ? (() => { const { KvSavingsTally } = require('./SavingsQRScreen'); return <KvSavingsTally style={{ marginTop: 2, marginBottom: 8 }} onPress={() => onOpenSavings('scan')} />; })() : null}
                 <Text style={styles.inputLabel}>Send To</Text>
                 <View style={styles.sendToChips}>
                   {[
@@ -482,6 +558,8 @@ export const SendKAS: React.FC<SendKASProps> = ({
                     { label: 'FROST Vault', addr: frostAddr },
                   ].map(({ label, addr }) => {
                     if (!addr) return null;
+                    // KV_CHIP_SAMENET: never offer a destination on the other network
+                    if (addr.split(':')[0] !== (require('./kv_vault_active').kvActiveNet() === 'mainnet' ? 'kaspa' : 'kaspatest')) return null;
                     const effectiveSender = sendSource === 'vault' ? vaultAddr : myAddress;
                     const isSelf = addr === effectiveSender;
                     return (
@@ -497,6 +575,18 @@ export const SendKAS: React.FC<SendKASProps> = ({
                       </TouchableOpacity>
                     );
                   })}
+                  {onOpenSavings ? (
+                    <TouchableOpacity style={styles.sendToChip} onPress={() => Alert.alert('Add to Savings', 'Savings has no address to send to. Add to vault moves KAS from your hot wallet into printed QR slips.', [
+                      { text: 'Cancel', style: 'cancel' }, { text: 'Add to vault', onPress: () => onOpenSavings('add', String(amountKas || '').trim()) }])}>
+                      <Text style={styles.sendToChipText}>Savings vault</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {onOpenCashNote ? (
+                    <TouchableOpacity style={styles.sendToChip} onPress={() => Alert.alert('Paper wallet', 'Puts this amount on a printable QR. Whoever holds the paper can claim the coins - hand it to the person you are paying; they scan it and choose where it goes.', [
+                      { text: 'Cancel', style: 'cancel' }, { text: 'Put it on paper', onPress: () => onOpenCashNote('make', String(amountKas || '').trim()) }])}>
+                      <Text style={styles.sendToChipText}>Paper wallet</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
                 <View style={styles.addressInputRow}>
                   <TextInput
@@ -652,10 +742,24 @@ export const SendKAS: React.FC<SendKASProps> = ({
                   <Text style={styles.previewLabel}>
                     {resolved.type === 'stealth' ? 'One-Time Address' : 'To'}
                   </Text>
-                  <Text style={styles.previewAddress} numberOfLines={2}>
-                    {preview.toAddress}
-                  </Text>
+                  {(() => { const _p = require('./kv_send_check').kvAddrParts(preview.toAddress); return (
+                  <Text style={styles.previewAddress} numberOfLines={3}>
+                    {_p[0]}<Text style={{ fontWeight: '900', color: '#111' }}>{_p[1]}</Text>{_p[2]}<Text style={{ fontWeight: '900', color: '#111' }}>{_p[3]}</Text>
+                  </Text>); })()}
                 </View>
+                {/* KV_SEND_CHECK: one plain sentence + new/known recipient */}
+                <Text style={{ fontSize: rs.font(13), color: '#374151', marginTop: rs.s(4), marginBottom: rs.s(6) }}>
+                  {'You are sending ' + preview.amountKas.toFixed(8).replace(/\.?0+$/, '') + ' KAS. Check the bold start and end of the address against what the person gave you.'}
+                  {sendCheck ? (sendCheck.paidBefore ? '  You have paid this address before.' : '  First time paying this address.') : ''}
+                </Text>
+                {sendCheck && sendCheck.lookAlike ? (
+                  <View style={{ backgroundColor: '#FEE2E2', borderColor: '#DC2626', borderWidth: 1, borderRadius: rs.s(10), padding: rs.s(10), marginBottom: rs.s(8) }}>
+                    <Text style={{ color: '#991B1B', fontWeight: '800', fontSize: rs.font(13) }}>⚠ Look-alike address</Text>
+                    <Text style={{ color: '#991B1B', fontSize: rs.font(12), marginTop: rs.s(4) }}>
+                      {'This starts and ends like an address you paid before, but the middle is different:\n' + sendCheck.lookAlike + '\n\nScammers send tiny amounts from look-alike addresses so you copy theirs from history. Get the address from the person directly.'}
+                    </Text>
+                  </View>
+                ) : null}
                 
                 <View style={styles.previewRow}>
                   <Text style={styles.previewLabel}>Amount</Text>
@@ -696,7 +800,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
                 
                 <TouchableOpacity
                   style={[styles.confirmBtn, resolved.type === 'stealth' && styles.confirmBtnStealth]}
-                  onPress={handleSend}
+                  onPress={() => require('./kv_guide').kvExplainThen('send-confirm', handleSend, { once: true })}
                 >
                   <Text style={styles.confirmBtnText}>Confirm & Send</Text>
                 </TouchableOpacity>
@@ -708,11 +812,11 @@ export const SendKAS: React.FC<SendKASProps> = ({
           {step === 'sending' && (
             <View style={styles.statusContainer}>
               <ActivityIndicator size="large" color={COLORS.amber500} />
-              <Text style={styles.statusTitle}>Sending...</Text>
+              <Text style={styles.statusTitle}>🔍 Simulating transaction…</Text>
               <Text style={styles.statusSubtitle}>
                 {resolved?.type === 'stealth' 
                   ? 'Creating PO Box payment and broadcasting'
-                  : 'Authenticating and broadcasting transaction'}
+                  : 'Checking exactly what this transaction does before you sign (KV_TX_SIM). Then authenticating and broadcasting.'}
               </Text>
             </View>
           )}
@@ -720,6 +824,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
           {/* Step: Success */}
           {step === 'success' && txId && (
             <View style={styles.statusContainer}>
+              <KvQuote />
               <View style={[styles.successIcon, resolved?.type === 'stealth' && styles.successIconStealth]}>
                 {resolved?.type === 'stealth' ? (
                   <Shield size={rs.s(48)} color={COLORS.purple500} />
@@ -775,6 +880,22 @@ export const SendKAS: React.FC<SendKASProps> = ({
         </View>
       </View>
     </Modal>
+      {paperSign ? (() => {
+        const { VaultQRSignScreen } = require('./VaultQRSignScreen');
+        return (
+          <VaultQRSignScreen
+            visible={true}
+            vault={paperSign.vault}
+            initialRecipient={paperSign.to}
+            initialAmountKas={String(paperSign.kas)}
+            getPrivateKeyHex={() => require('./kasvillage_cold_wallet').vaultCardKeyHex()}
+            onClose={() => setPaperSign(null)}
+            onSuccess={(id: string) => { setPaperSign(null); setTxId(id); setStep('success'); if (onSuccess) onSuccess(id); setTimeout(() => { onBalanceRefresh?.(); }, 2000);
+              setTimeout(() => { Alert.alert('Return vault to cold?', 'Remove the vault key from this phone again. Your cards (and the paper) stay the only keys.', [{ text: 'Stay warm', style: 'cancel' }, { text: 'Go Cold', onPress: async () => { await vaultGoCold(); } }]); }, 800); }}
+          />
+        );
+      })() : null}
+    </>
   );
 };
 

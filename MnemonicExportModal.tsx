@@ -16,6 +16,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { useStreamer, isStreamer, maskAddr, STREAMER_BAL, STREAMER_USD } from './streamer_mode'; // KV_STREAMER
 import {
   X,
   Eye,
@@ -108,7 +109,7 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
 
   const handleCopyMnemonic = async () => {
     try {
-      await Clipboard.setStringAsync(mnemonic);
+      await Clipboard.setStringAsync(mnemonic); setTimeout(() => { Clipboard.getStringAsync().then((c: string) => { if (c === mnemonic) Clipboard.setStringAsync(''); }).catch(() => {}); }, 60000); /* KV_CLIP_CLEAR */
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -147,7 +148,7 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
     try {
       Alert.alert(
         '🖨️ Print Instructions',
-        `1. Screenshot this seed grid (PIN & WiFi off)\n2. Print on secure color printer\n3. Store in waterproof safe\n4. NEVER take digital photos after\n5. Destroy screenshot after printing`,
+        `1. Write the words on paper by hand, in order\n2. Check every word twice\n3. Store the paper in a waterproof safe\n4. NEVER screenshot or photograph them - photos sync to iCloud / Google Photos\n5. Never type them into any website`,
         [{ text: 'Screenshot Now', onPress: () => setSelectedFormat(null) }]
       );
     } finally {
@@ -157,6 +158,7 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
 
   const handleDeleteSeed = () => {
     if (confirmDelete) {
+      try { require('expo-secure-store').deleteItemAsync('kv_mnemonic').catch(() => {}); } catch {} // KV_SEED_DELETE: the key stays, only the 12 words go
       Alert.alert(
         '⚠️ Seed Deleted',
         'Your 12-word seed has been removed from KasVillage. Keep it safe in your Ledger/Tangem or write-down.',
@@ -168,6 +170,15 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
   };
 
   if (!visible) return null;
+  if (isStreamer()) return (
+    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
+      <View style={styles.overlay}><View style={styles.modal}>
+        <Text style={styles.title}>🎥 Streamer Mode is on</Text>
+        <Text style={{ color: '#A8A29E', marginVertical: 12 }}>Seed and key export are locked while streaming. Turn Streamer Mode off in Profile first.</Text>
+        <TouchableOpacity onPress={onClose} style={{ padding: 12, alignItems: 'center' }}><Text style={{ color: '#F59E0B', fontWeight: 'bold' }}>Close</Text></TouchableOpacity>
+      </View></View>
+    </Modal>
+  );
 
   return (
     <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>

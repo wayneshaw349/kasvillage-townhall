@@ -4,7 +4,7 @@
 // Town Hall features:
 // - Verification search (check any APT/address/DApp/user stats)
 // - SEND: Submit codebase/content for verification → Town Hall generates SNARK proof
-// - RECEIVE: Download your verification proof from Arweave
+// - RECEIVE: Your proofs (on-phone; verifiable at /api/verify/*-check)
 // - User Stats verification (prove stats are real)
 // - DApp/Store rule compliance verification
 // - APT conflict resolution (same number → prompt change)
@@ -67,6 +67,37 @@ import { lookupByAddress, lookupByApt, lookupCounterparty } from './counterparty
 import { LedgerService } from './LedgerService';
 
 const TOWNHALL_BASE = 'https://kasvillage.app.runonflux.io';
+
+// KV_NO_ARWEAVE: Arweave/Turbo is dead (402). Proofs live on the phone and are checked against
+// the live verifier (POST /api/verify/{kind}-check) the moment they arrive - anyone can repeat
+// that check with the copied proof. Nothing waits on an upload, so nothing sits "pending".
+const KV_TH_PROOFS = 'kv_th_proofs_v2';
+type KvProofKind = 'stats' | 'dapp' | 'academic';
+async function kvCheckProof(kind: KvProofKind, proof: any): Promise<boolean> {
+  try {
+    const r = await fetch(TOWNHALL_BASE + '/api/verify/' + kind + '-check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proof }),
+    });
+    const j = await r.json();
+    return !!(j && j.valid);
+  } catch { return false; }
+}
+async function kvSaveProof(id: string, kind: KvProofKind, proof: any): Promise<void> {
+  try {
+    const AS = require('@react-native-async-storage/async-storage').default;
+    const all = JSON.parse((await AS.getItem(KV_TH_PROOFS)) || '{}');
+    all[id] = { kind, proof, savedAt: Date.now() };
+    const ids = Object.keys(all).sort((a, b) => (all[b].savedAt || 0) - (all[a].savedAt || 0));
+    for (const old of ids.slice(30)) delete all[old];   // keep the newest 30
+    await AS.setItem(KV_TH_PROOFS, JSON.stringify(all));
+  } catch (e) { console.warn('[TownHall] proof save failed:', e); }
+}
+async function kvLoadProof(id: string): Promise<{ kind: KvProofKind; proof: any } | null> {
+  try {
+    const AS = require('@react-native-async-storage/async-storage').default;
+    return JSON.parse((await AS.getItem(KV_TH_PROOFS)) || '{}')[id] || null;
+  } catch { return null; }
+}
 
 // ============================================================================
 // RESPONSIVE SCALER
@@ -180,8 +211,10 @@ interface VerificationEvent {
   id: string;
   type: 'dapp' | 'store' | 'academic' | 'service' | 'stats' | 'identity';
   name: string;
-  status: 'pending' | 'verified' | 'rejected';
-  arweaveTx?: string;
+  status: 'pending' | 'verified' | 'rejected' | 'expired';
+  arweaveTx?: string;        // legacy (Arweave era); unused
+  proofId?: string;          // key into the on-phone proof store (KV_TH_PROOFS)
+  proofType?: string;
   timestamp: number;
 }
 
@@ -230,6 +263,74 @@ interface StatsResult {
   error?: string;
 }
 
+// KV_LINK_CHECK: paste any link -> TownHall's canary fetches it (following redirects, checking
+// every hop) and scores it for phishing signs: look-alike domains, seed/key prompts, clipboard hijacks,
+// wallet-drainer scripts. Advisory - the verdict signing key is retired, so it is unsigned.
+const LinkCheck: React.FC = () => {
+  const [url, setUrl] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<any>(null);
+  const run = async () => {
+    let u = url.trim();
+    if (!u) return;
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u.replace(/^\/+/, '');
+    setBusy(true); setRes(null);
+    try {
+      const r: any = await require('./canary_verify').scanUrl(u);
+      setRes(r && r.verdict ? { v: r.verdict, checked: u } : { err: String((r && r.error) || 'TownHall unreachable - try again') });
+    } catch (e: any) { setRes({ err: String(e?.message || e) }); }
+    finally { setBusy(false); }
+  };
+  const col = (v: string) => v === 'dangerous' ? '#dc2626' : v === 'suspicious' ? '#d97706' : '#059669';
+  return (
+    <View>
+      <View style={{ flexDirection: 'row', gap: rs.s(8), marginTop: rs.s(8) }}>
+        <TextInput value={url} onChangeText={setUrl} placeholder="Paste a link (store site, DM link, airdrop...)" placeholderTextColor="#9ca3af"
+          autoCapitalize="none" autoCorrect={false} keyboardType="url"
+          style={{ flex: 1, borderWidth: 1, borderColor: '#d6d3d1', borderRadius: rs.s(8), paddingHorizontal: rs.s(10), paddingVertical: rs.s(8), fontSize: rs.font(12), color: '#1c1917', backgroundColor: '#fff' }} />
+        <TouchableOpacity onPress={run} disabled={busy || !url.trim()}
+          style={{ backgroundColor: busy ? '#a8a29e' : '#1c1917', borderRadius: rs.s(8), paddingHorizontal: rs.s(14), justifyContent: 'center' }}>
+          {busy ? <ActivityIndicator color="#fff" /> : <Text style={{ color: '#fff', fontWeight: '700', fontSize: rs.font(12) }}>Check</Text>}
+        </TouchableOpacity>
+      </View>
+      {res && res.err ? <Text style={{ marginTop: rs.s(8), fontSize: rs.font(11), color: '#991b1b' }}>{res.err}</Text> : null}
+      {res && res.v ? (
+        <View style={{ marginTop: rs.s(8), borderLeftWidth: 4, borderLeftColor: col(res.v.verdict), paddingLeft: rs.s(8) }}>
+          <Text style={{ fontWeight: '800', fontSize: rs.font(13), color: col(res.v.verdict) }}>
+            {res.v.verdict === 'dangerous' ? '⛔ Dangerous' : res.v.verdict === 'suspicious' ? '⚠ Suspicious' : '✓ No scam signs found'}  ·  score {res.v.score}
+          </Text>
+          <Text style={{ fontSize: rs.font(10), color: '#57534e', marginTop: 2 }} numberOfLines={2}>{String(res.v.host || '')} — {String(res.v.url || '')}</Text>
+          {(res.v.findings || []).slice(0, 6).map((f: any, i: number) => (
+            <Text key={i} style={{ fontSize: rs.font(11), color: '#44403c', marginTop: 2 }}>• {String(f.detail || f.code)}</Text>
+          ))}
+          <Text style={{ fontSize: rs.font(9), color: '#78716c', marginTop: rs.s(6) }}>
+            Advisory only - not 100% proof that a link is safe. A clean result means no known scam signs were found, nothing more. Always proceed with caution, and never type your seed words or keys into any website.
+          </Text>
+          {/* KV_LINK_OPEN: clean -> open in the phone's own browser (never inside KasVillage) after a confirm;
+              suspicious/dangerous -> copy only. Opens exactly the link that was checked. */}
+          <View style={{ flexDirection: 'row', gap: rs.s(8), marginTop: rs.s(8) }}>
+            {res.v.verdict === 'clean' && /^https:\/\//i.test(String(res.checked || '')) ? ( /* AUDIT 2026-11-01: Open only for https; http is copy-only */
+              <TouchableOpacity
+                onPress={() => Alert.alert('Open in your browser?',
+                  'Advisory only - not proof it is safe. This opens in your phone\'s browser, outside KasVillage. Never type your seed words or keys into a website.\n\n' + String(res.checked),
+                  [{ text: 'Cancel', style: 'cancel' },
+                   { text: 'Open', onPress: () => { Linking.openURL(String(res.checked)).catch(() => Alert.alert('Could not open', 'No browser accepted this link.')); } }])}
+                style={{ backgroundColor: '#059669', borderRadius: rs.s(8), paddingHorizontal: rs.s(14), paddingVertical: rs.s(7) }}>
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: rs.font(12) }}>Open in browser</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              onPress={async () => { try { await Clipboard.setStringAsync(String(res.checked || res.v.url || '')); Alert.alert('Copied', 'Link copied.'); } catch {} }}
+              style={{ borderWidth: 1, borderColor: '#d6d3d1', borderRadius: rs.s(8), paddingHorizontal: rs.s(14), paddingVertical: rs.s(7) }}>
+              <Text style={{ color: '#1c1917', fontWeight: '700', fontSize: rs.font(12) }}>Copy link</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+};
+
 const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; myPubkey?: string | null }> = ({ myApt, myAddress, myPubkey }) => {
   const [lookupQuery, setLookupQuery] = useState('');
   const [isLooking, setIsLooking] = useState(false);
@@ -268,6 +369,14 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
         }
       }
 
+      // KV_LOOKUP_NET: the network this lookup is ABOUT follows the Real/Tutorial toggle.
+      // On mainnet the chain is the ONLY source: the relay's /user-stats tallies are
+      // testnet-era and carry no network, so they must never stand in for mainnet history.
+      const _net: string = require('./kv_vault_active').kvActiveNet();
+      if (_net === 'mainnet' && lookupResult?.pubkey) lookupResult = { pubkey: lookupResult.pubkey, stats: {} };
+      // A pubkey/address resolves straight from its bytes - no relay record needed to look it up
+      if (!lookupResult?.pubkey && /^0[23][0-9a-f]{64}$/.test(_qLow)) lookupResult = { pubkey: _qLow, stats: {} };
+
       // KASPA-AUTHORITATIVE: scan awaited; chain result feeds setResult below.
       let _scanRes: any = null;
       if (lookupResult?.pubkey) {
@@ -275,7 +384,7 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
         setKvScan(null);
         setKvScanning(true);
         try {
-          _scanRes = await (await import('./counterparty_scan')).scanCounterparty(_pk, 'testnet-10', 40);
+          _scanRes = await (await import('./counterparty_scan')).scanCounterparty(_pk, _net, 40, false);
           setKvScan(_scanRes);
         } catch (e) { console.warn('[StatsLookup] scan failed:', e); setKvScan({ error: true }); }
         finally { setKvScanning(false); }
@@ -289,64 +398,37 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
         let lastAttested = 0;
         let deviceHashPrefix = '';
         let attestationFound = false;
-        try {
-          const attQuery = `{
-            transactions(
-              tags: [
-                { name: "App-Name", values: ["KasVillage"] },
-                { name: "KV-Type", values: ["device-attestation"] },
-                { name: "KV-Pubkey", values: ["${lookupResult.pubkey}"] }
-              ],
-              sort: HEIGHT_DESC,
-              first: 1
-            ) {
-              edges { node { tags { name value } } }
-            }
-          }`;
-          const attRes = await fetch('https://arweave.net/graphql', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: attQuery }),
-          });
-          if (attRes.ok) {
-            const attData = await attRes.json();
-            const attTags = attData?.data?.transactions?.edges?.[0]?.node?.tags;
-            if (attTags) {
-              attestationFound = true;
-              for (const tag of attTags) {
-                if (tag.name === 'KV-Platform') platform = tag.value;
-                if (tag.name === 'KV-DeviceHash') deviceHashPrefix = tag.value.slice(0, 8);
-              }
-              // Get timestamp from attestation payload or block time
-              const tsTag = attTags.find((t: {name: string}) => t.name === 'KV-Timestamp');
-              if (tsTag) lastAttested = parseInt(tsTag.value, 10);
-            }
-          }
-        } catch (e) {
-          console.warn('[StatsLookup] Attestation query failed:', e);
-        }
+        // KV_NO_ARWEAVE: device-attestation lookups lived on Arweave (dead); not shown.
 
-        // Query Arweave for stats proof
+        // KV_NO_ARWEAVE: ask Town Hall for a FRESH chain-sourced stats proof, then check it
+        // against the public verifier right here.
         let proofTxId = "";
         let proofType = "";
         let l1EventsRoot = "";
         let proofVerified = false;
+        let proofJson: any = null;
         try {
-          const proofGql = JSON.stringify({ query: `{transactions(tags:[{name:"App-Name",values:["KasVillage"]},{name:"KV-Type",values:["stats-proof"]},{name:"KV-Pubkey",values:["${lookupResult.pubkey}"]}],first:1,sort:HEIGHT_DESC){edges{node{id tags{name value}}}}}` });
-          const proofRes = await fetch('https://arweave.net/graphql', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: proofGql });
-          if (proofRes.ok) {
-            const proofData = await proofRes.json();
-            const proofEdge = proofData?.data?.transactions?.edges?.[0];
-            if (proofEdge) {
-              proofTxId = proofEdge.node.id;
-              proofVerified = true;
-              const tags = proofEdge.node.tags || [];
-              proofType = tags.find((t: any) => t.name === 'KV-ProofType')?.value || 'Halo2-IPA';
-            }
+          const pr = await fetch(TOWNHALL_BASE + '/api/verify/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pubkey: lookupResult.pubkey, network: _net }) });
+          const pj = await pr.json();
+          if (pj && pj.proof) {
+            proofJson = pj.proof;
+            proofType = String(pj.proof.proof_type || '');
+            l1EventsRoot = String(pj.proof.public_inputs?.l1_events_root || '');
+            // Bind the proof to THIS lookup: its public pubkey_hash must be sha256(pubkey).
+            let _boundOk = false;
+            try {
+              const { sha256 } = require('@noble/hashes/sha256'); const { bytesToHex, utf8ToBytes } = require('@noble/hashes/utils');
+              _boundOk = String(pj.proof.public_inputs?.pubkey_hash || '').toLowerCase() === bytesToHex(sha256(utf8ToBytes(String(lookupResult.pubkey))));
+            } catch {}
+            proofVerified = _boundOk && (await kvCheckProof('stats', pj.proof));
+            if (!_boundOk) console.warn('[StatsLookup] proof is not about this pubkey - rejected');
           }
-        } catch (e) { console.warn('[StatsLookup] Proof query failed:', e); }
+        } catch (e) { console.warn('[StatsLookup] Proof fetch/check failed:', e); }
 
-        const _useChain = _scanRes && !_scanRes.error && _scanRes.total > 0;
+        // mainnet: the scan is authoritative even at zero (a fresh record is a real answer);
+        // testnet keeps the legacy relay fallback when the scan finds nothing
+        const _useChain = _scanRes && !_scanRes.error && (_net === 'mainnet' || _scanRes.total > 0);
         const _cs = _useChain ? _scanRes.settled : (s.successes ?? 0);
         const _cd = _useChain ? _scanRes.deadlocked : (s.deadlocks ?? 0);
         if (_useChain) console.log('[StatsLookup] KASPA-AUTHORITATIVE — settled:', _cs, 'deadlocked:', _cd);
@@ -365,7 +447,8 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
           proofType,
           l1EventsRoot,
           proofVerified,
-        });
+          proofJson,
+        } as any);
       } else {
         setResult({ pubkey: '', apt: '', xp: 0, pComplete: 0, successes: 0, deadlocks: 0, attestationFound: false, error: 'Not found — user may not have completed a transaction yet' });
       }
@@ -409,7 +492,7 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
           {kvScanning && <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>Reading the chain...</Text>}
           {kvScan && kvScan.error && <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>Unavailable right now.</Text>}
           {kvScan && !kvScan.error && kvScan.total === 0 && (
-            <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>No escrow history found for this key.</Text>
+            <Text style={{ fontSize: rs.font(11), color: COLORS.stone400 }}>No agreement history found for this key.</Text>
           )}
           {kvScan && !kvScan.error && kvScan.total > 0 && (
             <>
@@ -460,11 +543,11 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
             </View>
             <View style={{ alignItems: 'center' }}>
               <Text style={{ fontSize: rs.font(18), fontWeight: '900', color: COLORS.green600 }}>{result.successes}</Text>
-              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Success</Text>
+              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Finished</Text>
             </View>
             <View style={{ alignItems: 'center' }}>
               <Text style={{ fontSize: rs.font(18), fontWeight: '900', color: COLORS.amber600 }}>{result.deadlocks}</Text>
-              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Deadlock</Text>
+              <Text style={{ fontSize: rs.font(10), color: COLORS.stone500 }}>Unresolved</Text>
             </View>
           </View>
         </View>
@@ -521,7 +604,7 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
 
       {result && !result.error && result.proofVerified && (
         <TouchableOpacity
-          onPress={() => result.proofTxId && Linking.openURL("https://arweave.net/" + result.proofTxId)}
+          onPress={async () => { if ((result as any).proofJson) { await Clipboard.setStringAsync(JSON.stringify({ kind: 'stats', proof: (result as any).proofJson, check: 'POST ' + TOWNHALL_BASE + '/api/verify/stats-check' })); Alert.alert('Proof copied', 'Anyone can check it.'); } }}
           style={{
             marginTop: rs.s(8),
             padding: rs.s(10),
@@ -533,14 +616,14 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
         >
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <Text style={{ fontSize: rs.font(12), fontWeight: '700', color: '#166534' }}>
-              🔒 SNARK Proof Verified
+              🔐 Stats proof verified (fresh from the chain)
             </Text>
             <Text style={{ fontSize: rs.font(10), color: '#166534' }}>
               {result.proofType}
             </Text>
           </View>
           <Text style={{ fontSize: rs.font(9), color: COLORS.stone400, marginTop: rs.s(4) }}>
-            TX: {result.proofTxId?.slice(0, 24)}... (tap to view on Arweave)
+            Events root {String(result.l1EventsRoot || '').slice(0, 16)}… · tap to copy the proof
           </Text>
         </TouchableOpacity>
       )}
@@ -555,10 +638,10 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
           borderColor: '#fde68a',
         }}>
           <Text style={{ fontSize: rs.font(12), fontWeight: '700', color: '#92400e' }}>
-            ⚠️ No SNARK proof on Arweave
+            ⚠️ Stats proof not verified
           </Text>
           <Text style={{ fontSize: rs.font(10), color: COLORS.stone500, marginTop: 2 }}>
-            This user has not generated a verifiable stats proof yet
+            Town Hall did not return a proof that passes the public check (offline, or the proof failed). The chain scan above still stands on its own.
           </Text>
         </View>
       )}
@@ -858,6 +941,7 @@ const TownHallBackground: React.FC = () => {
 // MAIN COMPONENT
 // ============================================================================
 export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavigateNodeRegister }) => {
+  const [thTab, setThTab] = React.useState<'check' | 'mine' | 'nodes' | 'report'>('check'); // KV_TH_UI: three jobs, three tabs
   // State
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
@@ -923,93 +1007,104 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
       // Load verification events from storage
       const eventsJson = await SecureStore.getItemAsync('kv_verification_events');
       if (eventsJson) {
-        setVerificationEvents(JSON.parse(eventsJson));
+        // KV_NO_ARWEAVE: Arweave-era "pending" entries waited on an upload that never lands
+        const evs: VerificationEvent[] = JSON.parse(eventsJson).map((e: VerificationEvent) =>
+          e.status === 'pending' && !e.proofId ? { ...e, status: 'expired' as const } : e);
+        setVerificationEvents(evs);
       }
     };
     loadData();
   }, []);
   
   // Search for verification (APT, address, DApp, stats)
+  // KV_SEARCH_CHAIN: the old search read Arweave (retired - its gateway answers non-JSON, hence
+  // "Parse: error decoding response body"). Now chain-only:
+  //  - kaspa: address / pubkey -> resolved from its own bytes
+  //  - APT number -> an APT is a one-way hash of a pubkey, so it can only be matched against keys
+  //    we already know: you, plus every signed publisher/operator on the Kaspa registries
+  //  - "Verified" = has a signed, on-chain KasVillage listing (game/DApp) or operator announce
   const handleSearch = async () => {
-    if (!searchQuery.trim()) return;
-    
+    const query = searchQuery.trim();
+    if (!query) return;
     setIsSearching(true);
     setSearchResult(null);
-    
     try {
-      const query = searchQuery.trim();
-      
-      // Determine search type
-      let searchType: 'apt' | 'address' | 'dapp' | 'store' | 'stats' = 'apt';
-      if (query.toLowerCase().startsWith('kaspa:')) {
-        searchType = 'address';
-      } else if (query.toLowerCase().startsWith('dapp-') || query.toLowerCase().startsWith('game-')) {
-        searchType = 'dapp';
-      } else if (query.toLowerCase().startsWith('store-')) {
-        searchType = 'store';
-      } else if (query.toLowerCase().startsWith('stats-') || query.toLowerCase().includes('stats')) {
-        searchType = 'stats';
-      }
-      
-      // Route to correct endpoint based on search type
-      const BASE = 'https://kasvillage.app.runonflux.io';
-      let url = '';
-      let method = 'GET';
-      let body = undefined;
-      
-      const isApt = query.toUpperCase().startsWith('APT-') || /^\d{5,}$/.test(query);
-      const isPubkey = /^[0-9a-fA-F]{64,66}$/.test(query);
-      
-      if (searchType === 'dapp') {
-        url = isApt ? `${BASE}/api/dapp/apt/${query}` : `${BASE}/api/dapp/${query}`;
-      } else if (searchType === 'store') {
-        url = isApt ? `${BASE}/api/storefront/apt/${query}` : `${BASE}/api/storefront/${query}`;
-      } else if (searchType === 'stats') {
-        const id = query.replace(/^stats-/i, '');
-        url = isApt ? `${BASE}/api/counterparty/apt/${id}` : `${BASE}/api/counterparty/${id}`;
+      const net: string = require('./kv_vault_active').kvActiveNet();
+      const low = query.toLowerCase();
+      const getJson = async (u: string) => {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+        try { const r = await fetch(u, { signal: ctl.signal }); return r.ok ? await r.json() : null; } catch { return null; } finally { clearTimeout(t); }
+      };
+      const [idx, reg] = await Promise.all([
+        getJson(`${TOWNHALL_BASE}/api/games/index?network=${net}`),
+        getJson(`${TOWNHALL_BASE}/api/nodes/registry?network=${net}`),
+      ]);
+      const listings: any[] = [...((idx && idx.games) || []), ...((idx && idx.dapps) || [])];
+      const operators: any[] = (reg && reg.nodes) || [];
+      const xOf = (pk: string) => { const h = String(pk || '').toLowerCase(); return h.length === 66 ? h.slice(2) : h; };
+      const known = new Set<string>();
+      if (myPubkey) known.add(xOf(myPubkey));
+      listings.forEach(g => g.publisher && known.add(xOf(g.publisher)));
+      operators.forEach(o => o.owner && known.add(xOf(o.owner)));
+
+      let x: string | null = null;
+      let byName: any = null;
+      let fullKnown = ''; let noParity = false; let manyPub = 0; // AUDIT 2026-11-01: APT needs the real 02/03 prefix
+      if (low.startsWith('kaspa:') || low.startsWith('kaspatest:')) {
+        const pk = require('./kv_proposal').addressToPubkey(low);
+        if (pk) x = xOf(pk);
+        noParity = true; // an address carries only the x-only key
+      } else if (/^(0[23])?[0-9a-f]{64}$/.test(low)) {
+        x = xOf(low); if (low.length === 66) fullKnown = low;
+      } else if (/^(apt-)?\d{5,}$/.test(low)) {
+        const n = low.replace(/^apt-/, '');
+        for (const k of known) {
+          const _f = [k, '02' + k, '03' + k].find(f => verifyApt(f, n).valid);
+          if (_f) { x = k; fullKnown = _f.length === 66 ? _f : ''; break; }
+        }
+        if (!x) {
+          setSearchResult({ found: false, error: `APT-${n} isn't a publisher or operator on ${net}. An APT number is a one-way fingerprint of a key, so other people can only be found by their kaspa: address or public key (ask them to copy it from Town Hall).` });
+          return;
+        }
       } else {
-        // Default: APT or pubkey lookup
-        url = isApt ? `${BASE}/api/counterparty/apt/${query}` : isPubkey ? `${BASE}/api/counterparty/${query}` : `${BASE}/api/counterparty/apt/APT-${query}`;
+        const q = low.replace(/^(dapp|game|store)-/, '');
+        // AUDIT 2026-11-01: exact (trimmed, case-insensitive) name or head-id prefix only - no substring guess
+        const _hits = listings.filter(g => String(g.name || '').trim().toLowerCase() === q || (q.length >= 8 && String(g.head || '').toLowerCase().startsWith(q)));
+        manyPub = new Set(_hits.map(g => xOf(g.publisher))).size;
+        byName = _hits[0] || null;
+        if (byName) { x = xOf(byName.publisher); if (String(byName.publisher || '').length === 66) fullKnown = String(byName.publisher).toLowerCase(); }
       }
-      
-      const response = await fetch(url);
-      const data = await response.json();
-      
-      if (data.ok !== false && !data.error) {
-        // Map response to search result format
-        const stats = data.stats || data;
-        setSearchResult({
-          found: true,
-          type: searchType,
-          verified: stats.citadel_tier !== 'guest',
-          aptNumber: stats.apt_alias || query,
-          address: stats.pubkey,
-          name: stats.brand_name || stats.pubkey?.slice(0, 12),
-          traits: 0,
-          arweaveTx: stats.arweave_tx,
-          isOwner: false,
-          xp: stats.xp || 0,
-          pComplete: stats.p_complete || 0.5,
-          successes: stats.successes || 0,
-          deadlocks: stats.deadlocks || 0,
-          statsProofTx: undefined,
-          rulesFollowed: true,
-          violations: [],
-        });
-      } else {
-        setSearchResult({
-          found: false,
-          error: data.error || 'Not found',
-        });
+      if (!x || !/^[0-9a-f]{64}$/.test(x)) {
+        setSearchResult({ found: false, error: 'Not found. Search an APT number, a kaspa: address, a public key, or a game/DApp name.' });
+        return;
       }
-    } catch (error) {
+      const mine = listings.filter(g => xOf(g.publisher) === x);
+      const op = operators.find(o => xOf(o.owner) === x);
+      const isMe = !!myPubkey && xOf(myPubkey) === x;
+      if (!fullKnown) { const _l = mine.find((g: any) => String(g.publisher || '').length === 66) || (op && String(op.owner || '').length === 66 ? { publisher: op.owner } : null); if (_l) { fullKnown = String(_l.publisher).toLowerCase(); noParity = false; } }
+      const fullPk = (isMe && myPubkey) ? myPubkey : fullKnown; // AUDIT 2026-11-01: never guess the 02 prefix
+      let addr = '';
+      try { addr = require('./wallet_registration_v2').kaspaAddressFromXOnly(require('@noble/hashes/utils').hexToBytes(x), net === 'mainnet' ? 'kaspa' : 'kaspatest'); } catch {}
+      const apt = isMe && myApt ? myApt : fullPk ? 'APT-' + deriveApt(fullPk) : (noParity ? 'APT unknown (address has no parity)' : 'APT unknown');
+      const what = manyPub > 1 ? 'Several publishers use this name (' + manyPub + ') - search by kaspa: address or public key instead'
+        : byName ? byName.name
+        : mine.length ? `${mine.length} listing${mine.length > 1 ? 's' : ''}: ${mine.slice(0, 3).map((g: any) => g.name).join(', ')}`
+        : op ? `${op.svc} operator${op.bond_unspent ? ' (10 KAS bond held)' : ''}` : (isMe ? 'You' : 'No listings yet');
       setSearchResult({
-        found: false,
-        error: 'Search failed. Try again.',
-      });
+        found: true,
+        type: (byName || mine.length) ? 'dapp' : op ? 'operator' as any : 'address' as any,
+        verified: manyPub <= 1 && (mine.length > 0 || !!op),
+        aptNumber: apt,
+        address: addr || fullPk || x,
+        advisory: true, // AUDIT 2026-11-01: from the relay index; signatures are not re-verified on this phone
+        name: what,
+        isOwner: isMe,
+      } as any);
+    } catch (e: any) {
+      setSearchResult({ found: false, error: 'Search failed: ' + String(e?.message || e) });
+    } finally {
+      setIsSearching(false);
     }
-    
-    setIsSearching(false);
   };
   
   // SEND: Submit content for verification
@@ -1020,7 +1115,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
     }
     
     if (sendType === 'dapp' && !sendCodeUrl.trim()) {
-      Alert.alert('Error', 'Code URL is required for DApp verification');
+      Alert.alert('Error', 'Add the link to your DApp code so it can be checked');
       return;
     }
     
@@ -1034,10 +1129,11 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           owner_pubkey: myPubkey || '',
           apt_number: myApt || '',
           dapp_name: sendName,
-          dapp_code: '', // Code fetched by TownHall from URL
-          dapp_url: sendCodeUrl,
+          dapp_code: '', // Town Hall fetches the code from dapp_url (allowlisted hosts) and proves THAT file
+          dapp_url: sendCodeUrl.trim(),
           category: 'UtilityTool',
-          xp_commitment: 500,
+          // KV_DAPP_V2: the real (network-scoped) XP; it's bound into the proof and picks the board
+          xp_commitment: await (async () => { try { const _us: any = await require('./wallet_registration_v2').getUserStats(); return Math.max(0, Math.floor(Number(_us?.xp || 0))); } catch { return 0; } })(),
           trait_count: traitCount,
           signature: 'self-attest',
           device_attestation: 'pending',
@@ -1064,7 +1160,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
       let response;
       if (sendType === 'stats') {
         // SNARK proof via counterparty endpoint
-        response = await fetch(`${TOWNHALL_BASE}/api/counterparty/${myPubkey}/proof?include_proof=true&address=${encodeURIComponent(sendAddress || myAddress || "")}`);
+        response = await fetch(`${TOWNHALL_BASE}/api/counterparty/${myPubkey}/proof?include_proof=true&network=${require('./kv_vault_active').kvActiveNet()}&address=${encodeURIComponent(sendAddress || myAddress || "")}`);
       } else {
         const sendEndpoint = sendType === 'dapp' ? '/api/verify/dapp' : '/api/verify/store';
         response = await fetch(`${TOWNHALL_BASE}${sendEndpoint}`, {
@@ -1078,11 +1174,27 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
       
       if (data.ok || data.found || data.proof) {
         // Add to verification events
+        const _evId = String(data.verification_id || data.dapp_id || (sendType + '-' + Date.now()));
+        let _status: VerificationEvent['status'] = 'rejected';
+        let _proofId: string | undefined;
+        let _ptype: string | undefined;
+        const _bound = sendType === 'stats' ? data.proof : sendType === 'dapp' ? data.bound_proof : null;
+        if (_bound) {
+          // KV_NO_ARWEAVE: check it right now against the live verifier, keep it on the phone
+          const _ok = await kvCheckProof(sendType as KvProofKind, _bound);
+          _status = _ok ? 'verified' : 'rejected';
+          _proofId = _evId; _ptype = _bound.proof_type;
+          await kvSaveProof(_evId, sendType as KvProofKind, _bound);
+        } else if (sendType === 'store') {
+          _status = data.verified ? 'verified' : 'rejected';   // stores: Town Hall attestation (no SNARK)
+        }
         const newEvent: VerificationEvent = {
-          id: data.verification_id,
+          id: _evId,
           type: sendType,
           name: sendName,
-          status: 'pending',
+          status: _status,
+          proofId: _proofId,
+          proofType: _ptype,
           timestamp: Date.now(),
         };
         
@@ -1104,8 +1216,10 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             const _addr = (await SecureStore.getItemAsync('kv_kaspa_address'))
               || (await SecureStore.getItemAsync('kaspa_address')) || '';
             if (_priv && myPubkey && _addr) {
-              const _owner = { privateKeyHex: _priv, pubkeyHex: myPubkey, address: _addr, network: 'testnet-10' as any };
+              const _owner = { privateKeyHex: _priv, pubkeyHex: myPubkey, address: _addr, network: require('./kv_net').KV_NET as any };
               const DAPP_PLEDGE_SOMPI = 500_000_000n; // 5 KAS anchor
+              const _dAge = await require('./kv_age').askGameAge(sendName || 'this DApp'); // KV_AGE_RATING (Apple 4.7)
+              if (!_dAge) throw new Error('age rating required - nothing published');
               const _pub: any = await publishContent(_owner, 'dapp', {
                 name: sendName,
                 category: 'UtilityTool',
@@ -1115,8 +1229,8 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                 board: data.board,
               }, 1, DAPP_PLEDGE_SOMPI); // nonce 1 = dapp slot (0 = store)
               if (_pub && _pub.success !== false) {
-                console.log('[DAppAttest] published � addr:', _pub.storeAddress);
-                try { await announceToRegistry(_owner, _pub.storeAddress, sendName, 'dapp'); } catch {}
+                console.log('[DAppAttest] published · addr:', _pub.storeAddress);
+                try { await announceToRegistry(_owner, _pub.storeAddress, sendName, 'GameGrid', 'dapp', { age: _dAge }); } catch {} // KV_DKIM_ANNOUNCE: kind arg was missing - announce landed on the store registry
                 const _attest = {
                   kind: 'dapp_verify',
                   dappId: data.dapp_id,
@@ -1124,6 +1238,8 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                   board: data.board,
                   proofType: data.proof.proof_type,
                   publicInputsHash: data.proof.public_inputs_hash,
+                  publicInputs: data.bound_proof ? data.bound_proof.public_inputs : undefined,
+                  vkFingerprint: data.bound_proof ? data.bound_proof.vk_fingerprint : undefined,
                   proofB64: (() => { try {
                     const bytes = data.proof.proof_bytes;
                     if (typeof bytes === 'string') return bytes;
@@ -1141,41 +1257,6 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             }
           } catch (e) { console.warn('[DAppAttest] anchor error (verify still succeeded):', e); }
         }
-        // Inscribe stats proof to Arweave
-        if (data.proof && myPubkey) {
-          try {
-            const { uploadToIrys: statsUpload } = await import('./arweave_upload');
-            const proofPayload = JSON.stringify({
-              v: 1,
-              type: 'stats-proof',
-              pubkey: myPubkey,
-              apt: myApt,
-              stats: data.stats,
-              proof: data.proof,
-              timestamp: Date.now(),
-            });
-            const tags = [
-              { name: 'App-Name', value: 'KasVillage' },
-              { name: 'KV-Type', value: 'stats-proof' },
-              { name: 'KV-Pubkey', value: myPubkey },
-              { name: 'KV-Apt', value: (myApt || '').replace(/^APT-/i,'') },
-              { name: 'KV-Address', value: myAddress || '' },
-              { name: 'KV-ProofType', value: data.proof.proof_type || 'Halo2-IPA-Stats-Mock-V2' },
-              { name: 'KV-Successes', value: String(data.stats?.successes || 0) },
-              { name: 'KV-Deadlocks', value: String(data.stats?.deadlocks || 0) },
-              { name: 'KV-XP', value: String(data.stats?.xp || 0) },
-              { name: 'Content-Type', value: 'application/json' },
-            ];
-            const result = await statsUpload(proofPayload, tags);
-            const txId = result?.txId || '';
-            if (txId) {
-              await SecureStore.setItemAsync('kv_stats_proof_tx', txId);
-              console.log('[TownHall] Stats proof inscribed:', txId);
-            }
-          } catch (e) {
-            console.warn('[TownHall] Stats proof inscription failed:', e);
-          }
-        }
         const updatedEvents = [newEvent, ...verificationEvents];
         setVerificationEvents(updatedEvents);
         await SecureStore.setItemAsync('kv_verification_events', JSON.stringify(updatedEvents));
@@ -1186,8 +1267,12 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         setSendDescription('');
         
         Alert.alert(
-          'Submitted!',
-          `Your ${sendType} has been submitted for verification. Town Hall will generate a SNARK proof and post to Arweave.`,
+          newEvent.status === 'verified' ? 'Verified ✓' : 'Not verified',
+          newEvent.status === 'verified'
+            ? (newEvent.proofId
+                ? `Your ${sendType} proof was checked against the public verifier and saved on your phone. Find it under My badges - anyone can check it.`
+                : `Town Hall verified your ${sendType}.`)
+            : (data.error || (data.scan_result && data.scan_result.status) || `The ${sendType} did not pass verification.`),
           [{ text: 'OK' }]
         );
       } else {
@@ -1216,23 +1301,8 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
     setIsLoadingProofs(true);
     
     try {
-      // Query Arweave directly for user proofs
-      const gql = JSON.stringify({ query: `{transactions(tags:[{name:"App-Name",values:["KasVillage"]},{name:"KV-Pubkey",values:["${myPubkey}"]}],first:10,sort:HEIGHT_DESC){edges{node{id tags{name value} block{timestamp}}}}}` });
-      const arRes = await fetch('https://arweave.net/graphql', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: gql });
-      const arData = await arRes.json();
-      const edges = arData?.data?.transactions?.edges || [];
-      const proofs = edges.map((e: any) => {
-        const getTag = (name: string) => e.node.tags?.find((t: any) => t.name === name)?.value || '';
-        return {
-          id: e.node.id,
-          type: getTag('KV-Type').includes('stats') ? 'stats' : getTag('KV-Type').includes('verification') ? 'identity' : 'dapp',
-          name: getTag('KV-Type') || 'Proof',
-          status: 'verified' as const,
-          arweaveTx: e.node.id,
-          timestamp: e.node.block?.timestamp ? e.node.block.timestamp * 1000 : Date.now(),
-        };
-      });
-      setMyProofs(proofs);
+      // KV_NO_ARWEAVE: proofs live on this phone (checked when they arrived)
+      setMyProofs(verificationEvents.filter((e) => !!e.proofId));
     } catch (error) {
       Alert.alert('Error', 'Failed to load proofs');
     }
@@ -1240,14 +1310,16 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
     setIsLoadingProofs(false);
   };
   
-  // Download proof from Arweave
-  const handleDownloadProof = async (arweaveTx: string, name: string) => {
+  // KV_NO_ARWEAVE: copy the proof itself + where anyone can check it
+  const handleDownloadProof = async (proofId: string, name: string) => {
     try {
-      const url = `https://arweave.net/${arweaveTx}`;
-      await Clipboard.setStringAsync(url);
-      Alert.alert('Copied!', `Arweave proof URL copied:\n${url}`);
+      const p = await kvLoadProof(proofId);
+      if (!p) { Alert.alert('Not found', 'This proof is no longer on this phone.'); return; }
+      const bundle = { kind: p.kind, name, proof: p.proof, check: 'POST ' + TOWNHALL_BASE + '/api/verify/' + p.kind + '-check  body: {"proof": <proof>}' };
+      await Clipboard.setStringAsync(JSON.stringify(bundle));
+      Alert.alert('Proof copied', 'Paste it anywhere. Anyone can check it at /api/verify/' + p.kind + '-check against the published VK.');
     } catch (error) {
-      Alert.alert('Error', 'Failed to copy proof URL');
+      Alert.alert('Error', 'Failed to copy proof');
     }
   };
   
@@ -1357,30 +1429,15 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           await pollForProof();
         }
         setIsVerified(true);
-        let arweaveTxId = null;
-        try {
-          const privKey = await SecureStore.getItemAsync('kv_l1_privkey') || await SecureStore.getItemAsync('kv_private_key') || '';
-          if (privKey && data.proof_hash) {
-            const proofPayload = JSON.stringify({ v:1, type:'identity-verification', pubkey:myPubkey, apt:myApt, tier:data.tier, traits:data.traits, proof_hash:data.proof_hash, public_inputs:data.proof_public_inputs||[], timestamp:Date.now() });
-            const tags = [{ name:'App-Name', value:'KasVillage' },{ name:'KV-Type', value:'verification-proof' },{ name:'KV-Pubkey', value:myPubkey||'' },{ name:'KV-ProofHash', value:(data.proof_hash||'').slice(0,64) },{ name:'KV-Tier', value:data.tier||'Guest' },{ name:'Content-Type', value:'application/json' }];
-            const arweaveUpload = await import('./arweave_upload');
-              console.log('[TownHall] Starting Arweave inscription, payload:', proofPayload.length, 'bytes');
-              if (arweaveUpload.uploadToTurbo) {
-              const result = await arweaveUpload.uploadToTurbo(proofPayload, tags);
-              console.log('[TownHall] Upload result:', JSON.stringify(result));
-              arweaveTxId = result?.txId || null;
-              console.log('[TownHall] Proof inscribed:', arweaveTxId);
-              if (arweaveTxId) await SecureStore.setItemAsync('kv_townhall_verified', 'true');
-              if (arweaveTxId) await SecureStore.setItemAsync('kv_verification_tx', arweaveTxId);
-            }
-          }
-        } catch (e) { console.warn('[TownHall] Arweave inscription failed:', e); }
-        Alert.alert('? Verified!', arweaveTxId ? 'Proof on Arweave! TX: '+arweaveTxId.slice(0,24)+'...' : 'Verified! Proof: '+(data.proof_hash||'').slice(0,24)+'...', [{ text: 'OK' }]);
+        // KV_NO_ARWEAVE: the verified flag no longer depends on a (dead) Arweave upload
+        await SecureStore.setItemAsync('kv_townhall_verified', 'true');
+        if (data.proof_hash) await SecureStore.setItemAsync('kv_verification_tx', String(data.proof_hash));
+        Alert.alert('✓ Verified!', 'Town Hall verified your identity' + (data.proof_hash ? '. Proof: ' + String(data.proof_hash).slice(0, 24) + '…' : '.'));
       } else {
-        Alert.alert('Verification Failed', data.error || 'Please try again.');
+        Alert.alert('Check did not pass', data.error || 'Please try again.');
       }
     } catch (error) {
-      Alert.alert('Verification Failed', 'Network error. Please try again.');
+      Alert.alert('Check did not pass', 'Network error. Please try again.');
     }
     
     setIsVerifying(false);
@@ -1404,46 +1461,12 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
   const [aptRegistering, setAptRegistering] = React.useState(false);
   // Register (backfill) APT -> pubkey mapping on Arweave. APT is derived from pubkey, so record is self-verifying.
   const handleRegisterApt = async () => {
-    if (!myPubkey) { Alert.alert('No pubkey', 'Cannot register APT without a public key.'); return; }
-    setAptRegistering(true);
-    try {
-      const { deriveApt } = await import('./apt_derivation');
-      const aptNum = deriveApt(myPubkey);
-      // Skip if a record already maps this APT to this pubkey
-      try {
-        const gql = JSON.stringify({ query: `{ transactions(tags: [{ name: "App-Name", values: ["KasVillage"] }, { name: "KV-Apt", values: ["${aptNum}"] }], sort: HEIGHT_DESC, first: 1) { edges { node { tags { name value } } } } }` });
-        const chk = await fetch('https://arweave.net/graphql', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: gql });
-        if (chk.ok) {
-          const j = await chk.json();
-          const tags = j?.data?.transactions?.edges?.[0]?.node?.tags;
-          const existingPk = tags?.find((t: {name:string}) => t.name === 'KV-Pubkey')?.value;
-          if (existingPk === myPubkey) { Alert.alert('Already registered', `APT-${aptNum} is already linked to your key.`); setAptRegistering(false); return; }
-        }
-      } catch (e) { console.warn('[APT-Register] pre-check failed, proceeding', e); }
-      const arweaveUpload = await import('./arweave_upload');
-      const payload = JSON.stringify({ v: 1, type: 'apt-registration', apt: 'APT-' + aptNum, pubkey: myPubkey, address: myAddress || '', timestamp: Date.now() });
-      const tags = [
-        { name: 'App-Name', value: 'KasVillage' },
-        { name: 'KV-Type', value: 'apt-registration' },
-        { name: 'KV-Apt', value: aptNum },
-        { name: 'KV-Pubkey', value: myPubkey },
-        { name: 'KV-Address', value: myAddress || '' },
-        { name: 'Content-Type', value: 'application/json' },
-      ];
-      let txId = '';
-      let upErr = '';
-      const _up = arweaveUpload.uploadToTurbo || (arweaveUpload as any).uploadToIrys;
-      if (_up) {
-        const r: any = await _up(payload, tags);
-        txId = r?.txId || r?.id || r?.transaction?.id || '';
-        if (!txId) upErr = r?.error || (r?.success === false ? 'Upload rejected' : 'No transaction id returned');
-      } else { upErr = 'No upload function available'; }
-      if (txId) { Alert.alert('APT Registered', `APT-${aptNum} is now searchable.\nTX: ${txId.slice(0,16)}...`); }
-      else { Alert.alert('Upload failed', upErr + '.\nEnsure your wallet key is available, then retry.'); }
-    } catch (e: any) {
-      console.warn('[APT-Register] failed', e);
-      Alert.alert('Registration failed', String(e?.message || e));
-    } finally { setAptRegistering(false); }
+    // KV_NO_ARWEAVE: APT search used an Arweave index (dead). An APT is derived FROM the pubkey,
+    // so it can't be looked up without an index - share your pubkey or kaspa: address instead;
+    // Town Hall looks those up straight from the chain.
+    const share = myAddress || myPubkey || '';
+    if (share) { await Clipboard.setStringAsync(share); }
+    Alert.alert('Share your address instead', 'People can look you up by your kaspa: address or pubkey - both resolve straight from the chain. ' + (share ? 'Your address was copied.' : ''));
   };
   
   // Get icon for result type
@@ -1491,12 +1514,54 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           <Building2 size={rs.s(24)} color={COLORS.amber600} />
           <Text style={styles.title}>Town Hall</Text>
         </View>
+        {/* KV_TH_UI: what Town Hall is for, then three tabs */}
+        <View style={{ backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: rs.s(14), padding: rs.s(12), marginBottom: rs.s(12) }}>
+          <Text style={{ fontSize: rs.font(13), color: COLORS.stone800, lineHeight: rs.font(19) }}>The village's safety desk: check links, people, stores and DApps before you trust them - and get your own work verified.</Text>
+          <View style={{ flexDirection: 'row', backgroundColor: '#f5f5f4', borderRadius: rs.s(10), padding: 3, marginTop: rs.s(10) }}>
+            {([['check', '🔍 Check'], ['mine', '🪪 My ID'], ['nodes', '🖥 Nodes'], ['report', '🚨 Report']] as const).map(([k, l]) => (
+              <TouchableOpacity key={k} onPress={() => setThTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), minHeight: 44, justifyContent: 'center', borderRadius: rs.s(8), alignItems: 'center', backgroundColor: thTab === k ? (k === 'report' ? '#b91c1c' : COLORS.amber600) : 'transparent' }}>
+                <Text style={{ color: thTab === k ? '#fff' : COLORS.stone500, fontWeight: 'bold', fontSize: rs.font(13) }}>{l}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
         
-        {/* Search Section */}
+        {thTab === 'check' ? (<>
+        {/* KV_LINK_CHECK */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🔍 Verification Search</Text>
+          <Text style={styles.cardTitle}>🔎 Check a link</Text>
           <Text style={styles.cardSubtitle}>
-            Check verification status of any APT, address, store, or DApp
+            Drop a link before you open it. TownHall visits the page for you (following redirects) and checks it against 100,000+ known phishing sites (MetaMask's list plus KasVillage's own) and looks for scam signs: look-alike domains, seed-phrase prompts, wallet drainers, clipboard hijacks, hidden code.
+            {'\n\n'}Advisory only: this check cannot prove a site is safe. Always proceed with caution.
+          </Text>
+          <LinkCheck />
+        </View>
+        </>) : null}
+
+        {/* KV_IC3: report fraud - permanent home for the disclaimer's ic3.gov link */}
+        {thTab === 'report' ? (<>
+        <View style={[styles.card, { marginBottom: rs.s(10) }]}>
+          <Text style={styles.cardTitle}>🚨 Scammed or targeted?</Text>
+          <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'KasVillage has no company behind it to call. Two things to do:\n\n1. Report it to the FBI at ic3.gov (tap the red box below).\n2. Flag the listing in the Mailbox so the moderator can delist it.\n\nNever share your seed card or backup QR codes with anyone who "offers to help".'}</Text>
+        </View>
+        <TouchableOpacity
+          onPress={() => { try { Linking.openURL('https://www.ic3.gov'); } catch {} }}
+          style={{ backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', borderRadius: rs.s(10), padding: rs.s(12), marginBottom: rs.s(12) }}
+        >
+          <Text style={{ fontSize: rs.font(12), fontWeight: '700', color: '#991b1b' }}>🚨 Report fraud</Text>
+          <Text style={{ fontSize: rs.font(10), color: '#7f1d1d', marginTop: 2 }}>
+            Scammed or targeted in a scam? KasVillage has no company behind it to call. Report internet crime
+            to the FBI at ic3.gov (tap here) and flag the listing in the Mailbox so the mod can delist it.
+          </Text>
+        </TouchableOpacity>
+        </>) : null}
+
+        {/* Search Section */}
+        {thTab === 'check' ? (<>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>🔍 Is it verified?</Text>
+          <Text style={styles.cardSubtitle}>
+            Look up any APT number, Kaspa address, store or DApp to see whether Town Hall has verified it.
           </Text>
           
           <View style={styles.searchRow}>
@@ -1540,7 +1605,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                     {searchResult.verified ? (
                       <View style={styles.verifiedBadge}>
                         <CheckCircle size={rs.s(14)} color={COLORS.green500} />
-                        <Text style={styles.verifiedText}>Verified</Text>
+                        <Text style={styles.verifiedText}>Verified{(searchResult as any).advisory ? ' per relay index (advisory)' : ''}</Text>
                       </View>
                     ) : (
                       <View style={styles.unverifiedBadge}>
@@ -1568,10 +1633,10 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                   )}
                   
                   {/* DApp owner-only verify button */}
-                  {searchResult.type === 'dapp' && searchResult.isOwner && !searchResult.verified && (
+                  {false && (
                     <TouchableOpacity style={styles.resultVerifyBtn}>
                       <Shield size={rs.s(16)} color={COLORS.white} />
-                      <Text style={styles.resultVerifyText}>Verify This DApp</Text>
+                      <Text style={styles.resultVerifyText}>Check this DApp</Text>
                     </TouchableOpacity>
                   )}
                   
@@ -1580,17 +1645,12 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                     <View style={styles.pendingNote}>
                       <AlertTriangle size={rs.s(14)} color={COLORS.amber600} />
                       <Text style={styles.pendingText}>
-                        Pending verification by developer
+                        No signed on-chain listing yet
                       </Text>
                     </View>
                   )}
                   
-                  {searchResult.arweaveTx && (
-                    <TouchableOpacity style={styles.arweaveLink} onPress={() => Linking.openURL('https://arweave.net/' + searchResult.arweaveTx)}>
-                      <ExternalLink size={rs.s(12)} color={COLORS.indigo500} />
-                      <Text style={styles.arweaveLinkText}>View on Arweave</Text>
-                    </TouchableOpacity>
-                  )}
+                  {/* KV_NO_ARWEAVE: Arweave links retired */}
                 </>
               ) : (
                 <View style={styles.notFoundBox}>
@@ -1602,15 +1662,17 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           )}
         </View>
         
+        </>) : null}
         {/* Your Identity Section */}
+        {thTab === 'mine' ? (<>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🏠 Your Identity</Text>
+          <Text style={styles.cardTitle}>🪪 Your village ID</Text>
           
           {myApt ? (
             <>
               <View style={styles.identityRow}>
                 <View style={styles.identityInfo}>
-                  <Text style={styles.identityLabel}>APT Number</Text>
+                  <Text style={styles.identityLabel}>Apartment number (your village ID)</Text>
                   <Text style={styles.identityValue}>{myApt}</Text>
                 </View>
                 <TouchableOpacity style={styles.copyBtn} onPress={handleCopyApt}>
@@ -1622,7 +1684,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                 disabled={aptRegistering}
                 onPress={handleRegisterApt}
               >
-                <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>{aptRegistering ? 'Registering…' : 'Register APT (make searchable)'}</Text>
+                <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>{'Copy my address (how people find you)'}</Text>
               </TouchableOpacity>
               
               <View style={styles.identityRow}>
@@ -1641,7 +1703,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               <View style={styles.statusRow}>
                 <View style={styles.statusItem}>
                   <Text style={styles.statusLabel}>Traits</Text>
-                  <Text style={styles.statusValue}>{traitCount}/6</Text>
+                  <Text style={styles.statusValue}>{Math.min(traitCount, 6)} of 6</Text>
                 </View>
                 <View style={styles.statusItem}>
                   <Text style={styles.statusLabel}>Level</Text>
@@ -1675,11 +1737,11 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                     </View>
                     <View style={styles.statItem}>
                       <Text style={styles.statValue}>{myStats.successes}</Text>
-                      <Text style={styles.statLabel}>Success</Text>
+                      <Text style={styles.statLabel}>Finished</Text>
                     </View>
                     <View style={styles.statItem}>
                       <Text style={styles.statValue}>{myStats.deadlocks}</Text>
-                      <Text style={styles.statLabel}>Deadlock</Text>
+                      <Text style={styles.statLabel}>Unresolved</Text>
                     </View>
                     <View style={styles.statItem}>
                       <Text style={styles.statValue}>
@@ -1692,20 +1754,20 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               )}
               
               {/* Verification Proof Buttons (NOT wallet send/receive) */}
-              <Text style={styles.proofSectionTitle}>Verification Proofs</Text>
+              <Text style={styles.proofSectionTitle}>✅ Trust badges</Text>
               <View style={styles.actionRow}>
                 <TouchableOpacity style={styles.actionBtn} onPress={handleReceiveProofs}>
                   <Download size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.actionBtnText}>Receive Proofs</Text>
+                  <Text style={styles.actionBtnText}>My badges</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.actionBtn, styles.sendBtn]} onPress={() => { setSendAddress(myAddress || ''); setShowSendModal(true); }}>
                   <Upload size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.actionBtnText}>Send for Verify</Text>
+                  <Text style={styles.actionBtnText}>Get a badge</Text>
                 </TouchableOpacity>
               </View>
               <Text style={styles.proofNote}>
-                Send: Submit DApp/Store/Stats for verification{'\n'}
-                Receive: Download your Arweave proofs
+                A badge shows people your store, game or stats were checked and are real.{'\n'}
+                Your badges stay on this phone. Anyone you share them with can check them.
               </Text>
             </>
           ) : (
@@ -1723,7 +1785,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         {/* Verification Events History */}
         {verificationEvents.length > 0 && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>📜 Verification History</Text>
+            <Text style={styles.cardTitle}>📜 Past checks</Text>
             {verificationEvents.slice(0, 5).map((event) => (
               <View key={event.id} style={styles.eventRow}>
                 <View style={styles.eventIcon}>
@@ -1743,11 +1805,11 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                   event.status === 'rejected' && styles.eventStatusRejected,
                 ]}>
                   <Text style={styles.eventStatusText}>
-                    {event.status === 'verified' ? '✓' : event.status === 'pending' ? '⏳' : '✗'}
+                    {event.status === 'verified' ? '✓' : event.status === 'pending' ? '⏳' : event.status === 'expired' ? '–' : '✗'}
                   </Text>
                 </View>
-                {event.arweaveTx && (
-                  <TouchableOpacity onPress={() => handleDownloadProof(event.arweaveTx!, event.name)}>
+                {event.proofId && (
+                  <TouchableOpacity onPress={() => handleDownloadProof(event.proofId!, event.name)}>
                     <ExternalLink size={rs.s(16)} color={COLORS.indigo500} />
                   </TouchableOpacity>
                 )}
@@ -1758,10 +1820,10 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         
         {/* Verify Your Content Section */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🛡️ Verify Your Content</Text>
+          <Text style={styles.cardTitle}>🛡️ Get your work checked</Text>
           <Text style={styles.cardSubtitle}>
             Verification makes your storefronts, DApps, academics, and services visible in search.
-            Town Hall posts the proof to Arweave for FREE.
+            Proofs are checked against the public verifier and kept on your phone - FREE.
           </Text>
           
           {isVerified ? (
@@ -1775,7 +1837,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                 style={{ backgroundColor: '#F59E0B', borderRadius: 10, padding: 12, marginTop: 10, alignItems: 'center', width: '100%' }}
                 onPress={() => { setIsVerified(false); }}
               >
-                <Text style={{ color: '#000', fontWeight: '700', fontSize: 13 }}>Re-verify + Inscribe to Arweave</Text>
+                <Text style={{ color: '#000', fontWeight: '700', fontSize: 13 }}>Check again</Text>
               </TouchableOpacity>
             </View>
           ) : traitCount >= 6 ? (
@@ -1789,7 +1851,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               ) : (
                 <>
                   <Shield size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.verifyBtnText}>Verify Now (FREE)</Text>
+                  <Text style={styles.verifyBtnText}>Check now (free)</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -1813,11 +1875,13 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           )}
         </View>
         
+        </>) : null}
         {/* User Stats Lookup & Proof Generation */}
+        {thTab === 'check' ? (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>📊 Stats Lookup & Proof</Text>
+          <Text style={styles.cardTitle}>📊 Someone's deal record</Text>
           <Text style={styles.cardSubtitle}>
-            Look up any user's stats or generate a SNARK proof of your own stats
+            Look up anyone's finished and unresolved deals, or make a proof of your own to share. Proofs are tied to the Kaspa chain, so anyone can re-check them.
           </Text>
           
           <StatsLookup 
@@ -1826,10 +1890,12 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             myPubkey={myPubkey}
           />
         </View>
+        ) : null}
         
         {/* Info Section */}
+        {thTab === 'mine' ? (<>
         <View style={styles.infoCard}>
-          <Text style={styles.infoTitle}>How Verification Works</Text>
+          <Text style={styles.infoTitle}>How checks work</Text>
           <View style={styles.infoRow}>
             <Text style={styles.infoBullet}>1.</Text>
             <Text style={styles.infoText}>
@@ -1839,13 +1905,13 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           <View style={styles.infoRow}>
             <Text style={styles.infoBullet}>2.</Text>
             <Text style={styles.infoText}>
-              Click "Verify Now" — Town Hall runs SNARK proof
+              Tap "Check now" — Town Hall looks it over and signs off on it
             </Text>
           </View>
           <View style={styles.infoRow}>
             <Text style={styles.infoBullet}>3.</Text>
             <Text style={styles.infoText}>
-              Town Hall posts proof to Arweave (FREE for you)
+              Your proof is checked on the spot and saved on your phone (FREE)
             </Text>
           </View>
           <View style={styles.infoRow}>
@@ -1856,7 +1922,20 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           </View>
         </View>
         
+        </>) : null}
+        {/* KV_TH_NODES: the ledger service gets its own tab */}
+        {thTab === 'nodes' ? (<>
+        <View style={[styles.card, { marginBottom: rs.s(10) }]}>
+          <Text style={styles.cardTitle}>🖥 Village nodes</Text>
+          <Text style={[styles.cardSubtitle, { fontSize: rs.font(13), lineHeight: rs.font(19) }]}>{'Neighbors\u2019 computers that keep the village online and keep copies of its records, so history is never lost. They never touch your money or your keys.'}</Text>
+        </View>
         <LedgerService onRegister={onNavigateNodeRegister} />
+        </>) : null}
+        {thTab === 'check' ? (
+          <TouchableOpacity onPress={() => setThTab('report')} style={{ alignSelf: 'center', paddingVertical: rs.s(10), minHeight: 44, justifyContent: 'center' }}>
+            <Text style={{ color: '#b91c1c', fontSize: rs.font(13), fontWeight: 'bold' }}>🚨 Scammed or targeted? Report it ›</Text>
+          </TouchableOpacity>
+        ) : null}
 
         <View style={styles.bottomSpacer} />
       </ScrollView>
@@ -1866,14 +1945,14 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>📤 Submit for Verification</Text>
+              <Text style={styles.modalTitle}>📤 Send to be checked</Text>
               <TouchableOpacity onPress={() => setShowSendModal(false)}>
                 <XCircle size={rs.s(24)} color={COLORS.stone400} />
               </TouchableOpacity>
             </View>
             
             <Text style={styles.modalSubtitle}>
-              Submit your content for Town Hall to verify. We'll generate a SNARK proof and post to Arweave (FREE).
+              Submit your content for Town Hall to review (FREE). DApp, academic and stats proofs are SNARK-bound: every claim is a public input and anyone can verify them at /api/verify/*-check. Store and service reviews are Town Hall attestations.
             </Text>
             
             {/* Type selector */}
@@ -1900,7 +1979,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               style={styles.modalInput}
               value={sendName}
               onChangeText={setSendName}
-              placeholder={sendType === 'stats' ? 'Stats Verification' : `My ${sendType} name...`}
+              placeholder={sendType === 'stats' ? 'My stats' : `My ${sendType} name...`}
               placeholderTextColor={COLORS.stone400}
             />
             
@@ -1925,7 +2004,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             {/* Stats preview */}
             {sendType === 'stats' && myStats && (
               <View style={styles.statsPreview}>
-                <Text style={styles.statsPreviewTitle}>Stats to Verify:</Text>
+                <Text style={styles.statsPreviewTitle}>Stats to check:</Text>
                 <Text style={styles.statsPreviewText}>
                   XP: {myStats.xp} | Success: {myStats.successes} | Deadlock: {myStats.deadlocks}
                 </Text>
@@ -1995,7 +2074,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             </View>
             
             <Text style={styles.modalSubtitle}>
-              Download your verification proofs from Arweave. These are permanent, verifiable records.
+              Your proofs, saved on this phone. Copy one to share it - anyone can verify it at the public check endpoint.
             </Text>
             
             {isLoadingProofs ? (
@@ -2032,13 +2111,13 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                       </View>
                     </View>
                     
-                    {proof.arweaveTx && (
+                    {proof.proofId && (
                       <TouchableOpacity
                         style={styles.downloadProofBtn}
-                        onPress={() => handleDownloadProof(proof.arweaveTx!, proof.name)}
+                        onPress={() => handleDownloadProof(proof.proofId!, proof.name)}
                       >
                         <Download size={rs.s(16)} color={COLORS.white} />
-                        <Text style={styles.downloadProofText}>Copy Arweave URL</Text>
+                        <Text style={styles.downloadProofText}>Copy proof</Text>
                       </TouchableOpacity>
                     )}
                     

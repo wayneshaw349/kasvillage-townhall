@@ -99,6 +99,10 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
     setLoading(true);
     setError(null);
     try {
+      // KV_PRACTICE: in Tutorial, History shows the pretend wallet's moves
+      try { const _tu = require('./kv_tutorial'); if (_tu.kvIsTutorial()) {
+        const _p = _tu.kvPracticeState().txs.map((t: any) => ({ txId: t.id, timestamp: t.t, date: new Date(t.t).toLocaleString(), type: t.type, typeLabel: (t.type === 'receive' ? 'Practice: received from ' : 'Practice: paid ') + t.who, amount: t.type === 'receive' ? t.kas : -t.kas, amountSompi: BigInt(Math.round(t.kas * 1e8)), counterparty: t.who, fee: 0 }));
+        setTransactions(_p as any); setLoading(false); return; } } catch {}
       const addr = await SecureStore.getItemAsync('kaspa_address');
       if (!addr) { setError('No wallet address found'); setLoading(false); return; }
       setAddress(addr);
@@ -108,21 +112,24 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
       const apiBase = isTestnet ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
 
       // Fetch full transactions
-      const resp = await fetch(`${apiBase}/addresses/${addr}/full-transactions?limit=50&resolve_previous_outpoints=light`);
-      if (!resp.ok) throw new Error(`API error: ${resp.status}`);
-      const txs: KaspaTx[] = await resp.json();
+      // KV_LANE_HISTORY: public address + hidden lane addresses, merged
+      void apiBase;
+      const { txs: _all, mine } = await require('./kv_home_lane').kvFetchWalletTxs(addr, isTestnet ? 'testnet-10' : 'mainnet', 50);
+      const txs: KaspaTx[] = _all;
+      // KV_TX_LABELS: name each move from what this phone already keeps (no extra fetches)
+      let _lctx: any = null; try { _lctx = await require('./kv_tx_labels').kvLabelContext(addr, mine); } catch {}
 
       // Process each transaction
       const processed: ProcessedTx[] = txs.map(tx => {
-        const isInput = tx.inputs.some(inp => inp.previous_outpoint_address === addr);
-        const isOutput = tx.outputs.some(out => out.script_public_key_address === addr);
+        const isInput = tx.inputs.some(inp => mine.has(inp.previous_outpoint_address));
+        const isOutput = tx.outputs.some(out => mine.has(out.script_public_key_address));
 
         // Calculate amounts
         const inputAmount = tx.inputs
-          .filter(inp => inp.previous_outpoint_address === addr)
+          .filter(inp => mine.has(inp.previous_outpoint_address))
           .reduce((sum, inp) => sum + (inp.previous_outpoint_amount || 0), 0);
         const outputAmount = tx.outputs
-          .filter(out => out.script_public_key_address === addr)
+          .filter(out => mine.has(out.script_public_key_address))
           .reduce((sum, out) => sum + out.amount, 0);
 
         const totalOutputs = tx.outputs.reduce((sum, out) => sum + out.amount, 0);
@@ -145,7 +152,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
             type = 'send';
             typeLabel = 'Sent';
             amount = netAmount / 1e8;
-            const recipient = tx.outputs.find(o => o.script_public_key_address !== addr);
+            const recipient = tx.outputs.find(o => !mine.has(o.script_public_key_address));
             counterparty = recipient?.script_public_key_address || '';
           } else {
             type = 'receive';
@@ -162,7 +169,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
           type = 'send';
           typeLabel = 'Sent';
           amount = -(inputAmount - outputAmount) / 1e8;
-          const recipient = tx.outputs.find(o => o.script_public_key_address !== addr);
+          const recipient = tx.outputs.find(o => !mine.has(o.script_public_key_address));
           counterparty = recipient?.script_public_key_address || '';
         }
 
@@ -180,6 +187,9 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
           type = 'inscription';
           typeLabel = 'Inscription';
         }
+
+        // KV_TX_LABELS: deal / savings / identity / hidden-address names over the plain Sent/Received
+        if (_lctx) { try { const _lb = require('./kv_tx_labels').kvLabelTx(tx, _lctx, type); if (_lb) { typeLabel = _lb.label; if (_lb.kind === 'deal') type = 'frost'; else if (_lb.kind === 'identity' || _lb.kind === 'record') type = (type === 'self' || type === 'inscription') ? 'inscription' : type; } } catch {} }
 
         const timestamp = tx.block_time || 0;
         const date = timestamp > 0 
@@ -300,6 +310,8 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ onClose 
 
       {/* Transaction List */}
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
+        {/* KV_MONEY_AUDIT: the running tally answers "where did it all go" right where people look */}
+        {(() => { const C = require('./kv_money_audit_card').default; return <C />; })()}
         {loading && (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={COLORS.amber} />

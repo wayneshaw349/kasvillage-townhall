@@ -24,6 +24,7 @@ import {
   Keyboard,
 } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { useKasPrice } from './kas_price_feed'; // KV_USD_DEAL
 import * as Crypto from 'expo-crypto';
 import {
   X,
@@ -103,7 +104,7 @@ import {// Types
   // High-level
   exchangePubkeys,
   createFrostAgreement,
-  cleanup as cleanupFrost, aggregateToAddress} from './frost_complete';
+  cleanup as cleanupFrost, aggregateToAddress, kvIsHashedAddr} from './frost_complete';
 import { buildRecord as srBuild, signRecord as srSign, verifyRecordSig as srVerify, appendRecord as srAppend, descHash as srDescHash } from './stat_records';
 import { validateEscrowDestination } from './frost_complete';
 import { sendPushToCounterparty } from './push_notifications';
@@ -111,13 +112,14 @@ import { sendPushToCounterparty } from './push_notifications';
 // REST API for real L1 transactions
 import { sendKaspaViaRest, broadcastPreparedTx, computeTxId } from './kaspa_rest_tx';
 import { canonicalVerify, canonicalToContract, canonicalSendAmount, canonicalSendsFirst, normalizeAgreement, canonicalCanCreatePartialSig, canonicalCanCosign, canonicalDetermineRole } from './canonical_agreement';
-import { isPureP2PK, canonicalCommit, verifyCommitment, releaseExpiredCommitments, releaseCommitment, markLocked, isAlreadyCommitted, syncLedger } from './utxo_ledger';
+import { isPureP2PK, canonicalCommit, verifyCommitment, releaseExpiredCommitments, releaseCommitment, markLocked, isAlreadyCommitted, syncLedger, reservePreparedInputs, releasePreparedInputs } from './utxo_ledger';
 import { generateProposal, parseProposal, verifyProposalForMe, parseReleaseKey } from './kv_proposal';
 import { loadMainWallet } from './kasvillage_cold_wallet';
 import { uploadPerTxProof } from './wallet_merkle_archive';
 import { uploadToIrys } from './arweave_upload';
 import { encryptPartialSig, decryptPartialSig } from './frost_encrypted_relay';
 import { computeSighash, buildCanonicalFrostTx, canonicalSighash } from './kaspa_rest_tx';
+import KvQuote from './kv_quotes'; // KV_QUOTES
 import { hexToBytes as h2b, bytesToHex as b2h } from '@noble/hashes/utils';
 import * as _secpNA from '@noble/secp256k1';
 function secpPub(privHex: string): Uint8Array { return (_secpNA as any).getPublicKey(h2b(privHex), true); }
@@ -128,6 +130,7 @@ import { getUserStats } from './wallet_registration_v2';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { upsertAgreement as laUpsert, advanceStep as laStep, abortAgreement as laAbort, recordArweaveTx as laArTx, listActiveAgreements, derivePhase, routeForPhase, recordPayload } from './local_agreements';
 import * as Clipboard from 'expo-clipboard';
+import { kvDropTitle, kvTitled, DealTracker, PlainReceipt, kvReceiptText, KvPasteBtn, KvSwipeCard, KvBusyOverlay } from './kv_deal_ui'; // KV_DEAL_UI (display only)
 
 import {
   STEPS,
@@ -153,11 +156,14 @@ import {
   cosignKillTemplate,
   verifyKillTemplate,
   p2pkScript,
+  escrowScriptForAddress,
   buildReleaseTemplate as buildReleaseTemplateFn,
   computeReleaseOutputs,
   ReleaseMode,
   MIN_FEE_SOMPI,
   SUBNETWORK_NATIVE,
+  classifyTemplateOutputs,
+  canTransition,
 } from './canonical_agreement_steps';
 
 declare var global: any;
@@ -422,10 +428,81 @@ interface Contract {
   releaseTxId?: string;
   releaseExplorerUrl?: string;
   arweaveTxId?: string;
+  buyerDealPub?: string;   // KV_DEAL_KEYS: one-time ceremony keys (compressed hex) when the deal runs on them
+  sellerDealPub?: string;
   // New FROST fields
   verificationCode?: string;
   exchangeMethod?: ExchangeMethod;
   inscriptionTxId?: string;
+}
+
+// KV_STAT_V2_FIELDS: values bound into v2 stat records. Both phones must derive them
+// identically from the shared proposal: timeoutN is the proposal's N (buyer: floor(min*600),
+// seller: parsed N); description is the proposal's description text (buyer appends the
+// ' - Ship to:' suffix exactly as the proposal did; the seller's itemDescription already holds
+// the full proposal text). A resumed seller whose description fell back to the agrId binds ''.
+// KV_DEAL_KEYS: the ceremony keys for an agreement. Null = static mode (today's flow).
+// In deal mode my own one-time priv re-derives from seed + agrId, so a restored phone
+// must scan its seed card before it can sign - we THROW with that message rather than
+// silently falling back to static keys (which would derive the wrong escrow).
+async function kvCeremony(agrId: string, c: Contract): Promise<null | { buyerPub: string; sellerPub: string; myPriv: string }> {
+  let b = String((c as any).buyerDealPub || ''), sp = String((c as any).sellerDealPub || '');
+  if (!b || !sp) { try { const j = JSON.parse((await SecureStore.getItemAsync('kv_dealpubs_' + agrId)) || 'null'); if (j && j.b && j.s) { b = String(j.b); sp = String(j.s); } } catch {} }
+  if (!b || !sp) return null;
+  const DK = require('./kv_deal_keys');
+  const mine = await DK.kvDealKey(agrId);
+  if (!mine) throw new Error('This agreement runs on one-time keys derived from your money seed, but the seed is not active on this phone. Scan your seed card (Receive -> Money seed), then try again. Nothing was signed.');
+  const mx = String(mine.pubkeyHex).toLowerCase();
+  if (mx !== b.toLowerCase() && mx !== sp.toLowerCase()) throw new Error('Your seed does not produce either of this agreement\'s one-time keys - wrong seed card for this deal. Nothing was signed.');
+  return { buyerPub: b, sellerPub: sp, myPriv: mine.privateKeyHex };
+}
+
+function kvStatTimeoutN(c: Contract): number {
+  const n = Number(c.timeoutN || 0);
+  return n > 0 ? Math.floor(n) : Math.floor((c.timeoutMinutes || 5) * DAA_PER_MIN);
+}
+function kvStatDescription(c: Contract): string {
+  const d = (c.itemDescription || '') + (c.shippingCenter ? ' - Ship to: ' + c.shippingCenter : '');
+  const id = c.agreementId || '';
+  return (id && (d === id || d === id.slice(0, 12))) ? '' : d;
+}
+// KV_FUND_CHAIN_CHECK: local kv_funded_ is only a hint (it is deleted on any broadcast error,
+// and a lost response leaves it unset even though the funding tx landed). Before anything
+// that could build a SECOND funding tx, ask the chain: the predicted funding txid, the escrow
+// UTXOs, and (optionally) whether the frozen funding tx's wallet inputs are still unspent.
+//   'funded'   - predicted tx is known to the indexer or its outpoint sits in the escrow.
+//   'unfunded' - definitively absent: no tx, escrow empty, inputs (if checked) still unspent.
+//   'unknown'  - network error or an ambiguous state; callers must NOT rebuild on this.
+async function kvCheckEscrowFunded(o: { network: string; frostAddr: string; predictedTxId: string; preparedTx?: any; walletAddr?: string }): Promise<'funded' | 'unfunded' | 'unknown'> {
+  const api = String(o.network || 'testnet-10').includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
+  let unknown = false;
+  try {
+    if (o.predictedTxId) {
+      const r = await fetch(api + '/transactions/' + o.predictedTxId + '?resolve_previous_outpoints=no');
+      if (r.ok) { const j: any = await r.json().catch(() => null); if (j && (j.transaction_id || j.transactionId)) return 'funded'; }
+      else if (r.status !== 404) unknown = true;
+    }
+    if (!o.frostAddr || o.frostAddr.length < 20) return 'unknown';
+    const ur = await fetch(api + '/addresses/' + o.frostAddr + '/utxos');
+    if (!ur.ok) return 'unknown';
+    const uu: any = await ur.json();
+    if (Array.isArray(uu) && uu.length > 0) {
+      if (o.predictedTxId && uu.some((u: any) => u?.outpoint?.transactionId === o.predictedTxId)) return 'funded';
+      return 'unknown'; // escrow holds something we cannot attribute - never rebuild over it
+    }
+    const ins: any[] = Array.isArray(o.preparedTx?.inputs) ? o.preparedTx.inputs : [];
+    if (o.walletAddr && ins.length) {
+      const wr = await fetch(api + '/addresses/' + o.walletAddr + '/utxos');
+      if (!wr.ok) return 'unknown';
+      const wu: any = await wr.json();
+      const have = new Set((Array.isArray(wu) ? wu : []).map((u: any) => String(u?.outpoint?.transactionId) + ':' + Number(u?.outpoint?.index)));
+      if (ins.some((i: any) => !have.has(String(i?.previousOutpoint?.transactionId) + ':' + Number(i?.previousOutpoint?.index)))) return 'unknown'; // inputs spent: funding may be landing
+    }
+  } catch { return 'unknown'; }
+  return unknown ? 'unknown' : 'unfunded';
+}
+function kvStatEscrowTxId(templateB64: string): string {
+  try { const u0 = (JSON.parse(atob(templateB64)) as any)?.u?.[0]; return String((u0 && (u0.t || u0.txId)) || ''); } catch { return ''; }
 }
 
 interface UserStats {
@@ -570,7 +647,7 @@ const exchangeStyles = StyleSheet.create({
   securityBadge: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 6,
+    borderRadius: 8,
   },
   securityText: {
     fontSize: 10,
@@ -1066,6 +1143,7 @@ export const NeighborAgreement: React.FC<NeighborAgreementProps> = ({
   const [step, setStep] = useState(1);
   const [role, setRole] = useState<'buyer' | 'seller' | null>(null);
   const [agreementType, setAgreementType] = useState<'simple' | 'trade' | 'join' | null>(null);
+  const [, setKvNaTick] = useState(0); // KV_SNAIL_NEW_AGREEMENT
   const [inboxAgreements, setInboxAgreements] = useState<any[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
   const [inboxSort, setInboxSort] = useState<'recent'|'buyerHigh'|'sellerLow'|'name'>('recent');
@@ -1087,6 +1165,8 @@ export const NeighborAgreement: React.FC<NeighborAgreementProps> = ({
   const [manualAgrId, setManualAgrId] = useState('');
   const [resumeAsCollateral, setResumeAsCollateral] = useState(false);
   const collateralRef = React.useRef(false);
+  const kvPsrLockRef = React.useRef(false); /* KV_INFLIGHT_LOCK: processSellerResponse */
+  const kvSignFundLockRef = React.useRef(false); /* KV_INFLIGHT_LOCK: seller Sign & Fund */
   const pastedTypeRef = React.useRef<'simple' | 'trade' | null>(null); /* TYPE-FIELD: explicit type from the last parsed KV proposal */
   const [manualLookupResult, setManualLookupResult] = useState<any>(null);
   const [manualVerCode, setManualVerCode] = useState('');
@@ -1100,7 +1180,7 @@ export const NeighborAgreement: React.FC<NeighborAgreementProps> = ({
 // Accepts any paste format and extracts all fields
 // ============================================================================
 function stripKvHeader(raw: string): string {
-  const t = (raw || '').trim();
+  const t = kvDropTitle(raw || '').trim(); // KV_DEAL_UI: a human title line never reaches the parser
   if (t.startsWith('KV-STEP-')) {
     const nl = t.indexOf('\n');
     return nl >= 0 ? t.slice(nl + 1).trim() : '';
@@ -1117,9 +1197,9 @@ function ceremonyStatus(phase: string, role: 'buyer' | 'seller' | null): { stepN
   switch (phase) {
     case 'proposed': return seller ? { stepNum: 1, total: T, mine: true, label: 'Accept the proposal' } : { stepNum: 1, total: T, mine: false, label: 'Waiting for seller to accept' };
     case 'agreed':
-    case 'templates_ready': return seller ? { stepNum: 2, total: T, mine: false, label: 'Waiting for buyer co-signature' } : { stepNum: 2, total: T, mine: true, label: 'Co-sign the refund + kill (AMBER box)' };
-    case 'cosigned': return seller ? { stepNum: 3, total: T, mine: true, label: 'Paste buyer signature to fund (GREEN box)' } : { stepNum: 3, total: T, mine: false, label: 'Waiting for seller to fund' };
-    case 'seller_funded': return seller ? { stepNum: 4, total: T, mine: true, label: 'Send the kill tx to the buyer' } : { stepNum: 4, total: T, mine: true, label: 'Paste the kill tx (STEP 2 box)' };
+    case 'templates_ready': return seller ? { stepNum: 2, total: T, mine: false, label: 'Waiting for the buyer to approve the 🟧 safety net' } : { stepNum: 2, total: T, mine: true, label: 'Approve the 🟧 safety net (AMBER box)' };
+    case 'cosigned': return seller ? { stepNum: 3, total: T, mine: true, label: "Paste the buyer's 🟩 approval to lock your deposit (GREEN box)" } : { stepNum: 3, total: T, mine: false, label: 'Waiting for seller to fund' };
+    case 'seller_funded': return seller ? { stepNum: 4, total: T, mine: true, label: 'Send the 🟪 cancel ticket to the buyer' } : { stepNum: 4, total: T, mine: true, label: 'Paste the 🟪 cancel ticket (PURPLE box)' };
     case 'kill_dead': return { stepNum: 5, total: T, mine: !seller, label: seller ? 'Waiting for buyer payment (automatic)' : 'Your payment sends automatically' };
     case 'fully_funded': return seller ? { stepNum: 6, total: T, mine: false, label: 'Waiting for buyer template — then sign it' } : { stepNum: 6, total: T, mine: true, label: 'Build the TX template, send to seller' };
     case 'complete': return { stepNum: 7, total: T, mine: false, label: 'Complete' };
@@ -1136,10 +1216,10 @@ const SHIP_CARRIER_URL: Record<string, string> = {
 
 const DOSSIER_EXPLAIN: Record<string, string> = {
   proposal: 'AN OFFER TO TRADE. Lists who is buying, who is selling, the amounts, and is signed by the proposer. Pasting it lets you review and accept. Accepting means you agree to lock your collateral. You are NOT sending money by pasting - only by funding later.',
-  templates: 'THE SELLER\'S REFUND + KILL TEMPLATES. The refund lets the seller reclaim their own collateral if the trade times out. The kill neutralises that refund once you fund. Co-signing these does NOT send your money - it lets the seller fund first. These transactions can only pay the funder or return money to escrow; they cannot pay a stranger, and the refund cannot fire before the agreed timeout.',
-  cosig: 'YOUR CO-SIGNATURES on the refund and kill. Sending these back lets the seller fund the escrow. You are NOT sending money at this step.',
+  templates: 'THE SELLER\'S REFUND + KILL TEMPLATES. The refund lets the seller reclaim their own collateral if the trade times out. The kill neutralises that refund once you fund. Co-signing these does NOT send your money - it lets the seller fund first. These transactions can only pay the funder or return money to agreement; they cannot pay a stranger, and the refund cannot fire before the agreed timeout.',
+  cosig: 'YOUR CO-SIGNATURES on the refund and kill. Sending these back lets the seller fund the agreement. You are NOT sending money at this step.',
   response: 'THE SELLER\'S SIGNATURE on the release. Combined with yours it completes the payout to the seller. This is the final signing step before funds move.',
-  kill: 'A TRANSACTION THAT ONLY MOVES ESCROW MONEY BACK TO ESCROW - it pays no one. It exists so the seller\'s refund is cancelled once you fund. Safe to hold; broadcasting it costs nothing and cannot take anyone\'s money.',
+  kill: 'A TRANSACTION THAT ONLY MOVES AGREEMENT MONEY BACK INTO THE AGREEMENT - it pays no one. It exists so the seller\'s refund is cancelled once you fund. Safe to hold; broadcasting it costs nothing and cannot take anyone\'s money.',
 };
 // Note: these explain what each payload TYPE does. The app\'s guards (signature check,
 // template verification, kill-gate) verify the actual contents when you act.
@@ -1148,12 +1228,13 @@ const TurnBanner: React.FC<{ phase: string; role: 'buyer' | 'seller' | null; onP
   const st = ceremonyStatus(phase, role);
   if (phase === 'complete' || phase === 'aborted' || !role) return null;
   return (
-    <View style={{ backgroundColor: st.mine ? '#dcfce7' : '#f1f5f9', borderRadius: 10, borderWidth: 2, borderColor: st.mine ? '#16a34a' : '#cbd5e1', padding: 10, marginBottom: 12 }}>
+    <View style={{ backgroundColor: st.mine ? '#dcfce7' : '#f1f5f9', borderRadius: 12, borderWidth: 2, borderColor: st.mine ? '#16a34a' : '#cbd5e1', padding: 10, marginBottom: 12 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <Text style={{ fontSize: rs.font(12), fontWeight: '900', color: st.mine ? '#166534' : '#64748b' }}>{st.mine ? 'YOUR TURN' : 'WAITING ON THEM'}</Text>
         <Text style={{ fontSize: rs.font(10), fontWeight: 'bold', color: st.mine ? '#15803d' : '#94a3b8' }}>Step {st.stepNum} of {st.total}</Text>
       </View>
       <Text style={{ fontSize: rs.font(11), color: st.mine ? '#15803d' : '#64748b', marginTop: 3 }}>{st.label}</Text>
+      <DealTracker stepNum={st.stepNum} mine={st.mine} label={st.label} />{/* KV_DEAL_UI: the whole 7-step timeline, on tap */}
       {onPaste ? (<TouchableOpacity onPress={onPaste} style={{ marginTop: 6, backgroundColor: '#4f46e5', borderRadius: 8, paddingVertical: 8, alignItems: 'center' }}><Text style={{ color: '#fff', fontSize: rs.font(11), fontWeight: 'bold' }}>Paste from Clipboard</Text></TouchableOpacity>) : null}
     </View>
   );
@@ -1236,13 +1317,25 @@ function parseClipboard(raw: string): {
   const [sellerRequestedRelease, setSellerRequestedRelease] = useState(false);
   const [proposedSplit, setProposedSplit] = useState({ buyerGets: 0, sellerGets: 0 });
   const [isLoading, setIsLoading] = useState(false);
+  const kvBusyMsg = React.useRef(''); // KV_BUSY: what the wait card says
   const [sellerResponseB64, setSellerResponseB64] = useState('');
   const [sellerTrackingNum, setSellerTrackingNum] = useState('');
   const [templateBuilt, setTemplateBuilt] = useState(false);
   const [releaseMode, setReleaseMode] = useState<'release' | 'cancel' | 'split'>('release');
+  // KV_USD_DEAL: USD-priced item agreements (item deals only - never collateral/simple)
+  const [usdMode, setUsdMode] = useState(false);
+  const [usdPriceStr, setUsdPriceStr] = useState('');
+  const [usdBuf, setUsdBuf] = useState<number | null>(null);
+  const _kasPxLive = useKasPrice(); // re-renders when the live price arrives
+  const _usdLive = _kasPxLive && !_kasPxLive.isStale ? Number(_kasPxLive.usdPerKas) : 0;
+  const _usdBufEff = usdBuf ?? require('./kv_usd_deal').suggestBufferPct(contract.timeoutMinutes ?? 5);
+  const _usdNum = parseFloat(usdPriceStr) || 0;
+  const _usdLockKas = (usdMode && _usdNum > 0 && _usdLive > 0) ? require('./kv_usd_deal').kasToLock(_usdNum, _usdLive, _usdBufEff) : 0;
 
   // Collateral agreements always use cancel mode (both parties get deposit back)
   useEffect(() => { if (agreementType === 'simple') setReleaseMode('cancel'); }, [agreementType]);
+  // KV_DEAL_UI: the first screen lists deals in progress, so the list loads as soon as it shows (read-only)
+  useEffect(() => { if (step === 1 && !agreementType) { try { loadLocalList(); } catch {} } }, [step, agreementType]);
   const [collateralFailed, setCollateralFailed] = useState(false);
   const [counterpartyAddress, setCounterpartyAddress] = useState<string | null>(null);
   const [counterpartyKaspaAddr, setCounterpartyKaspaAddr] = useState<string>('');
@@ -1297,7 +1390,7 @@ function parseClipboard(raw: string): {
         if (!myPubkey) return;
 
         // Query Arweave for my active agreements
-        const arAll = await queryAgreementsFromArweave({ network: 'testnet-10' });
+        const arAll = await queryAgreementsFromArweave({ network: require('./kv_net').KV_NET });
         const myActive = arAll.filter((a: any) => {
           const pk = a.pubkey || a.partyA?.pubkey || '';
           const cp = a.counterpartyPubkey || a.KVCounterparty || '';
@@ -1363,7 +1456,7 @@ function parseClipboard(raw: string): {
             sellerCommitmentKas: (bestMatch.sellerAmountSompi || 0) / 1e8,
             itemDescription: bestMatch.description || agrId.slice(0, 12),
             multisigAddress: bestMatch.frostAddress || '',
-            frostData: bestMatch.frostAddress ? { address: bestMatch.frostAddress, network: 'testnet-10' } : undefined,
+            frostData: bestMatch.frostAddress ? { address: bestMatch.frostAddress, network: require('./kv_net').KV_NET } : undefined,
           }));
           setBuyerLocked(true);
           setSellerLocked(true);
@@ -1420,8 +1513,8 @@ function parseClipboard(raw: string): {
 
   const pComplete = (1 + userStats.successes) / (2 + userStats.successes + userStats.deadlocks);
   const isNewUser = (userStats.successes + userStats.deadlocks) < 3;
-  const snailModeActive = !isNewUser && (userStats.xp < SNAIL_THRESHOLD || pComplete < 0.5);
-  const creationDelayMs = snailModeActive 
+  const snailModeActive = !isNewUser && pComplete < 0.5; // KV_SNAIL_RULE: same rule as snail_rule.ts
+  const creationDelayMs = 0 && snailModeActive // agreements (money) are never delayed
     ? Math.min(60000 + (userStats.deadlocks * 60000), 600000) 
     : 0;
   
@@ -1451,8 +1544,7 @@ function parseClipboard(raw: string): {
         if (!session || session.step < 3 || !session.contract?.multisigAddress) return;
         if (session.contract?.buyerPubkey === session.contract?.sellerPubkey) return;
         const frostAddr = session.contract.multisigAddress;
-        const networkStr = await SecureStore.getItemAsync('kaspa_network');
-        const apiBase = networkStr?.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
+        const apiBase = String(frostAddr || '').startsWith('kaspatest:') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org'; // AUDIT: from the address, not a stale setting
         const resp = await fetch(apiBase + '/addresses/' + frostAddr + '/balance');
         if (!resp.ok) return;
         const data = await resp.json();
@@ -1467,7 +1559,7 @@ function parseClipboard(raw: string): {
             if (wallet) {
               const myPk = (await SecureStore.getItemAsync('kv_public_key')) || b2h(secpPub(wallet.privKeyHex)); // [PUBKEY-PREFIX-FIX] real compressed prefix
               // Query Arweave for my agreements
-              const arAll = await queryAgreementsFromArweave({ network: 'testnet-10' });
+              const arAll = await queryAgreementsFromArweave({ network: require('./kv_net').KV_NET });
               const mine = arAll.filter((a: any) => (a.pubkey || '').startsWith(myPk.slice(0,16)) || (a.counterpartyPubkey || '').startsWith(myPk.slice(0,16)));
               for (const a of mine.slice(0, 5)) {
                 const agrId = a.agreementId || a.agreement_id || ''; if (agrId && allActive.some(e => e.agrId === agrId)) continue; // [RECOVERY-MERGE] local entry wins
@@ -1548,14 +1640,17 @@ function parseClipboard(raw: string): {
                 console.log('[Kill-Gate] Crash-recovery: kill broadcast — will fund next cycle');
                 continue;
               }
-            } catch (e) { console.warn('[Kill-Gate] Crash-recovery check failed — NOT funding:', e); continue; } // seller's amount �5%
+            } catch (e) { console.warn('[Kill-Gate] Crash-recovery check failed — NOT funding:', e); continue; } // seller's amount ·5%
             // Check we haven't already sent (idempotent guard)
             const sentKey = 'kv_frost_poll_sent_' + entry.agrId;
             const alreadySent = await AsyncStorage.getItem(sentKey);
             if (alreadySent) { console.log('[Crash-Recovery] Already sent for', entry.agrId.slice(0,12)); continue; }
+            // AUDIT 2026-10-31: share the poll's in-flight guard so the two paths can't both fund.
+            if (_sendInFlight.current.has(entry.agrId)) continue;
+            _sendInFlight.current.add(entry.agrId); // claim BEFORE any await (closes the has()/add() race with the poll)
             // Auto-send buyer collateral
             const rWallet = await loadMainWallet();
-            if (!rWallet?.privKeyHex) continue;
+            if (!rWallet?.privKeyHex) { _sendInFlight.current.delete(entry.agrId); continue; }
             console.log('[Crash-Recovery] Seller funded', entry.agrId.slice(0,12), '- auto-sending', expectedBuyer / 1e8, 'KAS');
             const { sendKaspaViaRest: sendRecover } = require('./kaspa_rest_tx');
             const rResult = await sendRecover({
@@ -1571,9 +1666,11 @@ function parseClipboard(raw: string): {
               console.log('[Crash-Recovery] Buyer collateral TX:', rResult.txId);
               entry.step = 4; // mark as fully funded
             } else {
+              // keep the claim only if the tx may still land; otherwise let the poll retry
+              if (!/may still land/.test(String(rResult.error || ''))) _sendInFlight.current.delete(entry.agrId);
               console.warn('[Crash-Recovery] Send failed:', rResult.error);
             }
-          } catch (e) { console.warn('[Crash-Recovery] Error for', entry.agrId.slice(0,12), ':', e); }
+          } catch (e) { _sendInFlight.current.delete(entry.agrId); console.warn('[Crash-Recovery] Error for', entry.agrId.slice(0,12), ':', e); }
         }
 
         setFrostActiveList(updatedList);
@@ -1691,13 +1788,16 @@ function parseClipboard(raw: string): {
               const _kKillId = killTxIdOf(_k.txBody);
               if (_escrowTxId !== _k.predictedTxId && _escrowTxId !== _kKillId) {
                 console.warn('[Kill-Gate] Escrow is neither the kill input nor the kill output. This kill tx is not for this escrow. NOT funding.');
-                if (!cancelled) Alert.alert('Kill Tx Mismatch', 'The kill transaction the seller sent does not correspond to the collateral sitting in escrow, so it cannot cancel their refund. Your payment has NOT been sent. Ask the seller to re-send it, and do not fund until this clears.');
+                if (!cancelled) Alert.alert('Cancel Ticket Mismatch', 'The cancel ticket the seller sent does not correspond to the collateral sitting in the agreement, so it cannot cancel their refund. Your payment has NOT been sent. Ask the seller to re-send it, and do not fund until this clears.');
                 return;
               }
               if (_escrowTxId === _k.predictedTxId) {
                 console.log('[Kill-Gate] Escrow still holds the seller-funded UTXO — broadcasting kill tx first');
                 const _kr = await fetch(apiBase + '/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(_k.txBody) });
-                if (!_kr.ok) { const _t = await _kr.text(); console.warn('[Kill-Gate] Kill broadcast failed — NOT funding:', _t.slice(0, 200)); return; }
+                if (!_kr.ok) { const _t = await _kr.text(); /* KV_KILL_QUIET: a duplicate means the kill is already in - wait for the explorer */
+                  try { const _kid = killTxIdOf(_k.txBody); const _q = _kid ? await fetch(apiBase + '/transactions/' + _kid) : null; const _qj: any = _q && _q.ok ? await _q.json() : null;
+                    if ((_qj && _qj.is_accepted) || /already|orphan|double spend|spent/i.test(_t)) { console.log('[Kill-Gate] Kill already sent' + (_qj && _qj.is_accepted ? ' and accepted' : '') + ' - waiting for the explorer to show it, then funding'); return; } } catch {}
+                  console.warn('[Kill-Gate] Kill broadcast failed — NOT funding:', _t.slice(0, 200)); return; }
                 const _kres = await _kr.json();
                 console.log('[Kill-Gate] Kill broadcast:', _kres.transactionId, '— refund is now dead. Funding on the next poll.');
       laUpsert({ agrId: contract.agreementId || '', killTxId: _kres.transactionId }).then(() => laStep(contract.agreementId || '', 'kill_broadcast')).catch(() => {});
@@ -1707,11 +1807,14 @@ function parseClipboard(raw: string): {
             } catch (e) { console.warn('[Kill-Gate] Check failed — NOT funding:', e); return; }
             const sentKey = 'kv_frost_poll_sent_' + contract.agreementId;
             const alreadySent = await AsyncStorage.getItem(sentKey);
+            // AUDIT 2026-10-31: the persisted marker survives a remount; the in-memory set does not.
+            if (alreadySent) { console.log('[FROST-Poll] already funded (persisted marker) - not sending again'); return; }
             if (!_sendInFlight.current.has(contract.agreementId || '') && !cancelled) {
+              _sendInFlight.current.add(contract.agreementId || ''); // claim BEFORE any await
               try {
                 const wallet = await loadMainWallet();
-                if (!wallet || cancelled) return;
-                _sendInFlight.current.add(contract.agreementId || ''); console.log('[FROST-Poll] Counterparty sent! Auto-sending', myExpected / 1e8, 'KASPA');
+                if (!wallet || cancelled) { _sendInFlight.current.delete(contract.agreementId || ''); return; }
+                console.log('[FROST-Poll] Counterparty sent! Auto-sending', myExpected / 1e8, 'KASPA');
                 const sendResult = await sendKaspaViaRest({
                   senderAddress: wallet.address,
                   recipientAddress: contract.multisigAddress || '',
@@ -1730,7 +1833,7 @@ function parseClipboard(raw: string): {
                   // Merkle proof
                   uploadPerTxProof({ txId: sendResult.txId || '', txIndex: 0, amountSompi: BigInt(myExpected), scriptPubKey: '', daaScore: 0, txType: 'collateral', balanceAfter: 0, agreementId: contract.agreementId, uploadFn: async (data, tags) => { const r = await uploadToIrys(data, tags); return r.txId || ''; }, network: 'testnet' }).catch(() => {});
                 } else {
-                  _sendInFlight.current.delete(contract.agreementId || ''); console.warn('[FROST-Poll] Auto-send failed:', sendResult.error);
+                  if (!/may still land/.test(String(sendResult.error || ''))) _sendInFlight.current.delete(contract.agreementId || ''); console.warn('[FROST-Poll] Auto-send failed:', sendResult.error);
                 }
               } catch (e) { _sendInFlight.current.delete(contract.agreementId || ''); console.warn('[FROST-Poll] Auto-send error:', e); }
             }
@@ -1746,7 +1849,7 @@ function parseClipboard(raw: string): {
     return () => { cancelled = true; clearInterval(interval); };
   }, [step, contract.agreementId, contract.multisigAddress, role, contract.buyerPubkey, contract.sellerPubkey, contract.itemPriceKas, contract.sellerCommitmentKas])
 
-  // Poll FROST address balance � auto-advance to step 4 when both confirmed
+  // Poll FROST address balance · auto-advance to step 4 when both confirmed
   useEffect(() => {
     // DISABLED: PartialSig-Poll — old auto-cosign path
     // Seller now signs via canonical sellerSignTemplate at step 5 (clipboard)
@@ -1787,7 +1890,8 @@ function parseClipboard(raw: string): {
             let txTemplateB64 = '';
             const pipePos = encSig.indexOf('|');
             if (pipePos > 0) { txTemplateB64 = encSig.slice(pipePos + 1); encSig = encSig.slice(0, pipePos); }
-            const decrypted = (() => { try { const d = decryptPartialSig({ encrypted: encSig, myPrivKeyHex: wallet.privKeyHex, counterpartyPubKeyHex: role === 'seller' ? (contract.buyerPubkey || '') : (contract.sellerPubkey || ''), ctx: { agreementId: contract.agreementId || '', buyerPubkey: contract.buyerPubkey || '', sellerPubkey: contract.sellerPubkey || '', multisigAddress: contract.multisigAddress || '', aggregatedPubkey: contract.frostData?.aggregatedPubkey || '', network: contract.frostData?.network || 'testnet-10', itemPriceKas: contract.itemPriceKas, sellerCommitmentKas: contract.sellerCommitmentKas, R_hex: '' }, nonce: match.nonce || '' }); console.log('[FROST] Decrypted counterparty partial sig'); return d; } catch (e) { console.warn('[FROST] Decrypt failed:', e); return match.signature; } })();
+            const decrypted = (() => { try { const d = decryptPartialSig({ encrypted: encSig, myPrivKeyHex: wallet.privKeyHex, counterpartyPubKeyHex: role === 'seller' ? (contract.buyerPubkey || '') : (contract.sellerPubkey || ''), ctx: { agreementId: contract.agreementId || '', buyerPubkey: contract.buyerPubkey || '', sellerPubkey: contract.sellerPubkey || '', multisigAddress: contract.multisigAddress || '', aggregatedPubkey: contract.frostData?.aggregatedPubkey || '', network: contract.frostData?.network || 'testnet-10', itemPriceKas: contract.itemPriceKas, sellerCommitmentKas: contract.sellerCommitmentKas, R_hex: '' }, nonce: match.nonce || '' }); console.log('[FROST] Decrypted counterparty partial sig'); return d; } catch (e) { console.warn('[FROST] Decrypt failed (MAC/context mismatch) - rejected, no raw fallback:', e); return ''; } })(); /* KV_RELAY_NO_RAW_FALLBACK */
+            if (!decrypted) throw new Error('Unauthenticated/undecryptable relay sig ignored'); // caught below; TownHall paths still run
             let buyerR = '';
             // R comes from clipboard, not TownHall
             console.log('[FROST-R] R is clipboard-only, checking AsyncStorage');
@@ -1945,10 +2049,9 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       if (step === 3 && !contract.multisigAddress && contract.buyerPubkey && contract.sellerPubkey) {
         let currentDaa = 0;
         try {
-          const networkStr = await SecureStore.getItemAsync('kaspa_network');
-          const network: KaspaNetwork = (networkStr === 'testnet-10' || networkStr === 'testnet-11') 
-            ? networkStr 
-            : 'testnet-10';
+          // KV_ACTIVE_NET: the escrow lives on the network the wallet is in (Real = mainnet,
+          // Tutorial = testnet). A stale saved 'testnet-10' must never put a mainnet trade in a testnet escrow.
+          const network: KaspaNetwork = require('./kv_vault_active').kvActiveNet();
           
           // Deterministic agreement ID from proposal variables
           const { sha256: sha256Agr } = require('@noble/hashes/sha256');
@@ -1977,13 +2080,14 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
           );
           const agrHash = sha256Agr(agrInput);
           const agreementId = 'AGR_' + Array.from(agrHash.slice(0, 6)).map(b => b.toString(16).padStart(2, '0')).join('');
+          try { await require('./kv_usd_deal').loadUsdTerms(agreementId, contract.itemDescription); } catch {} // KV_USD_DEAL: keep this phone's copy of the terms
           
           // Derive locally with verification code
           // L1 check: find first clean FROST address (counter 0,1,2...)
           let frostData: any = null;
           const _frostApi = network.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
           for (let _n = 0; _n < 1; _n++) { // PASTE-ONLY: pin buyer to counter-0 (qppw56), no scan-away
-            const _candidate = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: _n });
+            const _candidate = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: _n, p2sh: true }); // KV_ESCROW_P2SH: new escrows are hashed
             try {
               const _br = await fetch(_frostApi + '/addresses/' + _candidate.address + '/balance');
               if (_br.ok) {
@@ -1993,7 +2097,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
               } else { frostData = _candidate; break; }
             } catch { frostData = _candidate; break; }
           }
-          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: 0 });
+          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: contract.buyerPubkey, pubkeyB: contract.sellerPubkey, network, agreementId, frostCounter: 0, p2sh: true }); // KV_ESCROW_P2SH
           
           const verificationCode = generateVerificationCode(
             contract.buyerPubkey, 
@@ -2024,8 +2128,9 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
             const myAmount = role === 'buyer' ? Math.floor(contract.itemPriceKas * 1e8) : Math.floor(contract.sellerCommitmentKas * 1e8);
             // Fetch current L1 DAA score for deterministic ordering
             try {
-              const nw = await SecureStore.getItemAsync('kaspa_network');
-              const daaBase = nw?.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
+              // AUDIT 2026-10-31: 'kaspa_network' is stale on mainnet (read testnet, ~2M behind).
+              const nw = String(frostData?.network || require('./kv_vault_active').kvActiveNet());
+              const daaBase = nw.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
               const daaResp = await fetch(daaBase + '/info/virtual-chain-blue-score');
               if (daaResp.ok) { const daaData = await daaResp.json(); currentDaa = daaData.blueScore || 0; }
             } catch (e) { console.warn('[Neighbor] DAA fetch failed:', e); }
@@ -2055,7 +2160,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
               description: (contract.itemDescription || '') + (contract.shippingCenter ? ' - Ship to: ' + contract.shippingCenter : ''), createdAt: Date.now(),
               timeoutN: Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN),
             });
-            console.log('[Neighbor] Proposing to TownHall:', agreementId, 'frost:', frostData.address, 'DAA:', currentDaa);
+            console.log('[Neighbor] Proposing to TownHall:', agreementId, 'frost:', frostData.address, 'blue score:', currentDaa);
             const proposeResult = await proposeAgreement({
               agreementId: agreementId,
               pubkey: myPubkey || '',
@@ -2105,7 +2210,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
               }
             }
           } catch (e) { console.warn('[Neighbor] TownHall propose failed:', e); }
-          // L1 inscription disabled � Arweave inscription is the permanent record
+          // L1 inscription disabled · Arweave inscription is the permanent record
           // wRPC sendWithInscription not available from React Native/Hermes
           console.log('[Neighbor] Skipping wRPC inscription (Arweave is source of truth)');
         } catch (e) {
@@ -2156,7 +2261,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
     const _pk = (addr || '').trim().toLowerCase();
     if (/^0[23][0-9a-f]{64}$/.test(_pk)) {
       try {
-        const _net = (contract.frostData?.network || 'testnet-10');
+        const _net = (contract.frostData?.network || require('./kv_vault_active').kvActiveNet()); // AUDIT: was 'testnet-10'
         const _xonly = _pk.slice(2);
         let _derivedAddr = '';
         try { _derivedAddr = deriveAddress(_xonly, _net as any); } catch (e) { console.warn('[OptionB] deriveAddress failed:', e); }
@@ -2234,9 +2339,9 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       const allProposed = await listProposedAgreements();
       // Arweave fallback — query permanent storage if TownHall cache is empty
       let arweaveProposals: any[] = [];
-      // Always query Arweave � TownHall is stateless and may have stale data
+      // Always query Arweave · TownHall is stateless and may have stale data
       try {
-        arweaveProposals = await queryAgreementsFromArweave({ status: 'Proposed', network: 'testnet-10' });
+        arweaveProposals = await queryAgreementsFromArweave({ status: 'Proposed', network: require('./kv_net').KV_NET });
         console.log('[Neighbor] Arweave found', arweaveProposals.length, 'proposals');
       } catch (e) { console.warn('[Neighbor] Arweave query failed:', e); }
       // Show proposed agreements where I'm NOT party A (i.e., I can accept)
@@ -2348,14 +2453,16 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       for (const _a of _all) {
         if (!_a || !_a.agrId) continue;
         if (_a.step === 'aborted') continue;
-        let _phase = '', _bal = 0, _route = '', _b = 0, _se = 0, _frost = '';
+        let _phase = '', _bal = 0, _route = '', _b = 0, _se = 0, _frost = '', _l1 = false;
         try {
           const _ph = await _mod.derivePhase(_a.agrId);
           _phase = _ph.phase; _bal = _ph.balanceKas; _b = _ph.buyerKas; _se = _ph.sellerKas; _frost = _ph.frostAddress;
-          _route = _mod.routeForPhase(_ph.phase);
+          _route = _mod.routeForPhase(_ph.phase); _l1 = !!_ph.l1Ok;
+          // KV_DEAL_SWIPE: a finished deal falls off the list for good
+          if (_ph.phase === 'complete') { try { if (_a.step !== 'complete') await _mod.advanceStep(_a.agrId, 'complete'); } catch {} continue; }
         } catch (e) { console.warn('[LocalList] derivePhase failed', _a.agrId, e); _b = Number(_a.buyerAmountSompi || 0) / 1e8; _se = Number(_a.sellerAmountSompi || 0) / 1e8; }
         const _role = _a.role || (_a.origin === 'mine' ? 'buyer' : 'seller'); /* ROLE-LABEL-FIX: stored role wins; origin fallback only */
-        _rows.push({ agrId: _a.agrId, role: _role, phase: _phase || _a.step || 'proposed', route: _route, balanceKas: _bal, buyerKas: _b, sellerKas: _se, frostAddress: _frost, network: _a.network || 'testnet-10', frostCounter: _a.frostCounter, buyerPubkey: _a.buyerPubkey || '', sellerPubkey: _a.sellerPubkey || '', description: _a.description || _a.agrId /* RESUME-PUBKEY-FIX */, updatedAt: _a.updatedAt || _a.createdAt || 0 });
+        _rows.push({ agrId: _a.agrId, role: _role, phase: _phase || _a.step || 'proposed', route: _route, balanceKas: _bal, buyerKas: _b, sellerKas: _se, frostAddress: _frost, network: _a.network || 'testnet-10', frostCounter: _a.frostCounter, buyerPubkey: _a.buyerPubkey || '', sellerPubkey: _a.sellerPubkey || '', description: _a.description || _a.agrId /* RESUME-PUBKEY-FIX */, l1Ok: _l1, updatedAt: _a.updatedAt || _a.createdAt || 0 });
       }
       _rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       setLocalList(_rows);
@@ -2364,9 +2471,43 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
     setLocalLoading(false);
   };
 
+  // KV_PASTE_GUARD: a pasted KV-STEP header may only move the step along the state machine
+  // (canTransition, or at most one step forward / back to an earlier step) and may never
+  // contradict a role that is already set.
+  const kvPasteGuard = async (kind: string): Promise<boolean> => {
+    const _target = kind === 'TEMPLATES' || kind === 'COSIG' ? 3 : kind === 'RESPONSE' || kind === 'TEMPLATE' ? 5 : -1;
+    const _impliedRole = kind === 'TEMPLATES' || kind === 'RESPONSE' ? 'buyer' : kind === 'COSIG' || kind === 'TEMPLATE' ? 'seller' : null;
+    if (_target < 0 || !_impliedRole) return true; // unknown kinds are handled by the caller
+    if (role && role !== _impliedRole) {
+      Alert.alert('Wrong Side', 'This ' + kind + ' payload is for the ' + _impliedRole + ', but you are the ' + role + ' in this agreement. Nothing was changed.');
+      return false;
+    }
+    let _ok = _target <= step + 1;
+    if (!_ok) { try { _ok = canTransition(step as any, _target as any, null).ok; } catch { _ok = false; } }
+    // KV_PASTE_GUARD_FUNDED: a seller stuck at step 3 (funding poll amount mismatch) must still be
+    // able to paste the buyer's release TEMPLATE once their escrow is verifiably funded.
+    if (!_ok && kind === 'TEMPLATE' && step === 3 && _impliedRole === 'seller') {
+      const _ga = contract.agreementId || '';
+      try {
+        if (_ga && (await SecureStore.getItemAsync('kv_funded_' + _ga))) _ok = true;
+        else if (_ga) {
+          let _gp = ''; try { const _gr = await SecureStore.getItemAsync('kv_refund_' + _ga); _gp = _gr ? String(JSON.parse(_gr).predictedTxId || '') : ''; } catch {}
+          const _gfa = contract.multisigAddress || contract.frostData?.address || '';
+          if (_gp && _gfa) _ok = (await kvCheckEscrowFunded({ network: String(contract.frostData?.network || 'testnet-10'), frostAddr: _gfa, predictedTxId: _gp })) === 'funded';
+        }
+      } catch { _ok = false; }
+      if (_ok) console.log('[KV_PASTE_GUARD] seller 3->5 allowed: escrow verifiably funded');
+    }
+    if (!_ok) {
+      Alert.alert('Out of Order', 'This ' + kind + ' payload belongs to step ' + _target + ', but this agreement is at step ' + step + '. Resume the agreement to the right step first, then paste again. Nothing was changed.');
+      return false;
+    }
+    return true;
+  };
+
   const handleBannerPaste = async () => { /* BANNER-PASTE: one-tap clipboard routing for ceremony payloads */
     try {
-      const txt = (await Clipboard.getStringAsync()) || '';
+      const txt = kvDropTitle((await Clipboard.getStringAsync()) || '');
       const _rt = txt.trim();
       if (!_rt) { Alert.alert('Clipboard Empty', 'Copy the payload from your DM first.'); return; }
       if (_rt.startsWith('KV-STEP-')) {
@@ -2378,8 +2519,9 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
           const _rkind = _rm[2]; const _rhAgr = _rm[3].trim();
           const _rcur = contract.agreementId || '';
           if (_rhAgr && _rcur && _rhAgr !== _rcur) { Alert.alert('Different Agreement', 'This payload is for ' + _rhAgr + ' but ' + _rcur + ' is open. Switch via the Active tab first.'); return; }
-          if (_rkind === 'TEMPLATES') { recordPayload((_rhAgr || contract.agreementId || ''), 'templates', _rbody, 'in').catch(()=>{}); setStagedCosign(_rbody); if (!role) setRole('buyer'); setStep(3); Alert.alert('Routed', 'Seller templates staged. Review and co-sign below.'); return; }
-          if (_rkind === 'COSIG') { recordPayload((_rhAgr || contract.agreementId || ''), 'cosig', _rbody, 'in').catch(()=>{}); setStagedSig(_rbody); if (!role) setRole('seller'); setStep(3); Alert.alert('Routed', 'Buyer co-signature staged.'); return; }
+          if (!(await kvPasteGuard(_rkind))) return; // KV_PASTE_GUARD
+          if (_rkind === 'TEMPLATES') { recordPayload((_rhAgr || contract.agreementId || ''), 'templates', _rbody, 'in').catch(()=>{}); setStagedCosign(_rbody); if (!role) setRole('buyer'); setStep(3); Alert.alert('Routed', 'Seller\'s safety net is in the AMBER box. Review it and approve below.'); return; }
+          if (_rkind === 'COSIG') { recordPayload((_rhAgr || contract.agreementId || ''), 'cosig', _rbody, 'in').catch(()=>{}); setStagedSig(_rbody); if (!role) setRole('seller'); setStep(3); Alert.alert('Routed', 'Buyer\'s approval is in the GREEN box.'); return; }
           if (_rkind === 'RESPONSE') { recordPayload((_rhAgr || contract.agreementId || ''), 'response', _rbody, 'in').catch(()=>{}); setSellerResponseB64(_rbody); if (!role) setRole('buyer'); setStep(5); Alert.alert('Routed', 'Seller response staged.'); return; }
           if (_rkind === 'TEMPLATE') { if (!role) setRole('seller'); setStep(5); Alert.alert('Routed', 'Template payload staged - continue at release.'); return; }
         }
@@ -2428,6 +2570,51 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
     } catch (e) { Alert.alert('Dossier', 'Could not load payloads: ' + (e instanceof Error ? e.message : String(e))); }
   };
 
+  // KV_DEAL_UI: starting a new deal while one is half done is the easiest way to strand
+  // it - offer to continue first (the new deal is still allowed).
+  const kvInProgress = () => localList.filter((r: any) => r && r.route !== 'done' && r.phase !== 'complete' && r.phase !== 'aborted');
+  // KV_DEAL_UI: "Continue" uses the reliable route - the original signed proposal goes
+  // into the Resume Agreement box (which rebuilds role, escrow and step from it and the
+  // chain). Only when this phone never saved the proposal is the quick resume offered.
+  const kvContinueDeal = async (r: any) => {
+    const _d = String((r && (r.description || r.agrId)) || '').slice(0, 40);
+    try {
+      const _rec: any = await require('./local_agreements').getAgreement(r.agrId);
+      const _body = _rec && typeof _rec.proposalBody === 'string' && _rec.proposalBody.indexOf('KV|') >= 0 ? _rec.proposalBody : '';
+      if (_body) {
+        setAgreementType(null); // the Resume Agreement box lives on the first screen
+        setManualAgrId(_body);
+        Alert.alert('Ready to continue', 'The original proposal for "' + _d + '" is filled in the Resume Agreement box below.\n\nTap "Resume from Proposal" - it works out your role, the agreement and your step from the proposal and the chain.');
+        return;
+      }
+      Alert.alert('Paste the proposal to continue', 'This phone did not keep the original proposal for "' + _d + '". Copy it from your DM with the other person (or from 📄 Payloads) and paste it in the Resume Agreement box, then tap "Resume from Proposal".');
+    } catch { setAgreementType(null); Alert.alert('Paste the proposal to continue', 'Copy the original proposal from your DM (or 📄 Payloads) into the Resume Agreement box, then tap "Resume from Proposal".'); }
+  };
+  // KV_DEAL_SWIPE: drop a deal from this phone - only when no money has moved
+  const kvCancelDeal = async (r: any) => {
+    const _d = String((r && (r.description || r.agrId)) || '').slice(0, 40);
+    let _rec: any = null; try { _rec = await require('./local_agreements').getAgreement(r.agrId); } catch {}
+    const _why = require('./kv_deal_ui').kvCancelBlock(r, _rec);
+    if (_why) { Alert.alert("Can't cancel here", _why); return; }
+    Alert.alert('Cancel "' + _d + '"?', 'No money has moved, so nothing is lost. This removes the deal from your list.\n\nThe other person is NOT told - send them a message in your DM.', [
+      { text: 'Keep it', style: 'cancel' },
+      { text: 'Cancel deal', style: 'destructive', onPress: async () => { try { await require('./local_agreements').abortAgreement(r.agrId, 'cancelled before funding'); } catch {} try { await loadLocalList(); } catch {} } },
+    ]);
+  };
+  const kvGuardNew = (go: () => void) => {
+    const _ip = kvInProgress();
+    if (!_ip.length) { go(); return; }
+    const _d = String(_ip[0].description || _ip[0].agrId || '').slice(0, 40);
+    Alert.alert(
+      _ip.length === 1 ? 'You have a deal in progress' : 'You have ' + _ip.length + ' deals in progress',
+      'Starting a new deal does not continue ' + (_ip.length === 1 ? 'it' : 'them') + '. To pick up where you left off, continue instead.',
+      [
+        { text: 'Continue "' + _d + '"', onPress: () => { kvContinueDeal(_ip[0]); } },
+        { text: 'Start a new deal', onPress: go },
+        { text: 'Cancel', style: 'cancel' },
+      ]);
+  };
+
   const resumeLocal = async (row: any) => {
     try {
       // [RESUME-ROLE-GUARD] If the stored role is not a real buyer/seller, the record is
@@ -2438,8 +2625,8 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
         if (_rb > 0) {
           console.warn('[RESUME-ROLE-GUARD] role unresolved but escrow FUNDED', _rb, '- blocking restart, must recover');
           Alert.alert(
-            'Do Not Start Over - Escrow Is Funded',
-            'This agreement holds ' + _rb.toFixed(2) + ' KAS in escrow, but your role could not be determined from the stored record. Do NOT create a new agreement - that would risk the funds. Recover by pasting the ORIGINAL proposal from your DM, which restores buyer/seller identity. If you cannot find it, ask the other party to resend it.',
+            'Do Not Start Over - Agreement Is Funded',
+            'This agreement holds ' + _rb.toFixed(2) + ' KAS in the agreement, but your role could not be determined from the stored record. Do NOT create a new agreement - that would risk the funds. Recover by pasting the ORIGINAL proposal from your DM, which restores buyer/seller identity. If you cannot find it, ask the other party to resend it.',
             [{ text: 'OK' }]
           );
           return;
@@ -2447,7 +2634,7 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
         console.warn('[RESUME-ROLE-GUARD] role unresolved, escrow empty - safe to restart');
         Alert.alert(
           'Could Not Determine Your Role',
-          'This agreement could not be read as buyer or seller, and nothing is funded in escrow. It is safe to start over - re-paste the original proposal from your DM, or ask the other party to resend it.',
+          'This agreement could not be read as buyer or seller, and nothing is funded in the agreement. It is safe to start over - re-paste the original proposal from your DM, or ask the other party to resend it.',
           [{ text: 'OK' }]
         );
         return;
@@ -2455,55 +2642,89 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       if (row.route === 'release') {
         setContract({ agreementId: row.agrId, multisigAddress: row.frostAddress, frostData: { address: row.frostAddress, network: row.network, frostCounter: row.frostCounter }, itemPriceKas: row.buyerKas, sellerCommitmentKas: row.sellerKas, buyerPubkey: row.buyerPubkey || '', sellerPubkey: row.sellerPubkey || '' } as any);
         setRole(row.role); setStep(5);
-        Alert.alert('Resumed at Release', 'Escrow holds ' + (row.balanceKas || 0).toFixed(2) + ' KAS.');
+        Alert.alert('Resumed at Release', 'Agreement holds ' + (row.balanceKas || 0).toFixed(2) + ' KAS.');
         return;
       }
-      if (row.route === 'done') { Alert.alert('Already Complete', 'This agreement is finished (escrow ' + (row.balanceKas || 0).toFixed(2) + ' KAS).'); return; }
+      if (row.route === 'done') { Alert.alert('Already Complete', 'This agreement is finished (agreement ' + (row.balanceKas || 0).toFixed(2) + ' KAS).'); return; }
       setContract({ agreementId: row.agrId, multisigAddress: row.frostAddress, frostData: { address: row.frostAddress, network: row.network, frostCounter: row.frostCounter }, itemPriceKas: row.buyerKas, sellerCommitmentKas: row.sellerKas, buyerPubkey: row.buyerPubkey || '', sellerPubkey: row.sellerPubkey || '' } as any);
       setRole(row.role); setStep(row.route === 'poll' || row.route === 'inbox' ? 3 : 4); /* INBOX-ROUTE-FIX: paste/ceremony phases resume at step 3, never release */
-      Alert.alert('Resuming — ' + String(row.phase).replace('_', ' '), 'Escrow at ' + (row.balanceKas || 0).toFixed(2) + ' KAS. Funding continues automatically.');
+      Alert.alert('Resuming — ' + String(row.phase).replace('_', ' '), 'Agreement at ' + (row.balanceKas || 0).toFixed(2) + ' KAS. Funding continues automatically.');
     } catch (e) { console.warn('[LocalList] resume failed:', e); Alert.alert('Error', e instanceof Error ? e.message : 'Resume failed'); }
   };
 
   // === TX TEMPLATE + DELAYED R FLOW ===
   const buildReleaseTemplate = async () => {
-    setIsLoading(true);
+    kvBusyMsg.current = 'Building the release template…'; setIsLoading(true);
     try {
       const wallet = await loadMainWallet();
       if (!wallet?.privKeyHex || !contract.frostData || !contract.agreementId) {
         Alert.alert('Error', 'Missing wallet or FROST data'); setIsLoading(false); return;
       }
       const network = wallet.network || 'testnet-10';
+      // KV_PAYOUT_HOME: route payouts to hidden seed homes where declared.
+      // Seller's declaration arrived with their step-2 templates (verified then);
+      // my own is minted fresh here when my money seed is active (cancel/USD change).
+      let _pbDecl: string | undefined; let _paDecl: string | undefined;
+      try { _pbDecl = (await SecureStore.getItemAsync('kv_payout_cp_' + (contract.agreementId || ''))) || undefined; } catch {}
+      try {
+        const _HL = require('./kv_home_lane');
+        if ((await _HL.kvLaneSeedStatus()) === 'active') {
+          const _ra = await _HL.kvRecvAddress(network);
+          const _d = _ra ? await _HL.kvSignAddrProof(_ra) : null;
+          if (_d) _paDecl = _d;
+        }
+      } catch {}
+      // KV_DEAL_KEYS: one-time ceremony keys when this deal was set up with them
+      let _ck: null | { buyerPub: string; sellerPub: string; myPriv: string } = null;
+      try { _ck = await kvCeremony(contract.agreementId || '', contract); }
+      catch (_ce: any) { Alert.alert('Seed Needed', String(_ce?.message || _ce)); setIsLoading(false); return; }
       const apiBase = network.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
       const utxoResp = await fetch(apiBase + '/addresses/' + contract.frostData.address + '/utxos');
       const utxos = await utxoResp.json();
       if (!utxos?.length) { Alert.alert('Error', 'No UTXOs at FROST address'); setIsLoading(false); return; }
 
       // k born HERE — canonical function
-      // Cancel/Split mode: use buildReleaseTemplateFn with multiple outputs
-      if (releaseMode === 'cancel' || releaseMode === 'split') {
-        if (!(contract.buyerPubkey || '').trim() || !(contract.sellerPubkey || '').trim()) { Alert.alert('Missing Party Keys', 'This resumed agreement lacks the party pubkeys, so a release template cannot be built safely. Re-paste the ORIGINAL proposal from your DM to restore them - the escrow is untouched.'); setIsLoading(false); return; }
+      // KV_USD_DEAL: a USD-priced item deal settles at the live price - seller gets the dollar
+      // amount's worth + their deposit, the buyer gets the rest back (2-output split).
+      let _usdT: any = null, _usdPx = 0, _usdOwed = 0n;
+      if (releaseMode === 'release') {
+        try { _usdT = await require('./kv_usd_deal').loadUsdTerms(contract.agreementId || '', contract.itemDescription); } catch {}
+        if (_usdT) {
+          try { _usdPx = await require('./kv_usd_deal').liveUsdPerKas(); }
+          catch (_pe: any) { Alert.alert('USD Release Needs a Price', String(_pe?.message || _pe)); setIsLoading(false); return; }
+          _usdOwed = require('./kv_usd_deal').usdToSompi(_usdT.usd, _usdPx) + BigInt(Math.round((contract.sellerCommitmentKas || 0) * 1e8));
+          console.log('[USD-Deal] buyer price check: $' + _usdT.usd.toFixed(2) + ' agreed, KAS now $' + _usdPx.toFixed(6) + ' (start $' + _usdT.rate + ', buffer ' + _usdT.buf + '%) -> seller owed ' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. deposit');
+          const _go = await new Promise<boolean>((res) => Alert.alert('USD-priced release',
+            'Agreed price: $' + _usdT.usd.toFixed(2) + '\nKAS price now: $' + _usdPx.toFixed(6) + '\n\nSeller receives $' + _usdT.usd.toFixed(2) + ' worth (' + (Number(_usdOwed) / 1e8).toFixed(4) + ' KAS incl. their deposit). Whatever is left in the agreement comes back to you.\n\nIf KAS fell further than the buffer, the seller receives the whole agreement amount.',
+            [{ text: 'Cancel', style: 'cancel', onPress: () => res(false) }, { text: 'Build release', onPress: () => res(true) }], { cancelable: false }));
+          if (!_go) { setIsLoading(false); return; }
+        }
+      }
+      if (releaseMode === 'cancel' || releaseMode === 'split' || _usdT) {
+        if (!(contract.buyerPubkey || '').trim() || !(contract.sellerPubkey || '').trim()) { Alert.alert('Missing Party Keys', 'This resumed agreement lacks the party pubkeys, so a release template cannot be built safely. Re-paste the ORIGINAL proposal from your DM to restore them - the agreement is untouched.'); setIsLoading(false); return; }
       const _bx = (contract.buyerPubkey || '').length === 66 ? (contract.buyerPubkey || '').slice(2) : (contract.buyerPubkey || '');
         const _sx = (contract.sellerPubkey || '').length === 66 ? (contract.sellerPubkey || '').slice(2) : (contract.sellerPubkey || '');
 // nonces are generated inside buildReleaseTemplate, after the UTXO sort.
 const { template: _cTmpl, description: _cDesc, nonces: _cNonces } = buildReleaseTemplateFn({
           utxos: utxos.map((u) => ({ txId: u.outpoint.transactionId, index: u.outpoint.index, amount: u.utxoEntry.amount, scriptPubKey: u.utxoEntry.scriptPublicKey.scriptPublicKey })),
           partyA_xOnly: _bx, partyB_xOnly: _sx,
-          partyA_depositSompi: BigInt(Math.floor(contract.itemPriceKas * 1e8)),
-          partyB_depositSompi: BigInt(Math.floor(contract.sellerCommitmentKas * 1e8)),
-          mode: releaseMode,
-privateKeyHex: wallet.privKeyHex,
-buyerPubkey: contract.buyerPubkey || '',
-sellerPubkey: contract.sellerPubkey || '',
+          partyA_depositSompi: BigInt(Math.round(contract.itemPriceKas * 1e8)),
+          partyB_depositSompi: BigInt(Math.round(contract.sellerCommitmentKas * 1e8)),
+          mode: (_usdT ? 'usd' : releaseMode) as any,
+          ...(_usdT ? { usdSellerOwedSompi: _usdOwed, usdPrice: _usdPx } : {}),
+          payoutA: _paDecl, payoutB: _pbDecl, // KV_PAYOUT_HOME
+privateKeyHex: _ck ? _ck.myPriv : wallet.privKeyHex, // KV_DEAL_KEYS: sign with the one-time key
+buyerPubkey: _ck ? _ck.buyerPub : (contract.buyerPubkey || ''),
+sellerPubkey: _ck ? _ck.sellerPub : (contract.sellerPubkey || ''),
 counter: contract.frostData?.frostCounter || 0,
 agrId: contract.agreementId || '',
         });
 // v2: one k per input, array order == template u[] order.
-await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.stringify({ v: 2, nonces: _cNonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex })), createdAt: Date.now() }));
+await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.stringify({ v: 2, nonces: _cNonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex, ...(n.k2 !== undefined ? { k2: n.k2.toString(16), R2_hex: n.R2_hex } : {}) })), createdAt: Date.now() }));
         await SecureStore.setItemAsync('kv_frost_template_' + contract.agreementId, JSON.stringify(_cTmpl));
         const _b64 = encodeTemplate(_cTmpl);
-        let _ssigC = ''; try { const _srecC = await srBuild({ agrId: contract.agreementId || '', frostAddr: contract.multisigAddress || '', escrowTxId: String(((JSON.parse(atob(_b64)) as any).u?.[0]?.txId) || ''), escrowDaaScore: 0, myPubkey: contract.buyerPubkey || '', cpPubkey: contract.sellerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), network: contract.frostData?.network || 'testnet-10', agreementType: ((((JSON.parse(atob(_b64)) as any).o) || []).length === 1 ? 'trade' : 'simple'), timeoutN: Number((contract as any).timeoutN || 0), descriptionHash: srDescHash((contract as any).description || ''), outcome: ((((JSON.parse(atob(_b64)) as any).o) || []).length === 1 ? 'complete' : 'cancel') as any, frostCounter: Number(contract.frostData?.frostCounter || 0), anchor: null }); _ssigC = srSign(_srecC, wallet.privKeyHex); await SecureStore.setItemAsync('kv_statrec_my_' + (contract.agreementId || ''), JSON.stringify({ rec: _srecC, mySig: _ssigC })); } catch (_se) { console.warn('[StatSig] build/sign failed:', _se); }
-        try { await Clipboard.setStringAsync('KV-STEP-6-TEMPLATE|' + (contract.agreementId || '') + (_ssigC ? '|STATSIG:' + _ssigC : '') + '\n' + _b64); } catch {}
+        let _ssigC = ''; try { const _srecC = await srBuild({ agrId: contract.agreementId || '', frostAddr: contract.multisigAddress || '', escrowTxId: kvStatEscrowTxId(_b64), escrowDaaScore: 0, myPubkey: contract.buyerPubkey || '', cpPubkey: contract.sellerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), network: contract.frostData?.network || 'testnet-10', agreementType: (require('./kv_usd_deal').kvTmplIsComplete(JSON.parse(atob(_b64))) ? 'trade' : 'simple'), timeoutN: kvStatTimeoutN(contract), descriptionHash: srDescHash(kvStatDescription(contract)), outcome: (require('./kv_usd_deal').kvTmplIsComplete(JSON.parse(atob(_b64))) ? 'complete' : 'cancel') as any, frostCounter: Number(contract.frostData?.frostCounter || 0), anchor: null }); _ssigC = srSign(_srecC, wallet.privKeyHex); await SecureStore.setItemAsync('kv_statrec_my_' + (contract.agreementId || ''), JSON.stringify({ rec: _srecC, mySig: _ssigC })); } catch (_se) { console.warn('[StatSig] build/sign failed:', _se); }
+        try { await Clipboard.setStringAsync(kvTitled('template', contract.agreementId || '', 'KV-STEP-6-TEMPLATE|' + (contract.agreementId || '') + (_ssigC ? '|STATSIG:' + _ssigC : '') + '\n' + _b64)); } catch {}
         setTemplateBuilt(true);
         console.log('[Ceremony] ' + releaseMode + ' template built:', _b64.length, 'chars,', _cDesc);
         Alert.alert('Template Copied (' + releaseMode + ')', _cDesc + '\nOutputs: ' + _cTmpl.o.length + '\n\nSend to counterparty.');
@@ -2511,22 +2732,24 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
         return;
       }
       const result = buyerBuildTemplate({
-        privateKeyHex: wallet.privKeyHex,
-        buyerPubkey: contract.buyerPubkey || '',
-        sellerPubkey: contract.sellerPubkey || '',
+        privateKeyHex: _ck ? _ck.myPriv : wallet.privKeyHex, // KV_DEAL_KEYS
+        buyerPubkey: _ck ? _ck.buyerPub : (contract.buyerPubkey || ''),
+        sellerPubkey: _ck ? _ck.sellerPub : (contract.sellerPubkey || ''),
+        outA: contract.buyerPubkey || '', outB: contract.sellerPubkey || '', // outputs pay IDENTITY keys (or declared homes)
         counter: contract.frostData?.frostCounter || 0,
         utxos: utxos.map((u: any) => ({ txId: u.outpoint.transactionId, index: u.outpoint.index, amount: u.utxoEntry.amount, scriptPubKey: u.utxoEntry.scriptPublicKey.scriptPublicKey })),
-        buyerAmountSompi: BigInt(Math.floor(contract.itemPriceKas * 1e8)),
-        sellerAmountSompi: BigInt(Math.floor(contract.sellerCommitmentKas * 1e8)),
+        buyerAmountSompi: BigInt(Math.round(contract.itemPriceKas * 1e8)),
+        sellerAmountSompi: BigInt(Math.round(contract.sellerCommitmentKas * 1e8)),
         releaseMode: releaseMode,
         agrId: contract.agreementId,
+        payoutA: _paDecl, payoutB: _pbDecl, // KV_PAYOUT_HOME
       });
 
       // v2: one k per input, array order == template u[] order.
-      await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.stringify({ v: 2, nonces: result.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex })), createdAt: Date.now() }));
+      await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.stringify({ v: 2, nonces: result.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex, ...(n.k2 !== undefined ? { k2: n.k2.toString(16), R2_hex: n.R2_hex } : {}) })), createdAt: Date.now() }));
       await SecureStore.setItemAsync('kv_frost_template_' + contract.agreementId, JSON.stringify(result.template));
-      let _ssig = ''; try { const _srec = await srBuild({ agrId: contract.agreementId || '', frostAddr: contract.multisigAddress || '', escrowTxId: String(((JSON.parse(atob(result.templateB64)) as any).u?.[0]?.txId) || ''), escrowDaaScore: 0, myPubkey: contract.buyerPubkey || '', cpPubkey: contract.sellerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), network: contract.frostData?.network || 'testnet-10', agreementType: ((((JSON.parse(atob(result.templateB64)) as any).o) || []).length === 1 ? 'trade' : 'simple'), timeoutN: Number((contract as any).timeoutN || 0), descriptionHash: srDescHash((contract as any).description || ''), outcome: ((((JSON.parse(atob(result.templateB64)) as any).o) || []).length === 1 ? 'complete' : 'cancel') as any, frostCounter: Number(contract.frostData?.frostCounter || 0), anchor: null }); _ssig = srSign(_srec, wallet.privKeyHex); await SecureStore.setItemAsync('kv_statrec_my_' + (contract.agreementId || ''), JSON.stringify({ rec: _srec, mySig: _ssig })); } catch (_se) { console.warn('[StatSig] build/sign failed:', _se); }
-      try { await Clipboard.setStringAsync('KV-STEP-6-TEMPLATE|' + (contract.agreementId || '') + (_ssig ? '|STATSIG:' + _ssig : '') + '\n' + result.templateB64); } catch {}
+      let _ssig = ''; try { const _srec = await srBuild({ agrId: contract.agreementId || '', frostAddr: contract.multisigAddress || '', escrowTxId: kvStatEscrowTxId(result.templateB64), escrowDaaScore: 0, myPubkey: contract.buyerPubkey || '', cpPubkey: contract.sellerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), network: contract.frostData?.network || 'testnet-10', agreementType: (require('./kv_usd_deal').kvTmplIsComplete(JSON.parse(atob(result.templateB64))) ? 'trade' : 'simple'), timeoutN: kvStatTimeoutN(contract), descriptionHash: srDescHash(kvStatDescription(contract)), outcome: (require('./kv_usd_deal').kvTmplIsComplete(JSON.parse(atob(result.templateB64))) ? 'complete' : 'cancel') as any, frostCounter: Number(contract.frostData?.frostCounter || 0), anchor: null }); _ssig = srSign(_srec, wallet.privKeyHex); await SecureStore.setItemAsync('kv_statrec_my_' + (contract.agreementId || ''), JSON.stringify({ rec: _srec, mySig: _ssig })); } catch (_se) { console.warn('[StatSig] build/sign failed:', _se); }
+      try { await Clipboard.setStringAsync(kvTitled('template', contract.agreementId || '', 'KV-STEP-6-TEMPLATE|' + (contract.agreementId || '') + (_ssig ? '|STATSIG:' + _ssig : '') + '\n' + result.templateB64)); } catch {}
 
       console.log('[Ceremony] Template built:', result.templateB64.length, 'chars');
       setTemplateBuilt(true);
@@ -2537,9 +2760,14 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
 
   // === PROCESS SELLER RESPONSE ===
   const processSellerResponse = async () => {
+    if (kvPsrLockRef.current) { console.log('[KV_INFLIGHT_LOCK] processSellerResponse already running - ignored'); return; }
+    kvPsrLockRef.current = true;
+    try { await _processSellerResponseInner(); } finally { kvPsrLockRef.current = false; }
+  };
+  const _processSellerResponseInner = async () => {
     try {
       let pastedText = sellerResponseB64 || '';
-      if (!pastedText) { try { const CB = await import('expo-clipboard'); pastedText = await CB.getStringAsync() || ''; } catch {} }
+      if (!pastedText) { try { const CB = await import('expo-clipboard'); pastedText = kvDropTitle(await CB.getStringAsync() || ''); } catch {} }
       if (!pastedText) { Alert.alert('Error', 'Nothing in clipboard'); return; }
 
       const resp = parseResponse(stripKvHeader(pastedText));
@@ -2548,7 +2776,7 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
         if (!_cpSig) { try { const _ro = JSON.parse(atob(stripKvHeader(pastedText))); if (_ro && typeof _ro.ss === 'string' && _ro.ss.length >= 100) { _cpSig = _ro.ss; console.log('[StatSig] sig recovered from response body (ss)'); } } catch {} }
         if (_cpSig) {
           const _mj = await SecureStore.getItemAsync('kv_statrec_my_' + (contract.agreementId || ''));
-          if (_mj) { const _m = JSON.parse(_mj); const _r = await srAppend(_m.rec, _m.mySig, _cpSig); console.log('[StatSig] seller attestation ' + (_r.ok ? 'CHAINED' : 'REJECTED: ' + _r.error)); }
+          if (_mj) { const _m = JSON.parse(_mj); const _r = await srAppend(_m.rec, _m.mySig, _cpSig, (await loadMainWallet())?.privKeyHex || undefined); console.log('[StatSig] seller attestation ' + (_r.ok ? 'CHAINED' : 'REJECTED: ' + _r.error)); }
         } else { console.log('[StatSig] no seller sig in response header (older sender)'); }
       } catch (_se) { console.warn('[StatSig] buyer append failed:', _se); }
       if (!resp || !resp.R || !resp.s || !Array.isArray(resp.s)) {
@@ -2562,26 +2790,60 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
       if (!nonceJson) { Alert.alert('Error', 'Buyer nonce not found — did you build the template first?'); return; }
       try { await SecureStore.setItemAsync('kv_paste_resp_' + (contract.agreementId || ''), sellerResponseB64 || ''); } catch {} // CAPTURE seller response
       const savedNonce = JSON.parse(nonceJson);
-// A v1 blob holds ONE k. Reconstituting it would sign every input with the same
-// k and publish the wallet key by division. There is no migration - one k cannot
-// become N. Refuse and make them rebuild.
-if (!Array.isArray(savedNonce?.nonces)) { Alert.alert('Rebuild the Template', 'The stored nonce is from the old single-k format and cannot be used safely. Tap Build TX Template again.'); return; }
-const nonces = savedNonce.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex }));
-
       const tmplJson = await SecureStore.getItemAsync('kv_frost_template_' + contract.agreementId);
       if (!tmplJson) { Alert.alert('Error', 'Original template not found — rebuild template first'); return; }
       const template = JSON.parse(tmplJson);
 
-      const aggResult = buyerAggregate({
+      // KV_NONCE_ONCE: a k may back AT MOST ONE partial signature. Once aggregation has
+      // produced signatures the k is wiped from SecureStore and only the finished txBody
+      // is kept, bound to the exact seller response it was made with. Re-pasting the SAME
+      // response re-broadcasts that stored txBody (no signing). A DIFFERENT response would
+      // mean a second partial under the same k (key leak) - refused; a fresh template
+      // (fresh k) must be exchanged instead.
+      let aggResult: any;
+      if (savedNonce?.used) {
+        if (savedNonce.usedResp !== JSON.stringify(resp) || !savedNonce.txBody) {
+          Alert.alert('Re-Exchange Required', 'Your signing nonce for this template was already used with a different seller response. Signing again would expose your private key, so it was refused.\n\nTap Build TX Template again (fresh nonce) and send the NEW template to the seller, then paste their new response.');
+          setTemplateBuilt(false); // KV_NONCE_ONCE: re-enable Build TX Template
+          return;
+        }
+        console.log('[KV_NONCE_ONCE] Same seller response as the consumed nonce - re-using stored signed txBody, no new signature.');
+        aggResult = { txBody: savedNonce.txBody, signatures: savedNonce.signatures || [] };
+      } else {
+// A v1 blob holds ONE k. Reconstituting it would sign every input with the same
+// k and publish the wallet key by division. There is no migration - one k cannot
+// become N. Refuse and make them rebuild.
+if (!Array.isArray(savedNonce?.nonces)) { Alert.alert('Rebuild the Template', 'The stored nonce is from the old single-k format and cannot be used safely. Tap Build TX Template again.'); return; }
+const nonces = savedNonce.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex, ...(n.k2 ? { k2: BigInt('0x' + n.k2), R2_hex: n.R2_hex } : {}) }));
+
+      // KV_DEAL_KEYS: aggregate under the same one-time keys the template was built with
+      let _ckA: null | { buyerPub: string; sellerPub: string; myPriv: string } = null;
+      try { _ckA = await kvCeremony(contract.agreementId || '', contract); }
+      catch (_ce: any) { Alert.alert('Seed Needed', String(_ce?.message || _ce)); return; }
+      aggResult = buyerAggregate({
         nonces,
-        buyerPubkey: contract.buyerPubkey || '',
-        sellerPubkey: contract.sellerPubkey || '',
+        buyerPubkey: _ckA ? _ckA.buyerPub : (contract.buyerPubkey || ''),
+        sellerPubkey: _ckA ? _ckA.sellerPub : (contract.sellerPubkey || ''),
         counter: contract.frostData?.frostCounter || 0,
         template,
         sellerResponse: resp,
       });
 
       if ('error' in aggResult) { Alert.alert('Aggregation Failed', aggResult.error); return; }
+        // KV_NONCE_ONCE: signatures exist -> consume the k NOW, before any broadcast.
+        try {
+          await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.stringify({ v: 2, nonces: [], used: true, usedResp: JSON.stringify(resp), txBody: aggResult.txBody, signatures: aggResult.signatures, usedAt: Date.now() }));
+          const _chk = JSON.parse((await SecureStore.getItemAsync('kv_frost_nonce_' + contract.agreementId)) || '{}');
+          if (!_chk.used) throw new Error('read-back mismatch');
+          console.log('[KV_NONCE_ONCE] Buyer nonces consumed for', contract.agreementId);
+        } catch (_ne) {
+          console.warn('[KV_NONCE_ONCE] Could not persist nonce consumption:', _ne);
+          await SecureStore.deleteItemAsync('kv_frost_nonce_' + contract.agreementId).catch(() => {});
+          Alert.alert('Storage Failed', 'Could not record that your signing nonce was used, so it was deleted and nothing was broadcast. Tap Build TX Template again and re-exchange with the seller.');
+          setTemplateBuilt(false);
+          return;
+        }
+      }
       // [FROST-DEBUG-AGG] Granular ceremony logging (testnet only)
       console.log('[FROST-DEBUG-AGG] Inputs:', aggResult.txBody?.transaction?.inputs?.length);
       console.log('[FROST-DEBUG-AGG] Outputs:', aggResult.txBody?.transaction?.outputs?.length);
@@ -2627,7 +2889,7 @@ const nonces = savedNonce.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_twe
               pubkey: _bPk,
               amount_sompi: Math.floor((contract.itemPriceKas + contract.sellerCommitmentKas) * 1e8),
               description: 'Buyer confirmed: ' + sellerTrackingNum.trim(),
-              network: 'testnet-10',
+              network: require('./kv_net').KV_NET,
               status: 'Confirmed',
               frostAddress: contract.multisigAddress || '',
               signature: 'buyer_confirmed_' + Date.now(),
@@ -2774,7 +3036,18 @@ const nonces = savedNonce.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_twe
         setStep(7);
         Alert.alert('Funds Released!', 'TX: ' + txId.slice(0, 16) + '...');
       } else {
-        const l1Error = await submitResp.text(); console.log('[FROST-L1-REJECT]', l1Error.slice(0, 500)); Alert.alert('L1 Failed', l1Error.slice(0, 300));
+        const l1Error = await submitResp.text(); console.log('[FROST-L1-REJECT]', l1Error.slice(0, 500));
+        // KV_L1_PERMANENT_REJECT: the stored signed txBody can never be re-signed (KV_NONCE_ONCE), so a
+        // PERMANENT rejection would leave the buyer stuck. Transient failures (5xx/429/network/orphan,
+        // mempool duplicates) keep the record so the same tx can be re-broadcast.
+        const _l1Transient = submitResp.status >= 500 || submitResp.status === 429 || /timeout|timed out|unavailable|network|ECONN|rate limit|too many|orphan|already in the mempool|already accepted|duplicate/i.test(l1Error);
+        if (_l1Transient) {
+          Alert.alert('L1 Failed', l1Error.slice(0, 300) + '\n\nLooks temporary - paste the SAME seller response again to re-broadcast the same signed tx.');
+        } else {
+          await SecureStore.deleteItemAsync('kv_frost_nonce_' + contract.agreementId).catch(() => {});
+          setTemplateBuilt(false);
+          Alert.alert('L1 Rejected - Re-Exchange Required', l1Error.slice(0, 300) + '\n\nThe network permanently rejected this release. Its signing nonce is used up and cannot sign again. Tap Build TX Template (fresh nonce), send the NEW template to the seller, and paste their NEW response.');
+        }
       }
     } catch (e: any) {
       console.error('[Ceremony-Buyer] Error:', e);
@@ -2788,16 +3061,17 @@ const nextActionMsg = (ph: string, rl: string): string => {
         case 'proposed': return seller ? 'Review the proposal and tap Accept to begin.' : 'Waiting for the seller to accept your proposal.';
         case 'agreed': return seller ? 'Next: your refund + kill templates. Tap the agreement to build and copy them, then DM to the buyer (they paste in their AMBER box).' : 'Next: the seller sends you two templates. Paste them into your AMBER box, co-sign, and send your signature back (it goes in their PURPLE box).';
         case 'templates_ready': return seller ? 'Your templates are with the buyer. When their co-signature comes back, paste it into your PURPLE box - your collateral funds right after.' : 'Paste the seller templates into your AMBER box, co-sign, and send the signature back (their PURPLE box).';
-        case 'cosigned': return seller ? 'Co-signature received - your collateral is funding now.' : 'Waiting for the seller to fund. Their kill tx will arrive next - paste it in your GREEN box.';
-        case 'seller_funded': return seller ? 'Your collateral is in escrow. Send the kill tx to the buyer (their GREEN box) so they can fund.' : 'Seller funded. Paste their kill tx into your GREEN box - your payment sends automatically after.';
+        case 'cosigned': return seller ? 'Co-signature received - your collateral is funding now.' : 'Waiting for the seller to lock their deposit. Their cancel ticket arrives next - paste it in your PURPLE box.';
+        case 'seller_funded': return seller ? 'Your deposit is locked. Send the cancel ticket to the buyer (their PURPLE box) so they can pay.' : 'Seller locked their deposit. Paste their cancel ticket into your PURPLE box - your payment sends automatically after.';
         case 'kill_dead': return seller ? 'Refund is dead - waiting for the buyer to fund.' : 'Refund is dead - your payment sends on the next poll automatically.';
-        case 'fully_funded': return 'Escrow is fully funded. Proceed to Release.';
+        case 'fully_funded': return 'Agreement is fully funded. Proceed to Release.';
         default: return 'Continuing where the agreement is.';
       }
     };
     const handleAcceptFromInbox = async (agreement: any) => {
     const _agrId = agreement.agreementId || agreement.agreement_id || '';
     if (acceptingId) { console.log('[Neighbor] Already accepting', acceptingId); return; }
+    try { if (_agrId) await require('./kv_usd_deal').loadUsdTerms(_agrId, agreement.description); } catch {} // KV_USD_DEAL: seller keeps its own copy of the terms it accepted
     console.log('[Neighbor] Agree tapped:', _agrId);
     if (!(agreement as any)._kvScanned) {
       const _cpk = String(agreement.pubkey || agreement.partyA?.pubkey || agreement.party_a?.pubkey || agreement.buyerPubkey || '');
@@ -2806,12 +3080,24 @@ const nextActionMsg = (ph: string, rl: string): string => {
         if (!_cpk) { _line = 'Counterparty key unavailable - cannot look up history.'; }
         else {
           const _sc = await (await import('./counterparty_scan')).scanCounterparty(_cpk, String(agreement.network || 'testnet-10'), 15);
+          const _snl = require('./snail_rule').trustFromStats({ successes: _sc.settled, deadlocks: _sc.deadlocked }); // KV_SNAIL_BADGE
           _line = _sc.total > 0
-            ? _sc.settled + ' settled\n' + (_sc.deadlocked + _sc.open) + ' unresolved\n' + _sc.total + (_sc.truncated ? '+' : '') + ' escrows total\n\nTraded with ' + _sc.distinctCounterparties + ' distinct part' + (_sc.distinctCounterparties === 1 ? 'y' : 'ies') + '\n\nRead from Kaspa consensus. Unresolved means the trade did not settle - it does not say who walked away.'
-            : 'No escrow history found on-chain for this key.';
+            ? (_snl.snail ? '🐌 SLOW LANE - only ' + Math.round(_snl.pComplete * 100) + '% of their deals finished. Be careful.\n\n' : '') + _sc.settled + ' settled\n' + (_sc.deadlocked + _sc.open) + ' unresolved\n' + _sc.total + (_sc.truncated ? '+' : '') + ' escrows total\n\nTraded with ' + _sc.distinctCounterparties + ' distinct part' + (_sc.distinctCounterparties === 1 ? 'y' : 'ies') + '\n\nRead from Kaspa consensus. Unresolved means the trade did not settle - it does not say who walked away.'
+            : 'No agreement history found on-chain for this key.';
         }
       } catch (_qe) { console.warn('[Scan] accept-gate lookup failed:', _qe); _line = 'On-chain history unavailable right now.'; }
-      Alert.alert('Counterparty history', _line, [
+      // KV_DEAL_UI: what accepting means, in plain words, above the history
+      let _rcpt = '';
+      try {
+        const _t = String((agreement as any).agreementType || (agreement as any).type || '').toLowerCase();
+        let _usd: any = null; try { _usd = require('./kv_usd_deal').parseUsdTerms(String(agreement.description || '')); } catch {}
+        _rcpt = kvReceiptText({ role: 'seller', type: _t === 'simple' ? 'simple' : _t === 'trade' ? 'trade' : null,
+          priceKas: Number(agreement.buyerAmountSompi || agreement.partyA?.amount_sompi || 0) / 1e8,
+          depositKas: Number(agreement.sellerAmountSompi || 0) / 1e8,
+          timeoutMinutes: Number(agreement.timeoutN || 0) > 0 ? Number(agreement.timeoutN) / DAA_PER_MIN : undefined,
+          usd: _usd ? { usd: Number(_usd.usd) } : null }) + '\n\n';
+      } catch {}
+      Alert.alert('Before you accept', _rcpt + 'Counterparty history:\n' + _line, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Accept', onPress: () => { handleAcceptFromInbox({ ...agreement, _kvScanned: true }); } },
       ]);
@@ -2832,7 +3118,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               const _arb = Number(_exPh.balanceKas || 0);
               if (_arb > 0) {
                 console.warn('[RESUME-ROLE-GUARD] accept-resume: role unresolved but FUNDED', _arb, '- blocking restart');
-                Alert.alert('Do Not Start Over - Escrow Is Funded', 'This agreement holds ' + _arb.toFixed(2) + ' KAS in escrow, but your role could not be determined. Do NOT create a new agreement. Recover by pasting the ORIGINAL proposal from your DM. If you cannot find it, ask the other party to resend it.', [{ text: 'OK' }]);
+                Alert.alert('Do Not Start Over - Agreement Is Funded', 'This agreement holds ' + _arb.toFixed(2) + ' KAS in the agreement, but your role could not be determined. Do NOT create a new agreement. Recover by pasting the ORIGINAL proposal from your DM. If you cannot find it, ask the other party to resend it.', [{ text: 'OK' }]);
                 return;
               }
               console.warn('[RESUME-ROLE-GUARD] accept-resume: role unresolved, escrow empty - safe to restart');
@@ -2840,7 +3126,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
               return;
             }
           }
-          if (_exRoute === 'release') { setContract({ agreementId: _agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: _exRec.network || 'testnet-10', frostCounter: _exRec.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert('Resumed at Release', 'Escrow holds ' + _exPh.balanceKas.toFixed(2) + ' KAS.'); return; }
+          if (_exRoute === 'release') { setContract({ agreementId: _agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: _exRec.network || 'testnet-10', frostCounter: _exRec.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert('Resumed at Release', 'Agreement holds ' + _exPh.balanceKas.toFixed(2) + ' KAS.'); return; }
           if (_exRoute === 'done') { Alert.alert('Already Complete', 'This agreement is finished.'); return; }
           setStep(_exRoute === 'inbox' || _exRoute === 'poll' ? 3 : 4); /* INBOX-ROUTE-FIX */ Alert.alert('Resuming - ' + _exPh.phase.replace('_',' '), nextActionMsg(_exPh.phase, (_exRec.origin === 'mine' ? 'buyer' : (_exRec.role || 'seller'))) /* ROLE-BY-PUBKEY: origin 'mine'=I authored=buyer; else stored role */); return;
         }
@@ -2848,7 +3134,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
     }
       laStep(_agrId, 'agreed').catch(() => {});
     setAcceptingId(_agrId);
-    setIsLoading(true);
+    kvBusyMsg.current = 'Accepting the deal and setting up the shared agreement…'; setIsLoading(true);
     try {
       const isFromArweave = !!agreement.arweave_tx_id;
       const wallet = await loadMainWallet();
@@ -2920,7 +3206,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
       console.log('[Neighbor] Buyer accepted — deriving FROST, auto-send via poll');
       setInboxAgreements(prev => prev.filter(a => (a.agreementId || a.agreement_id) !== agrId));
 
-      // Proceed to FROST derivation � derive FROST + auto-send
+      // Proceed to FROST derivation · derive FROST + auto-send
       // Run canonical verification
       // Normalize raw agreement data
       const normalized = normalizeAgreement(agreement);
@@ -2979,7 +3265,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
         setIsLoading(false);
         return;
       }
-      console.log('[Neighbor] BOTH AGREED � deriving FROST and auto-sending collateral');
+      console.log('[Neighbor] BOTH AGREED · deriving FROST and auto-sending collateral');
       if (true) {
         // Party A = seller (proposer), Party B = buyer (acceptor)
         const rawAmount = (typeof agrAmount === 'number' ? agrAmount : Number(agrAmount)) / 1e8;
@@ -3029,12 +3315,36 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const sellerKas = sellerKasFromMath > 0 ? sellerKasFromMath : (sellerKasFromTag > 0 ? sellerKasFromTag : rawAmount);
           console.log('[Neighbor] Amount split: buyer=', buyerKas, 'seller=', sellerKas, 'raw=', rawAmount);
           const sellerAmount = rawAmount;
+        // KV_DEAL_KEYS: when the buyer's proposal carries a one-time-key token AND this
+        // phone's seed is active, the whole ceremony (escrow aggregate, refund, kill,
+        // release) runs on fresh per-deal keys - a future crack of either party's static
+        // identity key can no longer derive the escrow. No token or no seed = static keys.
+        let _cerMy = myPubkey, _cerCp = proposerPubkey, _cerPriv = wallet.privKeyHex, _dealMode = false, _sDealTok = '';
+        try {
+          const _bTok = String((agreement as any)?.dealKey || '');
+          if (_bTok.startsWith('KVDK1|')) {
+            const DKM = require('./kv_deal_keys');
+            try { await require('./kv_id_chain').kvChainWarm(); } catch {}
+            const _bv = DKM.kvDealTokenVerify(_bTok, proposerPubkey, agrId);
+            if (!_bv) console.warn('[DealKeys] buyer token failed verification - using static keys');
+            else {
+              const _myDk = await DKM.kvDealKey(agrId);
+              if (!_myDk) console.log('[DealKeys] buyer offered one-time keys but no active seed here - using static keys');
+              else {
+                _cerMy = _myDk.pubkeyHex; _cerCp = _bv.dealPub; _cerPriv = _myDk.privateKeyHex; _dealMode = true;
+                _sDealTok = (await DKM.kvDealToken(agrId)) || '';
+                try { await SecureStore.setItemAsync('kv_dealpubs_' + agrId, JSON.stringify({ b: _bv.dealPub, s: _myDk.pubkeyHex })); } catch {}
+                console.log('[DealKeys] ONE-TIME ceremony keys active for', agrId, '- escrow not derivable from identity keys');
+              }
+            }
+          }
+        } catch (_dke) { console.warn('[DealKeys] setup failed - using static keys:', _dke); }
         // Derive FROST address immediately with both pubkeys
         try {
           const frostNetwork = wallet.network || 'testnet-10';
           if (myPubkey && proposerPubkey && String(myPubkey).toLowerCase() === String(proposerPubkey).toLowerCase()) {
             console.error('[FROST-GUARD] ABORT: counterparty pubkey equals my own -', String(myPubkey).slice(0, 16));
-            Alert.alert('Cannot Derive Escrow', 'The counterparty key is identical to yours. A 2-of-2 escrow needs two distinct keys - re-check the pasted proposal or the saved contact.');
+            Alert.alert('Cannot Derive Agreement', 'The counterparty key is identical to yours. A 2-of-2 agreement needs two distinct keys - re-check the pasted proposal or the saved contact.');
             return;
           }
           console.log('[FROST-DEBUG] pubkeyA:', myPubkey?.slice(0,16), 'pubkeyB:', proposerPubkey?.slice(0,16), 'network:', frostNetwork, 'agrId:', agrId);
@@ -3060,7 +3370,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
                 if (Array.isArray(_reuseUtxos) && _reuseUtxos.length >= 1) {
                   // Find which counter produces this address
                   for (let _rc = 0; _rc < 25; _rc++) {
-                    const _rcFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _rc });
+                    const _rcFrost = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: _rc, p2sh: kvIsHashedAddr(agrFrostAddr) }); // KV_ESCROW_P2SH: match the claimed form
                     if (_rcFrost.address === agrFrostAddr) {
                       frostData = _rcFrost;
                       console.log('[Seller-Reuse] FROST reused from Arweave, counter:', _rc, agrFrostAddr.slice(0,30), 'UTXOs:', _reuseUtxos.length);
@@ -3075,14 +3385,14 @@ const nextActionMsg = (ph: string, rl: string): string => {
           const buyerCounter = (agreement as any)?.frostCounter ?? (agreement as any)?.KVFrostCounter ?? (agreement as any)?.['KV-FrostCounter'];
           console.log('[Seller-Counter-DEBUG] buyerCounter=', buyerCounter, 'agrKeys=', Object.keys(agreement || {}).join(','));
           if (buyerCounter !== undefined && buyerCounter !== null) {
-            const directFrost = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter });
+            const directFrost = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: buyerCounter, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
             frostData = directFrost;
             console.log('[Seller-Counter] Using buyer counter (priority):', buyerCounter, directFrost.address.slice(0,30));
           } else if (frostData) {
             console.log('[Seller-Reuse] Skipping L1 scan (already have FROST)');
           } else {
           for (let _sc = 0; _sc < 25; _sc++) {
-            const _sCand = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: _sc });
+            const _sCand = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: _sc, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
             try {
               const _sbr = await fetch(_sApi + '/addresses/' + _sCand.address + '/balance');
               if (_sbr.ok) {
@@ -3092,12 +3402,12 @@ const nextActionMsg = (ph: string, rl: string): string => {
               } else { frostData = _sCand; break; }
             } catch { frostData = _sCand; break; }
           }
-          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: proposerPubkey, network: frostNetwork, agreementId: agrId, frostCounter: 0 });
+          if (!frostData) frostData = deriveFrostAddressLocal({ pubkeyA: _cerMy, pubkeyB: _cerCp, network: frostNetwork, agreementId: agrId, frostCounter: 0, p2sh: (((agreement as any)?.escrowForm === 'p2sh') || kvIsHashedAddr(String((agreement as any)?.frostAddress || ''))) }); // KV_ESCROW_P2SH
           }
           console.log('[Neighbor] Inbox FROST address:', frostData.address);
           laUpsert({ agrId, frostAddress: frostData.address, frostCounter: frostData.frostCounter }).catch(() => {}); /* FILL-FROSTADDR */
           // === HARD GATE: seller-derived FROST must match buyer's declared address ===
-          const _claimedFrost = (agreement as any)?.frostAddress || '';
+          const _claimedFrost = _dealMode ? '' : ((agreement as any)?.frostAddress || ''); // KV_DEAL_KEYS: one-time keys derive a different escrow than the static preview by design
           if (_claimedFrost && frostData?.address && _claimedFrost !== frostData.address) {
             console.error('[FROST-GATE] MISMATCH! derived:', frostData.address, 'claimed:', _claimedFrost);
             Alert.alert('FROST Address Mismatch', 'The FROST address you derived does not match the buyer\'s proposal. Collateral will NOT be sent. Do not proceed with this trade.');
@@ -3160,16 +3470,51 @@ const nextActionMsg = (ph: string, rl: string): string => {
               { /* REUSE-GUARD: never rebuild a frozen template - a rebuild invalidates the buyer cosign */
         const _rgP = await SecureStore.getItemAsync('kv_refund_pending_' + agrId);
         const _rgB = await SecureStore.getItemAsync('kv_refund_b64_' + agrId);
+        // KV_NONCE_ONCE: frozen templates whose nonces were already consumed by a signature
+        // can never be co-signed again. If nothing was funded, drop them so fresh templates
+        // (fresh nonces) are built below for the buyer to co-sign.
+        let _rgUsed = false; try { _rgUsed = !!(_rgP && JSON.parse(_rgP).noncesUsed); } catch {}
+        if (_rgUsed && !(await SecureStore.getItemAsync('kv_funded_' + agrId))) {
+          // KV_FUND_CHAIN_CHECK: kv_funded_ may be missing although the funding tx landed (lost
+          // response / error-path delete). Rebuilding now would freeze a SECOND funding tx -> double
+          // fund, wrong kv_refund_, kill never sent. Ask the chain first.
+          let _rgPp: any = {}; try { _rgPp = JSON.parse(_rgP || '{}'); } catch {}
+          const _rgFs = await kvCheckEscrowFunded({ network: String(_rgPp.network || wallet.network || 'testnet-10'), frostAddr: String(_rgPp.frostAddr || frostData?.address || ''), predictedTxId: String(_rgPp.predictedTxId || ''), preparedTx: _rgPp.preparedTx, walletAddr: wallet.address });
+          console.log('[KV_FUND_CHAIN_CHECK] used-nonce templates, local kv_funded_ missing -> chain says:', _rgFs);
+          if (_rgFs === 'funded') {
+            await SecureStore.setItemAsync('kv_funded_' + agrId, String(_rgPp.predictedTxId || '')).catch(() => {});
+            if (!(await SecureStore.getItemAsync('kv_refund_' + agrId)) && _rgPp.signedRefundTxBody) {
+              await SecureStore.setItemAsync('kv_refund_' + agrId, JSON.stringify({ txBody: _rgPp.signedRefundTxBody, lockTime: String(BigInt(_rgPp.currentDAA || 0) + BigInt(_rgPp.N || 0)), predictedTxId: _rgPp.predictedTxId, amountSompi: _rgPp.amountSompi, frostAddr: _rgPp.frostAddr, network: _rgPp.network, agrId, createdAt: Date.now() })).catch(() => {});
+            }
+            let _rgKill: any = null; try { const _kj = await SecureStore.getItemAsync('kv_killsend_' + agrId); _rgKill = _kj ? JSON.parse(_kj).txBody : null; } catch {}
+            if (!_rgKill && _rgPp.signedKillTxBody) { _rgKill = _rgPp.signedKillTxBody; await SecureStore.setItemAsync('kv_killsend_' + agrId, JSON.stringify({ txBody: _rgKill, predictedTxId: _rgPp.predictedTxId, createdAt: Date.now() })).catch(() => {}); }
+            laUpsert({ agrId, escrowTxId: String(_rgPp.predictedTxId || '') }).then(() => laStep(agrId, 'seller_funded')).catch(() => {});
+            setSellerLocked(true);
+            setContract(prev => ({ ...prev, sellerLockTxId: String(_rgPp.predictedTxId || '') }));
+            if (_rgKill) { try { await Clipboard.setStringAsync(kvTitled('kill', agrId, JSON.stringify(_rgKill))); } catch {} }
+            Alert.alert('Already Funded', 'Your collateral is already in the agreement on-chain (the earlier funding went through). Nothing was rebuilt or re-sent.' + (_rgKill ? '\n\nThe cancel ticket is on your clipboard again - send it to the buyer (their PURPLE box).' : ''));
+            setIsLoading(false); setAcceptingId(null); return;
+          }
+          if (_rgFs === 'unknown') {
+            Alert.alert('Cannot Verify Funding', 'Could not confirm on-chain whether your earlier funding landed, so nothing was rebuilt (a rebuild could fund twice). Wait a minute and tap Accept again. If the agreement stays empty, use Abort Pending Agreement.');
+            setIsLoading(false); setAcceptingId(null); return;
+          }
+          console.log('[KV_NONCE_ONCE] Frozen templates have consumed nonces - rebuilding with fresh nonces.');
+          await SecureStore.deleteItemAsync('kv_refund_pending_' + agrId).catch(() => {});
+          await SecureStore.deleteItemAsync('kv_refund_b64_' + agrId).catch(() => {});
+          await releasePreparedInputs('fund:' + agrId).catch(() => {}); // AUDIT 2026-11-01: old frozen tx is dropped - free its inputs before re-preparing
+        } else
         if (_rgP && _rgB) {
-          try { await Clipboard.setStringAsync(_rgB); } catch {}
+          try { await Clipboard.setStringAsync(kvTitled('templates', agrId, _rgB)); } catch {}
           console.log('[Refund] REUSE-GUARD - frozen template exists, re-copied same templates, not re-preparing');
-          setStep(4); Alert.alert('Templates Re-Copied — paste in the AMBER box', 'Your existing frozen templates were copied again (unchanged). Send both to the buyer — they paste this into the AMBER refund-template box on their screen. When they send back their co-signature, paste it in your PURPLE box below. Nothing was re-built.');
+          setStep(4); Alert.alert('Templates Re-Copied — paste in the AMBER box', 'Your existing frozen templates were copied again (unchanged). Send it to the buyer — they paste it into the AMBER safety-net box on their screen. When they send back their approval, paste it in your GREEN box below. Nothing was re-built.');
           setIsLoading(false); setAcceptingId(null); return;
         }
       }
       console.log('[Neighbor] Seller preparing (freeze, no broadcast)', immediateSendAmount / 1e8, 'KASPA to FROST');
               // sendKaspaViaRest is already imported/available in this scope
-              const txResult = await sendKaspaViaRest({
+              await releasePreparedInputs('fund:' + agrId).catch(() => {}); // AUDIT 2026-11-01: no live frozen template here (REUSE-GUARD) - drop any stale reservation of ours
+              const txResult = await sendKaspaViaRest({ preview: 'You - accept & fund agreement', /* KV_TX_SIM */
                 senderAddress: wallet.address,
                 recipientAddress: frostData.address,
                 amountSompi: BigInt(immediateSendAmount),
@@ -3191,15 +3536,18 @@ const nextActionMsg = (ph: string, rl: string): string => {
                 setIsLoading(false); setAcceptingId(null); return;
               }
               console.log('[Refund] Funding tx FROZEN. predicted txid:', txResult.predictedTxId, '| escrow =', txResult.predictedTxId + ':0');
+              // AUDIT 2026-11-01: reserve the frozen tx's inputs so no other send spends them before broadcast
+              try { const _ri: any[] = Array.isArray(txResult.preparedTx.inputs) ? txResult.preparedTx.inputs : []; await reservePreparedInputs('fund:' + agrId, _ri.map((i: any) => String(i.previousOutpoint?.transactionId || '') + ':' + Number(i.previousOutpoint?.index ?? 0))); } catch (e) { console.warn('[Refund] input reservation failed (non-fatal):', e); }
               // lockTime = now + N. The funding tx is not broadcast yet, so no fundDAA exists.
               const _rDag = await fetch(_sApi + '/info/blockdag');
               const _rNow = BigInt((_rDag.ok ? await _rDag.json() : {})?.virtualDaaScore || 0);
               if (_rNow === 0n) { Alert.alert('Error', 'Could not read the current DAA score. Nothing was sent.'); setIsLoading(false); setAcceptingId(null); return; }
-              const _escrowScript = p2pkScript((frostData.aggregatedPubkey || '').slice(2));
+              const _escrowScript = escrowScriptForAddress((frostData.aggregatedPubkey || '').slice(2), frostData.address); // KV_ESCROW_P2SH: form follows the address
               const _refund = buildSellerRefund({
-                sellerPrivKeyHex: wallet.privKeyHex,
-                sellerPubkey: myPubkey,
-                buyerPubkey: proposerPubkey,
+                sellerPrivKeyHex: _cerPriv,
+                sellerPubkey: _cerMy,
+                buyerPubkey: _cerCp,
+                refundTo: myPubkey, // KV_DEAL_KEYS: refund lands on the watched identity address
                 counter: frostData.frostCounter || 0,
                 predictedEscrowUtxo: { txId: txResult.predictedTxId, index: 0, amount: String(immediateSendAmount), scriptPubKey: _escrowScript },
                 fundDAA: _rNow,
@@ -3212,9 +3560,9 @@ const nextActionMsg = (ph: string, rl: string): string => {
               // it the refund would stay live even after the buyer paid, letting a seller
               // ship bricks, wait N, and walk with their collateral.
               const _kill = buildKillTx({
-                sellerPrivKeyHex: wallet.privKeyHex,
-                sellerPubkey: myPubkey,
-                buyerPubkey: proposerPubkey,
+                sellerPrivKeyHex: _cerPriv,
+                sellerPubkey: _cerMy,
+                buyerPubkey: _cerCp,
                 counter: frostData.frostCounter || 0,
                 predictedEscrowUtxo: { txId: txResult.predictedTxId, index: 0, amount: String(immediateSendAmount), scriptPubKey: _escrowScript },
                 agrId,
@@ -3224,26 +3572,39 @@ const nextActionMsg = (ph: string, rl: string): string => {
                 preparedTx: txResult.preparedTx,
                 predictedTxId: txResult.predictedTxId,
                 template: _refund.template,
-nonces: _refund.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex })),
+nonces: _refund.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex, ...(n.k2 !== undefined ? { k2: n.k2.toString(16), R2_hex: n.R2_hex } : {}) })),
                 killTemplate: _kill.template,
-killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex })),
+killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_tweaked.toString(16), R_hex: n.R_hex, ...(n.k2 !== undefined ? { k2: n.k2.toString(16), R2_hex: n.R2_hex } : {}) })),
                 currentDAA: _rNow.toString(),
                 N: String(canon.timeoutN || 0),
                 amountSompi: String(immediateSendAmount),
                 escrowScript: _escrowScript,
                 counter: frostData.frostCounter || 0,
-                buyerPubkey: proposerPubkey,
-                sellerPubkey: myPubkey,
+                buyerPubkey: _cerCp,
+                sellerPubkey: _cerMy,
                 frostAddr: frostData.address,
                 network: wallet.network || 'testnet-10',
                 createdAt: Date.now(),
               }));
-              try { await Clipboard.setStringAsync('KV-STEP-2-TEMPLATES|' + agrId + '\nKasVillage refund+kill templates. In Neighbor Agreement, paste ALL of this into the box titled "Paste seller refund template" (amber), co-sign, and send your signature back.\n\n' + _refund.templateB64 + '|' + _kill.templateB64); } catch {}
-              recordPayload(agrId, 'templates', _refund.templateB64 + '|' + _kill.templateB64, 'out').catch(()=>{});
-      await SecureStore.setItemAsync('kv_refund_b64_' + agrId, _refund.templateB64 + '|' + _kill.templateB64).catch(() => {}); // REUSE-GUARD store
+              // KV_PAYOUT_HOME: with an active money seed, declare a hidden home for my payout.
+              // The buyer builds the release to this address; my identity signature proves it is
+              // mine without revealing which key controls it. Base64 keeps the '|' format intact.
+              let _pdSeg = '';
+              try {
+                const _HL = require('./kv_home_lane');
+                if ((await _HL.kvLaneSeedStatus()) === 'active') {
+                  const _ra = await _HL.kvRecvAddress(wallet.network || 'testnet-10');
+                  const _d = _ra ? await _HL.kvSignAddrProof(_ra) : null;
+                  if (_d) { _pdSeg = '|PD:' + btoa(_d); await SecureStore.setItemAsync('kv_payout_decl_' + agrId, _d); console.log('[PayoutHome] declared', String(_ra).slice(0, 24)); }
+                }
+              } catch (_pde) { console.warn('[PayoutHome] declaration skipped:', _pde); }
+              const _dkSeg = _sDealTok ? '|DK:' + btoa(_sDealTok) : ''; // KV_DEAL_KEYS: my one-time-key token rides to the buyer
+              try { await Clipboard.setStringAsync(kvTitled('templates', agrId, '') + 'KV-STEP-2-TEMPLATES|' + agrId + '\nKasVillage safety net (refund + cancel templates). In Agreements, paste ALL of this into the AMBER box, approve it, and send your approval back.\n\n' + _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg + _dkSeg); } catch {}
+              recordPayload(agrId, 'templates', _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg + _dkSeg, 'out').catch(()=>{});
+      await SecureStore.setItemAsync('kv_refund_b64_' + agrId, _refund.templateB64 + '|' + _kill.templateB64 + _pdSeg + _dkSeg).catch(() => {}); // REUSE-GUARD store
               console.log('[Refund] Template built + persisted. lockTime =', String(_rNow + BigInt(canon.timeoutN || 0)), '— awaiting buyer co-signature.');
       laUpsert({ agrId, predictedFundingTxId: txResult.predictedTxId }).then(() => laStep(agrId, 'templates_built')).catch(() => {});
-              Alert.alert('Templates Copied', 'Send both to the buyer to co-sign.\n\nYour ' + (immediateSendAmount / 1e8) + ' KAS has NOT been sent. It goes out only after they return their signatures.');
+              Alert.alert('Templates Copied', 'Send it to the buyer to approve.\n\nYour ' + (immediateSendAmount / 1e8) + ' KAS has NOT been sent. It goes out only after they return their signatures.');
             } catch (e) { console.warn('[Refund] Prepare/build failed — nothing sent:', e); Alert.alert('Error', 'Refund prepare failed. Nothing was sent.'); }
           }
 
@@ -3259,6 +3620,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
             // canonical overrides all contract fields
             multisigAddress: frostData.address,
             frostData,
+            ...(_dealMode ? { buyerDealPub: iAmProposer ? _cerMy : _cerCp, sellerDealPub: iAmProposer ? _cerCp : _cerMy } : {}), // KV_DEAL_KEYS: proposer = buyer
           }));
           
           // [FROSTLIST-HOIST-ACCEPT] persist before Arweave, not after.
@@ -3355,7 +3717,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
   };
 
   const handleLock = async () => {
-    setIsLoading(true);
+    kvBusyMsg.current = 'Locking your deposit into the agreement…'; setIsLoading(true);
     try {
       const wallet = await loadMainWallet();
       if (!wallet) { Alert.alert('Error', 'Wallet not initialized'); setIsLoading(false); return; }
@@ -3363,8 +3725,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
 
       // Safety: check if counterparty has sent to FROST before allowing manual lock
       try {
-        const nStr = await SecureStore.getItemAsync('kaspa_network');
-        const aBase = nStr?.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
+        const aBase = String(contract.multisigAddress || '').startsWith('kaspatest:') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org'; // AUDIT: from the address
         const fResp = await fetch(aBase + '/addresses/' + contract.multisigAddress + '/balance');
         if (fResp.ok) {
           const fBal = await fResp.json();
@@ -3389,7 +3750,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
       }
 
       console.log('[Neighbor] Sending', Number(myLockAmount) / 1e8, 'KASPA to FROST:', contract.multisigAddress);
-      const result = await sendKaspaViaRest({
+      const result = await sendKaspaViaRest({ preview: 'You - fund agreement', /* KV_TX_SIM */
         senderAddress: wallet.address,
         recipientAddress: contract.multisigAddress,
         amountSompi: myLockAmount,
@@ -3442,7 +3803,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
       }
 
       Alert.alert('Collateral Sent', 'TX: ' + (result.txId || '').slice(0, 16) + '...\nWaiting for counterparty to lock...');
-      // Stay on step 3 � don't advance until both confirmed via L1 poll
+      // Stay on step 3 · don't advance until both confirmed via L1 poll
     } catch (e) {
       console.error('[Neighbor] Lock error:', e);
       Alert.alert('Error', e instanceof Error ? e.message : 'Lock failed');
@@ -3558,6 +3919,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
     <Modal visible={visible} animationType="slide" transparent>
       <View style={styles.overlay}>
         <View style={styles.modal}>
+          <KvBusyOverlay visible={isLoading} msg={kvBusyMsg.current} />{/* KV_BUSY */}
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
               <Text style={{ fontSize: 20, marginRight: 8 }}>🏠</Text>
@@ -3568,19 +3930,24 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
           <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", paddingVertical: 4, gap: 6 }}>
             <TouchableOpacity onPress={() => { if (step > 1) { setStep(1); } else { onClose(); } }} style={{ paddingHorizontal: 8, paddingVertical: 4 }}><Text style={{ color: "#2563eb", fontSize: 12, fontWeight: "bold" }}>{"< Back"}</Text></TouchableOpacity>
             <TouchableOpacity onPress={async () => { await clearAgreementSession(); await AsyncStorage.removeItem("kv_frost_active_list"); setStep(1); setRole(null); setAgreementType(null); setTemplateBuilt(false); setTemplateBuilt(false); setContract({ itemPriceKas: 0, sellerCommitmentKas: 0, itemDescription: "", stipulations: "", buyerPubkey: "", sellerPubkey: "", frostData: undefined, agreementId: "", partialReleaseTx: "", expiryHours: 24 }); Alert.alert("Cleared", "Session reset"); }} style={{ padding: 8, backgroundColor: "#fee2e2", borderRadius: 8, marginRight: 6 }}><Text style={{ color: "#dc2626", fontSize: 10, fontWeight: "bold" }}>Reset</Text></TouchableOpacity>
-            <TouchableOpacity onPress={async () => { const keys = await AsyncStorage.getAllKeys(); const kvKeys = keys.filter((k) => k.startsWith("kv_") || k.startsWith("frost_") || k.startsWith("FROST_")); await AsyncStorage.multiRemove(kvKeys); await AsyncStorage.removeItem("kv_agreement_session"); await AsyncStorage.removeItem("kv_frost_active_list"); setStep(1); setContract({ itemPriceKas: 0, sellerCommitmentKas: 0, description: "", buyerPubkey: "", sellerPubkey: "", frostData: undefined, agreementId: "", partialReleaseTx: "" }); Alert.alert("Cleared", "All FROST state cleared (" + kvKeys.length + " keys)"); }} style={{ padding: 8, backgroundColor: "#fef3c7", borderRadius: 8, marginRight: 6 }}><Text style={{ color: "#92400e", fontSize: 10, fontWeight: "bold" }}>Clear All</Text></TouchableOpacity><TouchableOpacity onPress={async () => { try { const _cj = (await AsyncStorage.getItem("kv_stat_chain_v1")) || "[]"; const _ca = JSON.parse(_cj); await Clipboard.setStringAsync(JSON.stringify({ kind: "KVSTAT-BUNDLE", v: 3, records: _ca })); Alert.alert("Rep Exported", _ca.length + " records copied to clipboard"); } catch (_e) { Alert.alert("Export failed", String(_e)); } }} style={{ padding: 8, backgroundColor: "#dcfce7", borderRadius: 8, marginRight: 6 }}><Text style={{ color: "#166534", fontSize: 10, fontWeight: "bold" }}>Export Rep</Text></TouchableOpacity>
-            <TouchableOpacity onPress={() => { setShowBalanceSheet(!showBalanceSheet); }} style={{ paddingHorizontal: 8, paddingVertical: 4 }}><Text style={{ color: "#1d4ed8", fontSize: 12, fontWeight: "bold" }}>View Balance Sheet</Text></TouchableOpacity>
+            {false && (<TouchableOpacity onPress={async () => { const keys = await AsyncStorage.getAllKeys(); const kvKeys = keys.filter((k) => k.startsWith("kv_") || k.startsWith("frost_") || k.startsWith("FROST_")); await AsyncStorage.multiRemove(kvKeys); await AsyncStorage.removeItem("kv_agreement_session"); await AsyncStorage.removeItem("kv_frost_active_list"); setStep(1); setContract({ itemPriceKas: 0, sellerCommitmentKas: 0, description: "", buyerPubkey: "", sellerPubkey: "", frostData: undefined, agreementId: "", partialReleaseTx: "" }); Alert.alert("Cleared", "All FROST state cleared (" + kvKeys.length + " keys)"); }} style={{ padding: 8, backgroundColor: "#fef3c7", borderRadius: 8, marginRight: 6 }}><Text style={{ color: "#92400e", fontSize: 10, fontWeight: "bold" }}>Clear All</Text></TouchableOpacity>)}{/* KV_DEAL_UI: Clear All hidden */}<TouchableOpacity onPress={async () => { try { const _cj = (await AsyncStorage.getItem("kv_stat_chain_v1")) || "[]"; const _ca = JSON.parse(_cj); await Clipboard.setStringAsync(JSON.stringify({ kind: "KVSTAT-BUNDLE", v: 3, records: _ca })); Alert.alert("Rep Exported", _ca.length + " records copied to clipboard"); } catch (_e) { Alert.alert("Export failed", String(_e)); } }} style={{ padding: 8, backgroundColor: "#dcfce7", borderRadius: 8, marginRight: 6 }}><Text style={{ color: "#166534", fontSize: 10, fontWeight: "bold" }}>Export Rep</Text></TouchableOpacity>
+            <TouchableOpacity onPress={() => { setShowBalanceSheet(!showBalanceSheet); }} style={{ paddingHorizontal: 8, paddingVertical: 4 }}><Text style={{ color: "#1d4ed8", fontSize: 12, fontWeight: "bold" }}>View Village Tab</Text></TouchableOpacity>
           </View>
           <Text style={{ fontSize: 10, color: "#78716c", textAlign: "center", paddingVertical: 4 }}>(Two-Party Collateral / Good Faith Deposit)</Text>
+          <KvQuote size={9} />
+          {require('./kv_tutorial').kvIsTutorial() ? (
+            <View style={{ backgroundColor: '#fef9e7', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, padding: 8, marginHorizontal: 10, marginBottom: 6 }}>
+              <Text style={{ color: '#92400e', fontSize: 11, fontWeight: 'bold', textAlign: 'center' }}>🎓 TUTORIAL — practice agreement. Funding, settle and refund are simulated; no coins move and this cannot bind a real neighbor. Go Real on the Dashboard to trade.</Text>
+            </View>
+          ) : null}
           <ScrollView style={styles.content} contentContainerStyle={styles.contentContainer} keyboardShouldPersistTaps="handled" onScrollBeginDrag={Keyboard.dismiss}>
             {snailModeActive && (
               <View style={styles.snailWarning}>
                 <Text style={styles.snailEmoji}>🐌</Text>
                 <View style={styles.snailContent}>
-                  <Text style={styles.snailTitle}>Snail Poison Active</Text>
+                  <Text style={styles.snailTitle}>Slow lane</Text>
                   <Text style={styles.snailText}>
-                    App will be slow due to low trust score (XP: {userStats.xp}, Completion: {(pComplete * 100).toFixed(0)}%).
-                    Agreement creation delayed ~{Math.round(creationDelayMs / 1000)}s.
+                    {(pComplete * 100).toFixed(0)}% of your recent deals finished. Apps and games open slower for now - agreements and payments work normally.
                   </Text>
                   <Text style={styles.snailNote}>
                     Complete transactions successfully to improve your score.
@@ -3605,6 +3972,38 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
             {/* Step 1: Create */}
             {step === 1 && !agreementType && (
               <View>
+                {/* KV_PRACTICE_SCENES: walk a whole deal alone */}
+                {(() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })() ? (
+                  <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeDeal()} style={{ backgroundColor: '#fef3c7', borderWidth: 2, borderColor: '#D4AF37', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                    <Text style={{ fontSize: rs.font(14), fontWeight: 'bold', color: '#78350f' }}>🎓 Practice a deal: buy Kofi's bike</Text>
+                    <Text style={{ fontSize: rs.font(12), color: '#92400e', marginTop: 4 }}>Walk all 7 steps with a pretend seller - what each message is and which box it goes in. Pretend coins only.</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {/* KV_DEAL_UI: deals in progress come FIRST - tap to continue exactly where it left off */}
+                {(() => {
+                  const _ip = kvInProgress();
+                  if (!_ip.length) return null;
+                  return (
+                    <View style={{ marginBottom: 14 }}>
+                      <Text style={{ fontSize: rs.font(14), fontWeight: 'bold', color: COLORS.indigo900, marginBottom: 8 }}>{'Continue a deal (' + _ip.length + ' in progress)'}</Text>
+                      {_ip.map((r: any, i: number) => {
+                        const _st = ceremonyStatus(String(r.phase || ''), r.role === 'buyer' || r.role === 'seller' ? r.role : null);
+                        return (
+                          <KvSwipeCard key={r.agrId + i} onCancel={() => kvCancelDeal(r)}>
+                          <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('deal-continue', () => kvContinueDeal(r), { once: true })} onLongPress={() => kvCancelDeal(r)} delayLongPress={450} style={{ backgroundColor: _st.mine ? '#f0fdf4' : '#fff', borderWidth: 2, borderColor: _st.mine ? '#16a34a' : '#c7d2fe', borderRadius: 12, padding: 12 }}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#1e293b', flex: 1 }} numberOfLines={1}>{r.description || r.agrId}</Text>
+                              <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af', marginLeft: 6 }}>{String(r.role || '').toUpperCase()}</Text>
+                            </View>
+                            <Text style={{ fontSize: rs.font(11), color: _st.mine ? '#15803d' : '#64748b', marginTop: 4, fontWeight: _st.mine ? 'bold' : 'normal' }}>{'Step ' + _st.stepNum + ' of ' + _st.total + ' · ' + (_st.mine ? 'YOUR TURN: ' : 'Waiting on them: ') + _st.label}</Text>
+                            <Text style={{ fontSize: rs.font(10), color: '#78716c', marginTop: 2 }}>{(r.balanceKas || 0).toFixed(2) + ' KAS in the agreement · tap to continue' + (!(r.balanceKas > 0) ? ' · swipe left to cancel' : '')}</Text>
+                          </TouchableOpacity>
+                          </KvSwipeCard>
+                        );
+                      })}
+                    </View>
+                  );
+                })()}
                 {/* RESUME AGREEMENT — paste the signed proposal; role, FROST address and step are derived */}
                 <View style={{ marginBottom: 12, backgroundColor: '#f0f9ff', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#93c5fd' }}>
                   <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1e40af', marginBottom: 4 }}>Resume Agreement</Text>
@@ -3614,7 +4013,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     placeholder="Paste KV|AGR_...|... proposal here"
                     placeholderTextColor="#a8a29e"
                     value={manualAgrId}
-                    onChangeText={setManualAgrId}
+                    onChangeText={(t) => setManualAgrId(kvDropTitle(t))}
                     multiline
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -3629,7 +4028,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       const _raw = (manualAgrId || '').trim();
                       const _kvStart = _raw.indexOf('KV|');
                       if (_kvStart < 0) { Alert.alert('Invalid', 'Paste the full KV proposal, not just the AGR ID.'); return; }
-                      setIsLoading(true);
+                      kvBusyMsg.current = 'Reading the proposal and checking the chain…'; setIsLoading(true);
                       try {
                         const _wallet = await loadMainWallet();
                         if (!_wallet?.privKeyHex) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
@@ -3649,7 +4048,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         else { Alert.alert('Not Your Agreement', 'Neither party in this proposal matches your wallet.'); setIsLoading(false); return; }
                         const _net = _p.network || 'testnet-10';
                         // Counter comes from the paste — no 0..25 scan, no Arweave lookup.
-                        const _fd = deriveFrostAddressLocal({ pubkeyA: _bPk, pubkeyB: _sPk, network: _net as any, agreementId: _p.agrId, frostCounter: _p.frostCounter });
+                        const _fd = deriveFrostAddressLocal({ pubkeyA: _bPk, pubkeyB: _sPk, network: _net as any, agreementId: _p.agrId, frostCounter: _p.frostCounter, p2sh: (((_p as any).escrowForm === 'p2sh') || kvIsHashedAddr(String((_p as any).frostAddress || (_p as any).frost_address || ''))) }); // KV_ESCROW_P2SH
                         const _api = _net.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                         const _bAmt = Number(_p.buyerAmountSompi || 0);
                         const _sAmt = Number(_p.sellerAmountSompi || 0);
@@ -3731,14 +4130,14 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 </View>
                 <Text style={{ fontSize: rs.font(16), fontWeight: 'bold', color: COLORS.indigo900, marginBottom: 12, textAlign: 'center' }}>What type of agreement?</Text>
                 <TouchableOpacity
-                  onPress={() => { setAgreementType('simple'); setRole('buyer'); }}
+                  onPress={() => require('./kv_guide').kvExplainThen('deal-collateral', () => kvGuardNew(() => { setAgreementType('simple'); setRole('buyer'); }), { once: true })}
                   style={{ backgroundColor: COLORS.green50, borderWidth: 2, borderColor: COLORS.green500, borderRadius: 12, padding: 16, marginBottom: 12 }}
                 >
                   <Text style={{ fontSize: rs.font(14), fontWeight: 'bold', color: COLORS.green800 }}>Collateral Agreement</Text>
                   <Text style={{ fontSize: rs.font(11), color: COLORS.green600, marginTop: 4 }}>Both parties lock equal collateral as good faith deposit. For any agreement — services, loans, rentals, freelance work, or any mutual commitment.</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  onPress={() => setAgreementType('trade')}
+                  onPress={() => require('./kv_guide').kvExplainThen('deal-trade', () => kvGuardNew(() => setAgreementType('trade')), { once: true })}
                   style={{ backgroundColor: COLORS.blue50, borderWidth: 2, borderColor: COLORS.blue500, borderRadius: 12, padding: 16, marginBottom: 12 }}
                 >
                   <Text style={{ fontSize: rs.font(14), fontWeight: 'bold', color: COLORS.blue800 }}>Trade Agreement (Buy / Sell)</Text>
@@ -3761,7 +4160,8 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 </TouchableOpacity>
                 <Text style={{ fontSize: rs.font(16), fontWeight: 'bold', color: '#1E1B4B', marginBottom: 12, textAlign: 'center' }}>Pending Proposals</Text>
                 
-                {/* Manual Agreement Lookup */}
+                {/* Manual Agreement Lookup - KV_DEAL_UI: hidden; Resume Agreement covers getting back into a deal. Code kept, not deleted. */}
+                {false && (<>
                 <View style={{ backgroundColor: '#eef2ff', borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#a5b4fc' }}>
                   <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#3730a3', marginBottom: 8 }}>Enter Agreement ID</Text>
                   <Text style={{ fontSize: rs.font(10), color: '#4338ca', marginBottom: 8 }}>Paste the AGR_ ID or Arweave TX ID shared by your counterparty</Text>
@@ -3770,7 +4170,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     placeholder="AGR_1779..."
                     placeholderTextColor="#a8a29e"
                     value={manualAgrId}
-                    onChangeText={setManualAgrId}
+                    onChangeText={(t) => setManualAgrId(kvDropTitle(t))}
                     autoCapitalize="none"
                     autoCorrect={false}
                   />
@@ -3845,7 +4245,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       setInboxLoading(true);
                       try {
                         // queryAgreementsFromArweave imported statically
-                        const all = await queryAgreementsFromArweave({ status: 'Proposed', network: 'testnet-10' });
+                        const all = await queryAgreementsFromArweave({ status: 'Proposed', network: require('./kv_net').KV_NET });
                         const match = all.find((a: any) => (a.agreementId || a.agreement_id) === manualAgrId);
                         if (match) {
                           console.log('[Neighbor] Manual lookup found:', manualAgrId);
@@ -3899,11 +4299,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     {inboxLoading ? 'Loading...' : 'Refresh Inbox'}
                   </Text>
                 </TouchableOpacity>
+                </>)}
 
                 {false && inboxAgreements.length > 0 && (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
                     {[{k:'recent',l:'Recent'},{k:'buyerHigh',l:'Buyer ↑'},{k:'sellerLow',l:'Seller ↓'},{k:'name',l:'Name'}].map(s => (
-                      <TouchableOpacity key={s.k} onPress={() => setInboxSort(s.k as any)} style={{ backgroundColor: inboxSort === s.k ? '#4f46e5' : '#e5e7eb', borderRadius: 6, paddingHorizontal: 10, paddingVertical: 5 }}>
+                      <TouchableOpacity key={s.k} onPress={() => setInboxSort(s.k as any)} style={{ backgroundColor: inboxSort === s.k ? '#4f46e5' : '#e5e7eb', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
                         <Text style={{ fontSize: 10, color: inboxSort === s.k ? '#fff' : '#374151', fontWeight: inboxSort === s.k ? 'bold' : 'normal' }}>{s.l}</Text>
                       </TouchableOpacity>
                     ))}
@@ -3912,14 +4313,14 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
 
                 {/* INBOX-NOTICE: honest discovery-only framing */}
                 <View style={{ backgroundColor: '#f8fafc', borderColor: '#e2e8f0', borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 10 }}>
-                  <Text style={{ fontSize: rs.font(10), color: '#64748b', lineHeight: rs.font(15) }}>
+                  <Text style={{ fontSize: rs.font(10), color: '#64748b', lineHeight: rs.font(14) }}>
                     Discovery view. The list below is this device's own record of your agreements. To act on one, tap it to resume, or paste its original proposal. The pasted proposal is the source of truth - the list is for finding and reopening, not for driving the deal.
                   </Text>
                 </View>
                 {/* LOCAL-TABS: source of truth is local_agreements. Arweave inbox still runs in background. */}
                 <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8, alignItems: 'center' }}>
                   {[{k:'active',l:'Active'},{k:'buyer',l:'Buyer'},{k:'seller',l:'Seller'}].map(t => (
-                    <TouchableOpacity key={t.k} onPress={() => setActiveTab(t.k as any)} style={{ backgroundColor: activeTab === t.k ? '#4f46e5' : '#e5e7eb', borderRadius: 6, paddingHorizontal: 14, paddingVertical: 6 }}>
+                    <TouchableOpacity key={t.k} onPress={() => setActiveTab(t.k as any)} style={{ backgroundColor: activeTab === t.k ? '#4f46e5' : '#e5e7eb', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 6 }}>
                       <Text style={{ fontSize: 11, color: activeTab === t.k ? '#fff' : '#374151', fontWeight: activeTab === t.k ? 'bold' : 'normal' }}>{t.l}</Text>
                     </TouchableOpacity>
                   ))}
@@ -3932,10 +4333,10 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                   if (_f.length === 0) return (<View style={{ backgroundColor: '#f5f5f4', borderRadius: 8, padding: 16, alignItems: 'center', marginBottom: 8 }}><Text style={{ color: '#78716c', fontSize: rs.font(11) }}>{localLoading ? 'Loading...' : 'No ' + (activeTab === 'active' ? 'active' : activeTab) + ' agreements'}</Text></View>);
                   return _f.map((r: any, i: number) => (
                     <View key={r.agrId + i} style={{ marginBottom: 8 }}>
-                    <TouchableOpacity onPress={() => resumeLocal(r)} style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#c7d2fe', borderRadius: 12, padding: 12 }}>
+                    <TouchableOpacity onPress={() => kvContinueDeal(r)} style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#c7d2fe', borderRadius: 12, padding: 12 }}>{/* KV_DEAL_UI: reliable route */}
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                         <Text style={{ fontSize: rs.font(12), fontWeight: 'bold', color: '#3730a3', flex: 1 }} numberOfLines={1}>{r.description}</Text>
-                        <View style={{ backgroundColor: r.role === 'buyer' ? '#dcfce7' : '#dbeafe', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2, marginLeft: 6 }}>
+                        <View style={{ backgroundColor: r.role === 'buyer' ? '#dcfce7' : '#dbeafe', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginLeft: 6 }}>
                           <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af' }}>{r.role.toUpperCase()}</Text>
                         </View>
                       </View>
@@ -3960,7 +4361,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     placeholderTextColor="#a8a29e"
                     multiline
                     onChangeText={async (txt) => {
-                      const v = txt.trim();
+                      const v = kvDropTitle(txt).trim();
                       // Check if KV proposal format
                       // Universal: detect what was pasted
                       // KV-STEP ROUTER: headered ceremony payloads route themselves. Stage-only.
@@ -3975,8 +4376,9 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _rcur = contract.agreementId || '';
                               if (!_rcur) { Alert.alert('No Agreement Open', 'This payload belongs to ' + _rhAgr + '. Open that agreement first (Active tab or Resume), then paste again.'); return; }
                               if (_rhAgr && _rhAgr !== _rcur) { Alert.alert('Different Agreement', 'This payload is for ' + _rhAgr + ' but ' + _rcur + ' is open. Switch via the Active tab, then paste again.'); return; }
-                              if (_rkind === 'TEMPLATES') { recordPayload((_rhAgr || contract.agreementId || ''), 'templates', _rbody, 'in').catch(()=>{}); setStagedCosign(_rbody); if (!role) setRole('buyer'); setStep(3); Alert.alert('Routed', 'Seller templates staged. Review and tap Co-sign when ready.'); return; }
-                              if (_rkind === 'COSIG') { recordPayload((_rhAgr || contract.agreementId || ''), 'cosig', _rbody, 'in').catch(()=>{}); setStagedSig(_rbody); if (!role) setRole('seller'); setStep(3); Alert.alert('Routed', 'Buyer co-signature staged. Review and tap Sign & Fund when ready.'); return; }
+                              if (!(await kvPasteGuard(_rkind))) return; // KV_PASTE_GUARD
+                              if (_rkind === 'TEMPLATES') { recordPayload((_rhAgr || contract.agreementId || ''), 'templates', _rbody, 'in').catch(()=>{}); setStagedCosign(_rbody); if (!role) setRole('buyer'); setStep(3); Alert.alert('Routed', 'Seller\'s safety net is in the AMBER box. Review it and tap Approve when ready.'); return; }
+                              if (_rkind === 'COSIG') { recordPayload((_rhAgr || contract.agreementId || ''), 'cosig', _rbody, 'in').catch(()=>{}); setStagedSig(_rbody); if (!role) setRole('seller'); setStep(3); Alert.alert('Routed', 'Buyer\'s approval is in the GREEN box. Review and tap Sign & Fund when ready.'); return; }
                               if (_rkind === 'TEMPLATE') { if (!role) setRole('seller'); setStep(5); try { await Clipboard.setStringAsync(_rbody); } catch {} Alert.alert('Routed', 'Buyer template is on your clipboard. Paste it into the template box to sign.'); return; }
                               if (_rkind === 'RESPONSE') { recordPayload((_rhAgr || contract.agreementId || ''), 'response', _rbody, 'in').catch(()=>{}); setSellerResponseB64(_rbody); if (!role) setRole('buyer'); setStep(5); Alert.alert('Routed', 'Seller response staged. Tap Process Seller Response when ready.'); return; }
                               console.warn('[Router] Unknown KV-STEP kind:', _rkind, '- falling through');
@@ -4007,13 +4409,13 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                 const _exPh = await _laMod.derivePhase(parsed.agrId);
                                 const _exRoute = _laMod.routeForPhase(_exPh.phase);
                                 console.log("[Paste-Resume] existing agreement", parsed.agrId, "step:", _exRec.step, "phase:", _exPh.phase, "route:", _exRoute);
-                                if (_exRoute === "release") { setContract({ agreementId: parsed.agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: parsed.network || "testnet-10", frostCounter: parsed.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert("Resumed at Release", "You already hold this agreement. Escrow: " + _exPh.balanceKas.toFixed(2) + " KAS."); return; }
+                                if (_exRoute === "release") { setContract({ agreementId: parsed.agrId, multisigAddress: _exPh.frostAddress, frostData: { address: _exPh.frostAddress, network: parsed.network || "testnet-10", frostCounter: parsed.frostCounter }, itemPriceKas: _exPh.buyerKas, sellerCommitmentKas: _exPh.sellerKas } as any); setStep(5); Alert.alert("Resumed at Release", "You already hold this agreement. Agreement: " + _exPh.balanceKas.toFixed(2) + " KAS."); return; }
                                 if (_exRoute === "done") { Alert.alert("Already Complete", "This agreement is finished."); return; }
                                 setStep(_exRoute === 'inbox' || _exRoute === 'poll' ? 3 : 4); /* INBOX-ROUTE-FIX */ Alert.alert('Resuming - ' + _exPh.phase.replace('_',' '), nextActionMsg(_exPh.phase, (_exRec.origin === 'mine' ? 'buyer' : (_exRec.role || 'seller'))) /* ROLE-BY-PUBKEY: origin 'mine'=I authored=buyer; else stored role */); return;
                               }
                             }
       const _pkMine = ((await SecureStore.getItemAsync('kv_public_key')) || '').replace(/^0[23]/, ''); const _pkBuyer = String(parsed.buyerPubkey || '').replace(/^0[23]/, ''); const _rolePaste = (_pkMine && _pkBuyer === _pkMine) ? 'buyer' : 'seller'; console.log('[Paste-Role] derived:', _rolePaste);
-      laUpsert({ agrId: parsed.agrId, role: _rolePaste as any, origin: _rolePaste === 'buyer' ? 'mine' : 'given', buyerPubkey: parsed.buyerPubkey, sellerPubkey: parsed.sellerPubkey, buyerAmountSompi: String(parsed.buyerAmountSompi ?? ''), sellerAmountSompi: String(parsed.sellerAmountSompi ?? ''), frostCounter: parsed.frostCounter, timeoutN: parsed.timeoutN, network: parsed.network, description: parsed.description, verificationCode: parsed.verificationCode, buyerR: parsed.buyerR }).catch(() => {});
+      laUpsert({ agrId: parsed.agrId, role: _rolePaste as any, origin: _rolePaste === 'buyer' ? 'mine' : 'given', buyerPubkey: parsed.buyerPubkey, sellerPubkey: parsed.sellerPubkey, buyerAmountSompi: String(parsed.buyerAmountSompi ?? ''), sellerAmountSompi: String(parsed.sellerAmountSompi ?? ''), frostCounter: parsed.frostCounter, timeoutN: parsed.timeoutN, network: parsed.network, description: parsed.description, verificationCode: parsed.verificationCode, buyerR: parsed.buyerR, proposalBody: kvClean /* KV_DEAL_UI: seller keeps the proposal too, so Continue can use the reliable resume */ }).catch(() => {});
                             console.log("[Seller-Paste-DEBUG] parsed.frostCounter:", parsed.frostCounter, "parsed keys:", Object.keys(parsed).join(","));
                           pastedTypeRef.current = (parsed as any).agreementType === "simple" ? "simple" : ((parsed as any).agreementType === "trade" ? "trade" : null); console.log("[Type-Field] pasted agreementType:", pastedTypeRef.current);
                             let _kvScanLine = '';
@@ -4021,8 +4423,9 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _cpPk = String((_rolePaste === 'buyer' ? parsed.sellerPubkey : parsed.buyerPubkey) || '');
                               if (_cpPk) {
                                 const _sc = await (await import('./counterparty_scan')).scanCounterparty(_cpPk, String(parsed.network || 'testnet-10'), 15);
+                                const _snl = require('./snail_rule').trustFromStats({ successes: _sc.settled, deadlocks: _sc.deadlocked }); // KV_SNAIL_BADGE
                                 _kvScanLine = _sc.total > 0
-                                  ? '\n\nOn-chain history\n' + _sc.settled + ' settled, ' + (_sc.deadlocked + _sc.open) + ' unresolved of ' + _sc.total + (_sc.truncated ? '+' : '') + '\nTraded with ' + _sc.distinctCounterparties + ' distinct part' + (_sc.distinctCounterparties === 1 ? 'y' : 'ies')
+                                  ? (_snl.snail ? '\n\n🐌 SLOW LANE - only ' + Math.round(_snl.pComplete * 100) + '% of their deals finished. Be careful.' : '') + '\n\nOn-chain history\n' + _sc.settled + ' settled, ' + (_sc.deadlocked + _sc.open) + ' unresolved of ' + _sc.total + (_sc.truncated ? '+' : '') + '\nTraded with ' + _sc.distinctCounterparties + ' distinct part' + (_sc.distinctCounterparties === 1 ? 'y' : 'ies')
                                   : '\n\nOn-chain history: none found';
                               }
                             } catch (_qe) { console.warn('[Scan] pre-trade lookup failed:', _qe); _kvScanLine = '\n\nOn-chain history: unavailable'; }
@@ -4034,7 +4437,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                 if (match) { handleAcceptFromInbox(match); }
                                 else {
                                   // Direct accept from clipboard data
-                                  const fakeAgr = { agreementId: parsed.agrId, agreement_id: parsed.agrId, pubkey: parsed.buyerPubkey || "", counterpartyPubkey: parsed.sellerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0), buyerAmountSompi: Number(parsed.buyerAmountSompi || 0), sellerAmountSompi: Number(parsed.sellerAmountSompi || 0), description: parsed.description || "", network: parsed.network || "testnet-10", status: "Proposed", partyA: { pubkey: parsed.buyerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0) } , frostCounter: parsed.frostCounter, timeoutN: Number(parsed.timeoutN || 0) };
+                                  const fakeAgr = { agreementId: parsed.agrId, agreement_id: parsed.agrId, pubkey: parsed.buyerPubkey || "", counterpartyPubkey: parsed.sellerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0), buyerAmountSompi: Number(parsed.buyerAmountSompi || 0), sellerAmountSompi: Number(parsed.sellerAmountSompi || 0), description: parsed.description || "", network: parsed.network || "testnet-10", status: "Proposed", partyA: { pubkey: parsed.buyerPubkey || "", amount_sompi: Number(parsed.buyerAmountSompi || 0) + Number(parsed.sellerAmountSompi || 0) } , frostCounter: parsed.frostCounter, timeoutN: Number(parsed.timeoutN || 0), escrowForm: parsed.escrowForm, dealKey: (parsed as any).dealKey || '' };
                                   handleAcceptFromInbox(fakeAgr);
                                 }
                               }}
@@ -4050,7 +4453,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     autoCorrect={false}
                   />
                 </View>
-                {inboxAgreements.length === 0 && !inboxLoading && (
+                {false && inboxAgreements.length === 0 && !inboxLoading && ( /* KV_DEAL_UI: inbox list is off, so its empty message is too */
                   <View style={{ backgroundColor: '#F5F5F4', borderRadius: 8, padding: 20, alignItems: 'center' }}>
                     <Text style={{ color: '#78716C', fontSize: rs.font(12) }}>No pending proposals</Text>
                     <Text style={{ color: '#A8A29E', fontSize: rs.font(10), marginTop: 4 }}>Ask your counterparty to create an agreement first</Text>
@@ -4103,7 +4506,17 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
               </View>
             )}
 
-            {step === 1 && agreementType && agreementType !== 'join' && (
+            {/* KV_SNAIL_NEW_AGREEMENT: only STARTING a new agreement waits in the slow lane.
+                Resume, settle, release, refund, cancel and sends are never delayed. */}
+            {step === 1 && agreementType && agreementType !== 'join' && (() => {
+              const _sr = require('./snail_rule'); const _w = _sr.snailGateRemaining('agreement_new');
+              if (_w <= 0) return null;
+              const { SnailModeScreen } = require('./SnailModeScreen'); const _t = _sr.getTrust();
+              return <SnailModeScreen key="snail-agreement-new" reason={_t.reason} delayMs={_w} xp={_t.xp} pComplete={_t.pComplete} deadlocks={_t.deadlocks}
+                onDelayComplete={() => { _sr.snailMarkPassed('agreement_new'); setKvNaTick((n: number) => n + 1); }}
+                onBack={() => setAgreementType(null)} />;
+            })()}
+            {step === 1 && agreementType && agreementType !== 'join' && require('./snail_rule').snailGateRemaining('agreement_new') <= 0 && (
               <View>
                 <TouchableOpacity onPress={() => setAgreementType(null)} style={{ marginBottom: 8 }}>
                   <Text style={{ color: COLORS.stone400, fontSize: rs.font(11) }}>{'< Change agreement type'}</Text>
@@ -4184,7 +4597,8 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       <Text style={styles.inputLabel}>{agreementType === 'simple' ? 'Party A Collateral (KASPA)' : 'Agreed Amount (KASPA)'}</Text>
                       <TextInput
                         style={[styles.input, { borderColor: COLORS.green200 }]}
-                        value={contract.itemPriceKas.toString()}
+                        value={(usdMode && agreementType !== 'simple') ? String(_usdLockKas || 0) : contract.itemPriceKas.toString()}
+                        editable={!(usdMode && agreementType !== 'simple')}
                         onChangeText={(text) => setContract(p => ({ ...p, itemPriceKas: parseInt(text) || 0 }))}
                         keyboardType="numeric"
                         placeholder="0"
@@ -4215,6 +4629,34 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     </View>
                   </View>
                   
+                  {agreementType !== 'simple' ? (
+                    <View style={[styles.inputGroup, { borderWidth: 1, borderColor: COLORS.green200, borderRadius: 10, padding: 10 }]}>
+                      <TouchableOpacity onPress={() => setUsdMode(!usdMode)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={styles.inputLabel}>{'\uD83D\uDCB5 Price in USD (paid in KAS)'}</Text>
+                        <Text style={{ fontWeight: 'bold', color: usdMode ? COLORS.green800 : COLORS.stone400 }}>{usdMode ? 'ON' : 'OFF'}</Text>
+                      </TouchableOpacity>
+                      {usdMode ? (
+                        <View style={{ marginTop: 8 }}>
+                          <TextInput style={[styles.input, { borderColor: COLORS.green200 }]} value={usdPriceStr}
+                            onChangeText={(t) => setUsdPriceStr(t.replace(/[^0-9.]/g, ''))} keyboardType="decimal-pad" placeholder="Item price in USD, e.g. 100" placeholderTextColor={COLORS.stone400} />
+                          <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+                            {[10, 20, 25, 30].map((b) => (
+                              <TouchableOpacity key={b} onPress={() => setUsdBuf(b)} style={{ flex: 1, paddingVertical: 6, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: _usdBufEff === b ? COLORS.green800 : COLORS.stone400, backgroundColor: _usdBufEff === b ? COLORS.green100 : 'transparent' }}>
+                                <Text style={{ fontSize: 12, fontWeight: 'bold', color: _usdBufEff === b ? COLORS.green800 : COLORS.stone400 }}>{'+' + b + '%'}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                          <Text style={styles.inputNote}>
+                            {_usdLive > 0
+                              ? 'KAS now $' + _usdLive.toFixed(6) + ' \u00b7 buffer ' + _usdBufEff + '% (suggested for this timeout) \u00b7 you lock ' + (_usdLockKas || '\u2014') + ' KAS'
+                              : 'Waiting for a live KAS price\u2026'}
+                          </Text>
+                          <Text style={[styles.inputNote, { marginTop: 4 }]}>At release the seller gets exactly this dollar amount in KAS, and the rest of the buffer comes back to you. If KAS drops more than the buffer, the seller gets the whole agreement amount. Max timeout 14 days.</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+
                   <View style={styles.inputGroup}>
                     <Text style={styles.inputLabel}>Terms & Conditions</Text>
                     <TextInput
@@ -4246,10 +4688,33 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                   </View>
                 </View>
                 
+                {/* KV_DEAL_UI: the deal in plain words, before anything is signed */}
+                {((usdMode && agreementType !== 'simple' ? _usdLockKas : contract.itemPriceKas) > 0) && (
+                  <PlainReceipt role={'buyer'} type={agreementType === 'simple' ? 'simple' : 'trade'}
+                    priceKas={usdMode && agreementType !== 'simple' ? _usdLockKas : contract.itemPriceKas}
+                    depositKas={contract.sellerCommitmentKas || 0} timeoutMinutes={contract.timeoutMinutes ?? 5}
+                    usd={usdMode && agreementType !== 'simple' && _usdNum > 0 ? { usd: _usdNum } : null} />
+                )}
                 <TouchableOpacity
                   style={[styles.primaryBtn, !canProceedFromCreate && styles.primaryBtnDisabled]}
-                  onPress={() => { setRole('buyer'); setStep(3); }}
-                  disabled={!canProceedFromCreate}
+                  onPress={() => {
+                    if (!(usdMode && agreementType !== 'simple')) { setRole('buyer'); setStep(3); return; }
+                    const U = require('./kv_usd_deal');
+                    const base = U.stripUsdTag(contract.itemDescription || '').trim();
+                    if (!base) { Alert.alert('Describe the Item', 'A USD-priced deal must name the item being sold.'); return; }
+                    if (!(_usdNum > 0)) { Alert.alert('Enter the USD Price', 'Type the item price in dollars.'); return; }
+                    if (!(_usdLive > 0)) { Alert.alert('No KAS Price', 'Waiting for a live KAS price - check your connection and try again.'); return; }
+                    if ((contract.timeoutMinutes ?? 5) > U.USD_MAX_TIMEOUT_MIN) { Alert.alert('Timeout Too Long', 'USD-priced deals can run at most 14 days (20160 minutes). Shorten the refund timeout or price the deal in KAS.'); return; }
+                    const terms = { usd: Math.round(_usdNum * 100) / 100, rate: _usdLive, buf: _usdBufEff };
+                    const lock = U.kasToLock(terms.usd, terms.rate, terms.buf);
+                    Alert.alert('USD-priced deal',
+                      'Item: ' + base + '\nPrice: $' + terms.usd.toFixed(2) + '\nYou lock: ' + lock + ' KAS (price + ' + terms.buf + '% buffer at $' + terms.rate.toFixed(6) + ')\n\nAt release the seller receives $' + terms.usd.toFixed(2) + ' worth of KAS and the rest comes back to you.\n\nIf KAS falls more than ' + terms.buf + '% before release, the seller receives the whole agreement amount - which may be worth less than $' + terms.usd.toFixed(2) + '.\n\nThis is a payment term for this item only.',
+                      [{ text: 'Cancel', style: 'cancel' }, { text: 'Continue', onPress: () => {
+                        setContract(p => ({ ...p, itemDescription: base + ' ' + U.formatUsdTag(terms), itemPriceKas: lock }));
+                        setRole('buyer'); setStep(3);
+                      } }]);
+                  }}
+                  disabled={!canProceedFromCreate && !(usdMode && _usdLockKas > 0 && (contract.itemDescription || '').trim().length > 0)}
                 >
                   <Text style={styles.primaryBtnText}>Continue</Text>
                 </TouchableOpacity>
@@ -4313,6 +4778,9 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     <Text style={{ fontSize: rs.font(10), color: '#4f46e5', fontWeight: 'bold' }}>📄 Payloads</Text>
                   </TouchableOpacity>
                 ) : null}
+                <PlainReceipt collapsible role={role} type={agreementType === 'simple' ? 'simple' : agreementType === 'trade' ? 'trade' : null}
+                  priceKas={contract.itemPriceKas || 0} depositKas={contract.sellerCommitmentKas || 0} timeoutMinutes={contract.timeoutMinutes}
+                  usd={(() => { try { const _u = require('./kv_usd_deal').parseUsdTerms(String(contract.itemDescription || '')); return _u ? { usd: Number(_u.usd) } : null; } catch { return null; } })()} />
                 <TurnBanner onPaste={handleBannerPaste} phase={sellerLocked && buyerLocked ? 'fully_funded' : sellerLocked ? 'seller_funded' : (role === 'seller' ? 'cosigned' : 'templates_ready')} role={role} />
                 <Text style={styles.stepTitle}>Step 1: Lock Collateral (FROST 2-of-2)</Text>
                 
@@ -4379,7 +4847,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           <Text style={{ fontSize: rs.font(10), color: '#78716c', marginBottom: 2 }}>Agreement ID:</Text>
                           <Text selectable style={{ fontSize: rs.font(14), fontFamily: 'monospace', fontWeight: 'bold', color: '#1c1917' }}>{contract.agreementId}</Text>
                           {contract.arweaveTxId ? (
-                            <View style={{ marginTop: 6, backgroundColor: '#f0fdf4', borderRadius: 6, padding: 8 }}>
+                            <View style={{ marginTop: 6, backgroundColor: '#f0fdf4', borderRadius: 8, padding: 8 }}>
                               <Text style={{ fontSize: rs.font(9), color: '#166534', fontWeight: '600' }}>Arweave TX (fastest lookup):</Text>
                               <Text selectable style={{ fontSize: rs.font(10), fontFamily: 'monospace', color: '#15803d', marginTop: 2 }}>{contract.arweaveTxId}</Text>
                             </View>
@@ -4400,7 +4868,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           /* BODY-IMMUTABLE: a proposal body is generated ONCE. Re-copying must reuse the stored body verbatim - regeneration with a fresh R/counter forks the ceremony under the same agrId. */
                           const _storedRec = await (await import('./local_agreements')).getAgreement(contract.agreementId || '');
                           if (_storedRec && _storedRec.proposalBody && _storedRec.proposalBody.startsWith('KV|')) {
-                            Clipboard.setStringAsync('KasVillage agreement proposal. Open Neighbor Agreement and paste ALL of this into the box titled "Paste Buyer Proposal" (blue). /* PASTE-INSTRUCTIONS */\n\n' + _storedRec.proposalBody);
+                            Clipboard.setStringAsync(kvTitled('proposal', contract.agreementId || '', '') + 'KasVillage agreement proposal. Open Neighbor Agreement and paste ALL of this into the box titled "Paste Buyer Proposal" (blue). /* PASTE-INSTRUCTIONS */\n\n' + _storedRec.proposalBody);
                             Alert.alert('Copied (unchanged)', 'The ORIGINAL signed proposal was re-copied - identical to what your counterparty already has. Send it via DM; they paste it in the BLUE box.');
                             return;
                           }
@@ -4408,7 +4876,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                             Alert.alert('Original Proposal Not on This Device', 'Only the buyer can generate the signed proposal. Ask the buyer to re-copy it (their Payloads dossier has it) and DM it to you, then paste it here. Rebuilding it on this device would break the signature.');
                             return;
                           }
+                          /* KV_DEAL_KEYS: offer one-time ceremony keys when the seed is active. Token is
+                             cached per agreement, so re-copying never burns another chain link. */
+                          let _dkTok = '';
+                          try { _dkTok = (await require('./kv_deal_keys').kvDealToken(contract.agreementId || '')) || ''; } catch {}
                           const shareText = generateProposal({
+                            dealKey: _dkTok || undefined,
                             agrId: contract.agreementId || '',
                             buyerAddress: myAddress || '',
                             sellerAddress: counterpartyKaspaAddr || '',
@@ -4422,9 +4895,10 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                             timeoutN: Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN),
                             buyerPrivKeyHex: _wallet?.privKeyHex || '', frostCounter: (contract.frostData ? contract.frostData.frostCounter : undefined) ?? 0,
                             agreementType: (agreementType === 'simple' ? 'simple' : 'trade'), /* TYPE-FIELD: collateral vs trade travels in the signed proposal */
+                            escrowForm: (kvIsHashedAddr(contract.multisigAddress || contract.frostData?.address || '') ? 'p2sh' : 'p2pk') as any, /* KV_ESCROW_P2SH */
                             description: (contract.itemDescription || '') + (contract.shippingCenter ? ' - Ship to: ' + contract.shippingCenter : ''),
                           });
-                          Clipboard.setStringAsync(shareText);
+                          Clipboard.setStringAsync(kvTitled('proposal', contract.agreementId || '', shareText));
                           laUpsert({ agrId: contract.agreementId || '', role: 'buyer', origin: 'mine', proposalBody: shareText, buyerPubkey: contract.buyerPubkey || '', sellerPubkey: contract.sellerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), timeoutN: Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN), network: contract.frostData?.network || 'testnet-10', description: (contract.itemDescription || ''), verificationCode: contract.verificationCode || '', buyerR: buyerR_saved }).catch(() => {}); { const _dp = { title: (contract.itemDescription || contract.agreementId || 'Agreement'), rows: [
   { label: 'Agreement', value: contract.agreementId || '', detail: '' },
   { label: 'Buyer locks', value: contract.itemPriceKas + ' KAS', detail: 'Pays the seller on release' },
@@ -4464,11 +4938,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     {/* 2c: BUYER CO-SIGNS SELLER REFUND */}
                     {role === 'buyer' && contract.multisigAddress && (
                       <View style={{ backgroundColor: '#fffbeb', borderRadius: 12, borderWidth: 2, borderColor: '#f59e0b', padding: 14, marginBottom: 16 }}>
-                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#92400e', marginBottom: 4 }}>BUYER STEP 1 — Co-sign Seller's Refund</Text>
-                        <Text style={{ fontSize: rs.font(10), color: '#b45309', marginBottom: 8 }}>The seller has frozen their collateral but has NOT sent it yet. Paste their refund template to co-sign. This only lets them reclaim their own deposit if you never fund, after {contract.timeoutMinutes ?? 5} min. It cannot touch your money.</Text>
+                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#92400e', marginBottom: 4 }}>🟧 BUYER STEP 1 — Approve the Seller's Safety Net</Text>
+                        <Text style={{ fontSize: rs.font(10), color: '#b45309', marginBottom: 8 }}>The seller has frozen their collateral but has NOT sent it yet. Paste their safety net to approve it. This only lets them reclaim their own deposit if you never fund, after {contract.timeoutMinutes ?? 5} min. It cannot touch your money.</Text>
+                        <KvPasteBtn color={'#d97706'} onText={(t) => setStagedCosign(stripKvHeader(t))} />{/* KV_DEAL_UI */}
                         <TextInput
                           style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#f59e0b', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: rs.font(11), fontFamily: 'monospace', color: '#1c1917', minHeight: 60 }}
-                          placeholder="Paste seller's refund template (base64)..."
+                          placeholder="Paste the seller's safety net here..."
                           placeholderTextColor="#a8a29e"
                           multiline
                           autoCapitalize="none"
@@ -4478,11 +4953,42 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         {stagedCosign.length >= 20 && (
                           <TouchableOpacity onPress={async () => { const v = stagedCosign; setStagedCosign('');
                             try {
-                              setIsLoading(true);
+                              kvBusyMsg.current = 'Checking and signing the approval…'; setIsLoading(true);
                               const _w = await loadMainWallet();
                               if (!_w?.privKeyHex) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
                               const _ppLines = v.trim().split(/\r?\n/).filter(x => x.trim()); const _ppPayload = _ppLines.length ? _ppLines[_ppLines.length - 1] : v; /* PASTE-SANITIZE: instruction headers ride above the payload */ const _pp = _ppPayload.split('|');
-                              if (_pp.length !== 2) { Alert.alert('Error', 'Expected two templates (refund|kill). Ask the seller to re-copy.'); setIsLoading(false); return; }
+                              if (_pp.length < 2 || _pp.length > 4) { Alert.alert('Error', 'Expected two templates (refund|kill). Ask the seller to re-copy.'); setIsLoading(false); return; }
+                              // Tagged extras after the two templates:
+                              //   PD:<b64 KVHA1>  - KV_PAYOUT_HOME: seller's payout declaration
+                              //   DK:<b64 KVDK1>  - KV_DEAL_KEYS: seller's one-time-key token
+                              let _dkCer: null | { myPriv: string; myPub: string; cpPub: string } = null;
+                              for (const _segRaw of _pp.slice(2)) {
+                                const _seg = String(_segRaw || '');
+                                if (_seg.startsWith('PD:') || /^[A-Za-z0-9+/=]+$/.test(_seg) && !_seg.startsWith('DK:')) {
+                                  try {
+                                    const _decl = atob(_seg.startsWith('PD:') ? _seg.slice(3) : _seg);
+                                    const _sxp = (contract.sellerPubkey || '').replace(/^0[23]/, '');
+                                    const _okD = require('./canonical_agreement_steps').kvPayoutScript(_decl, _sxp);
+                                    if (_okD) { await SecureStore.setItemAsync('kv_payout_cp_' + (contract.agreementId || ''), _decl); console.log('[PayoutHome] seller payout accepted:', _okD.address.slice(0, 24)); }
+                                    else console.warn('[PayoutHome] seller payout declaration did not verify - ignored (release will pay their classic address)');
+                                  } catch (_pe) { console.warn('[PayoutHome] payout segment unreadable - ignored:', _pe); }
+                                } else if (_seg.startsWith('DK:')) {
+                                  // KV_DEAL_KEYS: the seller answered my one-time key with theirs. Verify it is
+                                  // signed by THEIR identity + a valid chain link, then rebuild the escrow from
+                                  // the two one-time keys. If anything fails, refuse - never guess about escrow.
+                                  try {
+                                    const DKM = require('./kv_deal_keys');
+                                    try { await require('./kv_id_chain').kvChainWarm(); } catch {}
+                                    const _tok = atob(_seg.slice(3));
+                                    const _sv = DKM.kvDealTokenVerify(_tok, contract.sellerPubkey || '', contract.agreementId || '');
+                                    if (!_sv) { Alert.alert('Deal Key Rejected', "The seller's one-time-key token did not verify against their identity. Do not proceed - ask them to re-copy the templates."); setIsLoading(false); return; }
+                                    const _myDk = await DKM.kvDealKey(contract.agreementId || '');
+                                    if (!_myDk) { Alert.alert('Seed Needed', 'This deal runs on one-time keys derived from your money seed, but the seed is not active on this phone. Scan your seed card (Receive -> Money seed), then paste again. Nothing was signed.'); setIsLoading(false); return; }
+                                    _dkCer = { myPriv: _myDk.privateKeyHex, myPub: _myDk.pubkeyHex, cpPub: _sv.dealPub };
+                                    await SecureStore.setItemAsync('kv_dealpubs_' + (contract.agreementId || ''), JSON.stringify({ b: _myDk.pubkeyHex, s: _sv.dealPub }));
+                                  } catch (_de) { Alert.alert('Deal Key Error', String((_de as any)?.message || _de) + '\n\nNothing was signed.'); setIsLoading(false); return; }
+                                }
+                              }
                               const _tmpl = parseTemplate(_pp[0]);
                               const _killT = parseTemplate(_pp[1]);
                               if (!_tmpl || !_killT) { Alert.alert('Error', 'Invalid template format'); setIsLoading(false); return; }
@@ -4493,19 +4999,29 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _dag = await fetch(_api + '/info/blockdag');
                               const _now = BigInt((_dag.ok ? await _dag.json() : {})?.virtualDaaScore || 0);
                               if (_now === 0n) { Alert.alert('Error', 'Could not read the current DAA score — cannot check the timeout.'); setIsLoading(false); return; }
-                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return p2pkScript(_pkA.length === 66 ? _pkA.slice(2) : _pkA); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
+                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return escrowScriptForAddress(_pkA.length === 66 ? _pkA.slice(2) : _pkA, contract.multisigAddress || ''); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
+                              let _escrow = _esc;
+                              if (_dkCer) {
+                                // KV_DEAL_KEYS: the real escrow is built from the two ONE-TIME keys. Recompute it
+                                // here and adopt it; cosignRefundTemplate still hard-gates the template against it.
+                                const _fdDeal = deriveFrostAddressLocal({ pubkeyA: _dkCer.myPub, pubkeyB: _dkCer.cpPub, network: _net as any, agreementId: contract.agreementId || '', frostCounter: contract.frostData?.frostCounter || 0, p2sh: true });
+                                _escrow = escrowScriptForAddress((_fdDeal.aggregatedPubkey || '').slice(2), _fdDeal.address);
+                                setContract(prev => ({ ...prev, frostData: _fdDeal, multisigAddress: _fdDeal.address, buyerDealPub: _dkCer!.myPub, sellerDealPub: _dkCer!.cpPub } as any));
+                                console.log('[DealKeys] escrow rebuilt from one-time keys:', _fdDeal.address.slice(0, 30));
+                              }
                               const _N = BigInt(Math.floor((contract.timeoutMinutes || 5) * DAA_PER_MIN));
                               // predictedTxId is the seller's own prediction — the buyer cannot recompute it
                               // (they don't know the seller's UTXO selection). Lying there only breaks the
                               // seller's own reclaim. Everything that protects the BUYER is checked below:
                               // escrow script, sole output to the seller, and lockTime >= now + N.
                               const _res = cosignRefundTemplate({
-                                privateKeyHex: _w.privKeyHex,
-                                myPubkey: contract.buyerPubkey || '',
-                                funderPubkey: contract.sellerPubkey || '',
+                                privateKeyHex: _dkCer ? _dkCer.myPriv : _w.privKeyHex,
+                                myPubkey: _dkCer ? _dkCer.myPub : (contract.buyerPubkey || ''),
+                                funderPubkey: _dkCer ? _dkCer.cpPub : (contract.sellerPubkey || ''),
                                 counter: contract.frostData?.frostCounter || 0,
                                 template: _tmpl,
-                                expected: { predictedTxId: _tmpl.u[0]?.t || '', escrowScript: _esc, N: _N, currentDAA: _now },
+                                expected: { predictedTxId: _tmpl.u[0]?.t || '', escrowScript: _escrow, N: _N, currentDAA: _now },
+                                funderOutXOnly: contract.sellerPubkey || '', // the refund must pay the seller's IDENTITY, never a throwaway key
                               });
                               if ('error' in _res) {
                                 console.warn('[Refund-Cosign] REJECTED:', _res.error);
@@ -4516,30 +5032,30 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               // it costs the buyer nothing — and without it the refund would outlive
                               // their payment.
                               const _killRes = cosignKillTemplate({
-                                privateKeyHex: _w.privKeyHex,
-                                myPubkey: contract.buyerPubkey || '',
-                                funderPubkey: contract.sellerPubkey || '',
+                                privateKeyHex: _dkCer ? _dkCer.myPriv : _w.privKeyHex,
+                                myPubkey: _dkCer ? _dkCer.myPub : (contract.buyerPubkey || ''),
+                                funderPubkey: _dkCer ? _dkCer.cpPub : (contract.sellerPubkey || ''),
                                 counter: contract.frostData?.frostCounter || 0,
                                 template: _killT,
-                                expected: { predictedTxId: _killT.u[0]?.t || '', escrowScript: _esc },
+                                expected: { predictedTxId: _killT.u[0]?.t || '', escrowScript: _escrow },
                               });
                               if ('error' in _killRes) {
                                 console.warn('[Kill-Cosign] REJECTED:', _killRes.error);
-                                Alert.alert('Kill Tx Rejected', _killRes.error + '\n\nDo not proceed with this trade.');
+                                Alert.alert('Cancel Ticket Rejected', _killRes.error + '\n\nDo not proceed with this trade.');
                                 setIsLoading(false); return;
                               }
-                              try { await Clipboard.setStringAsync('KV-STEP-3-COSIG|' + (contract.agreementId || '') + '\n' + _res.responseB64 + '|' + _killRes.responseB64); } catch {}
+                              try { await Clipboard.setStringAsync(kvTitled('cosig', contract.agreementId || '', 'KV-STEP-3-COSIG|' + (contract.agreementId || '') + '\n' + _res.responseB64 + '|' + _killRes.responseB64)); } catch {}
                               recordPayload((contract.agreementId || ''), 'cosig', _res.responseB64 + '|' + _killRes.responseB64, 'out').catch(()=>{});
                               try { await SecureStore.setItemAsync('kv_paste_cosign_' + (contract.agreementId || ''), v); } catch {} // CAPTURE seller templates
                               console.log('[Refund-Cosign] Signed. lockTime =', _tmpl.lt, 'now =', String(_now), 'N =', String(_N));
                               console.log('[Kill-Cosign] Signed. kills utxo', (_killT.u[0]?.t || '').slice(0, 16) + ':0');
-                              Alert.alert('Both Co-signed', 'Signatures copied. Send them back to the seller — they will fund the escrow, then send you the kill tx.');
+                              Alert.alert('Both Approved', 'Signatures copied. Send them back to the seller — they will fund the agreement, then send you the cancel ticket.');
                             } catch (e) {
                               console.error('[Refund-Cosign] Error:', e);
-                              Alert.alert('Error', e instanceof Error ? e.message : 'Co-sign failed');
+                              Alert.alert('Error', e instanceof Error ? e.message : 'Approval failed');
                             } finally { setIsLoading(false); }
                           }} style={{ backgroundColor: '#d97706', borderRadius: 8, padding: 12, marginTop: 8, alignItems: 'center' }}>
-                            <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: rs.font(13) }}>Review OK — Co-sign Refund + Kill</Text>
+                            <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: rs.font(13) }}>Looks right — Approve the Safety Net</Text>
                           </TouchableOpacity>
                         )}
                       </View>
@@ -4548,16 +5064,17 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     {/* PASTE 4: BUYER STORES THE KILL TX */}
                     {role === 'buyer' && contract.multisigAddress && (
                       <View style={{ backgroundColor: '#eef2ff', borderRadius: 12, borderWidth: 2, borderColor: '#6366f1', padding: 14, marginBottom: 16 }}>
-                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#3730a3', marginBottom: 4 }}>BUYER STEP 2 — Paste Kill Tx from Seller</Text>
+                        <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#3730a3', marginBottom: 4 }}>🟪 BUYER STEP 2 — Paste the Seller's Cancel Ticket</Text>
                         <Text style={{ fontSize: rs.font(10), color: '#4338ca', marginBottom: 8 }}>Required before your payment goes out. This tx cancels the seller's reclaim the moment you fund — without it they could take their collateral back after {contract.timeoutMinutes ?? 5} min and leave you with nothing.</Text>
+                        <KvPasteBtn color={'#6366f1'} onText={(t) => { const _sv = t.trim(); if (_sv.length >= 20 && _sv.indexOf('transaction') >= 0) setStagedKill(_sv); else Alert.alert('Not a cancel ticket', 'That is not the seller\'s cancel ticket. Copy the message titled "cancel ticket" from your DM.'); }} />{/* KV_DEAL_UI */}
                         <TextInput
                           style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#a5b4fc', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: rs.font(11), fontFamily: 'monospace', color: '#1c1917', minHeight: 60 }}
-                          placeholder="Paste the kill tx (JSON) from the seller..."
+                          placeholder="Paste the seller's cancel ticket here..."
                           placeholderTextColor="#a8a29e"
                           multiline
                           autoCapitalize="none"
                           autoCorrect={false}
-                          onChangeText={(txt) => { const _sv = (txt || '').trim(); if (_sv.length >= 20 && _sv.indexOf('transaction') >= 0) setStagedKill(_sv); }}
+                          onChangeText={(txt) => { const _sv = kvDropTitle(txt || '').trim(); if (_sv.length >= 20 && _sv.indexOf('transaction') >= 0) setStagedKill(_sv); }}
                         />
                         {stagedKill.length >= 20 && (
                           <TouchableOpacity onPress={async () => { const v = stagedKill; setStagedKill('');
@@ -4566,23 +5083,23 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _in = _kt?.transaction?.inputs?.[0];
                               const _out = _kt?.transaction?.outputs?.[0];
                               const _pred = _in?.previousOutpoint?.transactionId || '';
-                              if (!_pred || _in?.previousOutpoint?.index !== 0) { Alert.alert('Invalid', 'Kill tx does not spend an escrow output at index 0.'); return; }
-                              if ((_kt.transaction.inputs || []).length !== 1 || (_kt.transaction.outputs || []).length !== 1) { Alert.alert('Invalid', 'Kill tx must have exactly 1 input and 1 output.'); return; }
+                              if (!_pred || _in?.previousOutpoint?.index !== 0) { Alert.alert('Invalid', 'Cancel ticket does not spend an agreement output at index 0.'); return; }
+                              if ((_kt.transaction.inputs || []).length !== 1 || (_kt.transaction.outputs || []).length !== 1) { Alert.alert('Invalid', 'Cancel ticket must have exactly 1 input and 1 output.'); return; }
                               // It must pay back into the escrow, never to a person.
-                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return p2pkScript(_pkA.length === 66 ? _pkA.slice(2) : _pkA); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
+                              const _esc = await (async () => { const _pkA = contract.frostData?.aggregatedPubkey || ''; if (_pkA) return escrowScriptForAddress(_pkA.length === 66 ? _pkA.slice(2) : _pkA, contract.multisigAddress || ''); try { const _net = String(contract.frostData?.network || 'testnet-10'); const _base = _net === 'mainnet' ? 'https://api.kaspa.org' : 'https://api-tn10.kaspa.org'; const _uj = await (await fetch(_base + '/addresses/' + (contract.multisigAddress || '') + '/utxos')).json(); const _s0 = Array.isArray(_uj) && _uj[0]?.utxoEntry?.scriptPublicKey?.scriptPublicKey; if (_s0) { console.log('[Esc-Validate] escrow script from chain (resume fallback)'); return String(_s0); } } catch (_fe) { console.warn('[Esc-Validate] chain fallback failed:', _fe); } return p2pkScript(''); })();
                               const _outScript = _out?.scriptPublicKey?.scriptPublicKey || _out?.scriptPublicKey || '';
-                              if (String(_outScript) !== _esc) { Alert.alert('Rejected', 'The kill tx does not return the collateral to the escrow. Do not fund.'); return; }
-                              if (Number(_kt.transaction.lockTime || 0) !== 0) { Alert.alert('Rejected', 'The kill tx has a lockTime — it must be broadcastable immediately.'); return; }
+                              if (String(_outScript) !== _esc) { Alert.alert('Rejected', 'The cancel ticket does not return the collateral to the agreement. Do not fund.'); return; }
+                              if (Number(_kt.transaction.lockTime || 0) !== 0) { Alert.alert('Rejected', 'The cancel ticket has a lockTime — it must be broadcastable immediately.'); return; }
                               await SecureStore.setItemAsync('kv_kill_' + (contract.agreementId || ''), JSON.stringify({ txBody: _kt, predictedTxId: _pred, createdAt: Date.now() }));
                               console.log('[Kill] Stored. Kills utxo', _pred.slice(0, 16) + ':0');
                               recordPayload(contract.agreementId || '', 'kill', v, 'in').catch(() => {});
-                              Alert.alert('Kill Tx Stored', 'Your payment can now go out. It will be broadcast automatically just before you fund.');
+                              Alert.alert('Cancel Ticket Stored', 'Your payment can now go out. It will be broadcast automatically just before you fund.');
                             } catch (e) {
                               console.warn('[Kill] Store failed:', e);
-                              Alert.alert('Error', 'Could not read that kill tx.');
+                              Alert.alert('Error', 'Could not read that cancel ticket.');
                             }
                           }} style={{ backgroundColor: '#4f46e5', borderRadius: 8, padding: 12, marginTop: 8, alignItems: 'center' }}>
-                            <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: rs.font(13) }}>Review OK — Store Kill Tx</Text>
+                            <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: rs.font(13) }}>Review OK — Store Cancel Ticket</Text>
                           </TouchableOpacity>
                         )}
                       </View>
@@ -4593,17 +5110,18 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                       <View style={{ backgroundColor: '#f0fdf4', borderRadius: 12, borderWidth: 2, borderColor: '#22c55e', padding: 14, marginBottom: 16 }}>
                         {/* TEMPLATE-RESEND: stored refund+kill templates re-copyable after resume */}
                   {/* KILL-RESEND: signed kill tx re-copyable after resume */}
-                  <TouchableOpacity onPress={async () => { try { const _agr = contract.agreementId || ''; const _kj = await SecureStore.getItemAsync('kv_killsend_' + _agr); if (!_kj) { Alert.alert('No Kill Tx Stored', 'The signed kill was never aggregated on this device for this agreement. It is created when you Sign & Fund.'); return; } const _k = JSON.parse(_kj); await Clipboard.setStringAsync(JSON.stringify(_k.txBody)); recordPayload(_agr, 'kill', JSON.stringify(_k.txBody), 'out').catch(() => {}); Alert.alert('Kill Tx Copied', 'Send it to the buyer. They cannot fund without it.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ backgroundColor: '#dc2626', borderRadius: 8, padding: 10, alignItems: 'center', marginBottom: 8 }}>
-                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>Copy Kill Tx (resend)</Text>
+                  <TouchableOpacity onPress={async () => { try { const _agr = contract.agreementId || ''; const _kj = await SecureStore.getItemAsync('kv_killsend_' + _agr); if (!_kj) { Alert.alert('No Cancel Ticket Stored', 'The signed kill was never aggregated on this device for this agreement. It is created when you Sign & Fund.'); return; } const _k = JSON.parse(_kj); await Clipboard.setStringAsync(kvTitled('kill', _agr, JSON.stringify(_k.txBody))); recordPayload(_agr, 'kill', JSON.stringify(_k.txBody), 'out').catch(() => {}); Alert.alert('Cancel Ticket Copied', 'Send it to the buyer. They cannot fund without it.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ backgroundColor: '#dc2626', borderRadius: 8, padding: 10, alignItems: 'center', marginBottom: 8 }}>
+                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>🟪 Copy Cancel Ticket (resend)</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={async () => { try { const _agr = contract.agreementId || ''; const _b64 = await SecureStore.getItemAsync('kv_refund_b64_' + _agr); if (!_b64) { Alert.alert('No Templates Stored', 'Refund/kill templates were never generated on this device for this agreement. They are created when you (seller) accept and freeze collateral.'); return; } const _hdr = 'KV-STEP-2-TEMPLATES|' + _agr + '\nKasVillage refund+kill templates. In Neighbor Agreement, paste ALL of this into the box titled "Paste seller refund template" (amber), co-sign, and send your signature back.\n\n' + _b64; await Clipboard.setStringAsync(_hdr); recordPayload(_agr, 'templates', _b64, 'out').catch(() => {}); Alert.alert('Templates Copied', 'Re-copied the stored refund+kill templates. Send to the buyer to co-sign.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ backgroundColor: '#f59e0b', borderRadius: 8, padding: 10, alignItems: 'center', marginBottom: 8 }}>
-                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>Copy Refund/Kill Templates (resend)</Text>
+                  <TouchableOpacity onPress={async () => { try { const _agr = contract.agreementId || ''; const _b64 = await SecureStore.getItemAsync('kv_refund_b64_' + _agr); if (!_b64) { Alert.alert('No Templates Stored', 'Refund/kill templates were never generated on this device for this agreement. They are created when you (seller) accept and freeze collateral.'); return; } const _hdr = 'KV-STEP-2-TEMPLATES|' + _agr + '\nKasVillage safety net (refund + cancel templates). In Agreements, paste ALL of this into the AMBER box, approve it, and send your approval back.\n\n' + _b64; await Clipboard.setStringAsync(kvTitled('templates', _agr, _hdr)); recordPayload(_agr, 'templates', _b64, 'out').catch(() => {}); Alert.alert('Templates Copied', 'Re-copied the stored refund+kill templates. Send to the buyer to co-sign.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ backgroundColor: '#f59e0b', borderRadius: 8, padding: 10, alignItems: 'center', marginBottom: 8 }}>
+                    <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>🟧 Copy Safety Net (resend)</Text>
                   </TouchableOpacity>
-                  <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#166534', marginBottom: 4 }}>SELLER STEP 2 — Paste Buyer's Refund Signature</Text>
-                        <Text style={{ fontSize: rs.font(10), color: '#15803d', marginBottom: 8 }}>Your collateral is frozen but NOT sent. Paste the buyer's co-signature — your reclaim is stored first, then the collateral goes out.</Text>
+                  <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#166534', marginBottom: 4 }}>🟩 SELLER STEP 2 — Paste the Buyer's Approval</Text>
+                        <Text style={{ fontSize: rs.font(10), color: '#15803d', marginBottom: 8 }}>Your collateral is frozen but NOT sent. Paste the buyer's approval — your reclaim is stored first, then the collateral goes out.</Text>
+                        <KvPasteBtn color={'#16a34a'} onText={(t) => setStagedSig(stripKvHeader(t))} />{/* KV_DEAL_UI */}
                         <TextInput
                           style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#86efac', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: rs.font(11), fontFamily: 'monospace', color: '#1c1917', minHeight: 60 }}
-                          placeholder="Paste buyer's co-signature (base64)..."
+                          placeholder="Paste the buyer's approval here..."
                           placeholderTextColor="#a8a29e"
                           multiline
                           autoCapitalize="none"
@@ -4611,10 +5129,10 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           value={stagedSig} /* AUTOFILL-VALUE */ onChangeText={(txt) => { const _sv = stripKvHeader(txt); setStagedSig(_sv); }}
                         />
                         {stagedSig.length >= 20 && (
-                          <TouchableOpacity onPress={async () => { const v = stagedSig; setStagedSig('');
+                          <TouchableOpacity onPress={async () => { if (kvSignFundLockRef.current) { console.log('[KV_INFLIGHT_LOCK] Sign & Fund already running - ignored'); return; } kvSignFundLockRef.current = true; const v = stagedSig; setStagedSig('');
                             const _agrId = contract.agreementId || '';
                             try {
-                              setIsLoading(true);
+                              kvBusyMsg.current = 'Signing and funding the agreement…'; setIsLoading(true);
                               const _pj = await SecureStore.getItemAsync('kv_refund_pending_' + _agrId);
                               if (!_pj) { Alert.alert('No Pending Refund', 'Nothing is frozen for this agreement. Re-accept it to start over.'); setIsLoading(false); return; }
                               const _p = JSON.parse(_pj);
@@ -4624,12 +5142,28 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               const _killResp = parseResponse(_rp[1]);
                               try { await SecureStore.setItemAsync('kv_paste_sig_' + _agrId, v); } catch {} // CAPTURE buyer cosig
                               if (!_resp || !_killResp) { Alert.alert('Error', 'Invalid signature format'); setIsLoading(false); return; }
+                              // KV_NONCE_ONCE: once the refund/kill nonces have produced signatures they are
+                              // wiped from the pending blob and only the signed txBodies remain, bound to the
+                              // exact co-signature they were made with. Same co-signature -> reuse the stored
+                              // signed txs (no new partial). Different co-signature -> a second partial under
+                              // the same k would hand the buyer your private key -> refused.
+                              let _agg: any; let _killAgg: any;
+                              const _cosigKey = JSON.stringify([_resp, _killResp]);
+                              if (_p.noncesUsed) {
+                                if (_p.usedCosig !== _cosigKey || !_p.signedRefundTxBody || !_p.signedKillTxBody) {
+                                  Alert.alert('Re-Exchange Required', 'Your signing nonces for these templates were already used with a different buyer approval. Signing again would expose your private key, so it was refused. Nothing was sent.\n\nTap Accept again to build FRESH refund+kill templates (new nonces), send them to the buyer, and paste their NEW co-signature.');
+                                  setIsLoading(false); return;
+                                }
+                                console.log('[KV_NONCE_ONCE] Same co-signature as consumed nonces - re-using stored signed refund+kill, no new signature.');
+                                _agg = { txBody: _p.signedRefundTxBody, signatures: [] };
+                                _killAgg = { txBody: _p.signedKillTxBody, signatures: [] };
+                              } else {
 // v1 pending blob: single k for refund AND kill. Cannot be signed safely, and
 // nothing has moved yet, so refusing costs only a re-accept.
 if (!Array.isArray(_p.nonces) || !Array.isArray(_p.killNonces)) { Alert.alert('Re-accept Required', 'This pending refund was frozen under the old single-k format and cannot be signed safely. Your collateral was NOT sent - re-accept the agreement to start over.'); setIsLoading(false); return; }
-const _nonces = _p.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex }));
+const _nonces = _p.nonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex, ...(n.k2 ? { k2: BigInt('0x' + n.k2), R2_hex: n.R2_hex } : {}) }));
                               // Party mapping mirrors buildSellerRefund: funder (me) in the buyerPubkey slot.
-                              const _agg = buyerAggregate({
+                              _agg = buyerAggregate({
 nonces: _nonces,
                                 buyerPubkey: _p.sellerPubkey,
                                 sellerPubkey: _p.buyerPubkey,
@@ -4645,8 +5179,8 @@ nonces: _nonces,
                               // Aggregate the kill tx BEFORE funding: if the buyer's kill partial is
                               // bad, the seller must not fund at all — a live refund with no kill is
                               // exactly the setup that lets a seller strand the buyer's payment.
-const _killNonces = _p.killNonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex }));
-                              const _killAgg = buyerAggregate({
+const _killNonces = _p.killNonces.map((n: any) => ({ k: BigInt('0x' + n.k), d_tweaked: BigInt('0x' + n.d_tweaked), R_hex: n.R_hex, ...(n.k2 ? { k2: BigInt('0x' + n.k2), R2_hex: n.R2_hex } : {}) }));
+                              _killAgg = buyerAggregate({
 nonces: _killNonces,
                                 buyerPubkey: _p.sellerPubkey,
                                 sellerPubkey: _p.buyerPubkey,
@@ -4654,10 +5188,26 @@ nonces: _killNonces,
                                 template: _p.killTemplate,
                                 sellerResponse: _killResp,
                               });
-                              if ('error' in _killAgg) {
-                                console.warn('[Kill-Agg] FAILED:', _killAgg.error);
-                                Alert.alert('Kill Aggregation Failed', _killAgg.error + '\n\nNothing was sent.');
+                              // KV_NONCE_ONCE: the refund signature now exists -> consume BOTH nonce sets
+                              // before anything is stored, uploaded or broadcast.
+                              const _killOk = !('error' in _killAgg);
+                              try {
+                                await SecureStore.setItemAsync('kv_refund_pending_' + _agrId, JSON.stringify({ ..._p, nonces: [], killNonces: [], noncesUsed: true, usedCosig: _cosigKey, signedRefundTxBody: _agg.txBody, signedKillTxBody: _killOk ? _killAgg.txBody : null, noncesUsedAt: Date.now() }));
+                                const _nchk = JSON.parse((await SecureStore.getItemAsync('kv_refund_pending_' + _agrId)) || '{}');
+                                if (!_nchk.noncesUsed) throw new Error('read-back mismatch');
+                                console.log('[KV_NONCE_ONCE] Refund+kill nonces consumed for', _agrId);
+                              } catch (_ne) {
+                                console.warn('[KV_NONCE_ONCE] Could not persist nonce consumption:', _ne);
+                                // match the buyer path: drop the nonces outright so they can never sign again
+                                try { await SecureStore.deleteItemAsync('kv_refund_pending_' + _agrId); } catch {}
+                                Alert.alert('Storage Failed', 'Could not record that your signing nonces were used. Nothing was sent. Tap Abort Pending Agreement, then accept again to build fresh templates.');
                                 setIsLoading(false); return;
+                              }
+                              if (!_killOk) {
+                                console.warn('[Kill-Agg] FAILED:', _killAgg.error);
+                                Alert.alert('Cancel Ticket Failed', _killAgg.error + '\n\nNothing was sent. Your nonces for these templates are now used up - tap Accept again to build a fresh safety net templates and have the buyer co-sign the NEW ones.');
+                                setIsLoading(false); return;
+                              }
                               }
                               const _lockTime = String(BigInt(_p.currentDAA) + BigInt(_p.N));
                               // 5c: the signed refund MUST be durable BEFORE the collateral moves.
@@ -4674,9 +5224,8 @@ nonces: _killNonces,
                               // Read back — never fund on the strength of a write we did not confirm.
                               const _verify = await SecureStore.getItemAsync('kv_refund_' + _agrId);
                               if (!_verify) { Alert.alert('Storage Failed', 'Could not save the signed refund. Nothing was sent.'); setIsLoading(false); return; }
-                              // ARWEAVE DURABILITY: SecureStore dies with the phone; the refund must not.
-                              // Blocking on purpose - a refund that exists only on this device is the
-                              // failure this whole track was built to prevent.
+                              // REFUND DURABILITY (post-Arweave): the signed refund is persisted + verified in
+                              // SecureStore above and recorded in the exportable agreement dossier below.
                               try {
                                 const _arBody = JSON.stringify({
                                   txBody: _agg.txBody,
@@ -4688,44 +5237,32 @@ nonces: _killNonces,
                                   agrId: _agrId,
                                   createdAt: Date.now(),
                                 });
-                                if (await SecureStore.getItemAsync('kv_funded_' + _agrId)) { console.log('[Refund] FUND-SENTINEL - already funded, skipping re-inscribe + re-fund'); setIsLoading(false); return; }
-      const _arRes = await uploadToIrys(_arBody, [
-                                  { name: 'App-Name', value: 'KasVillage' },
-                                  { name: 'Content-Type', value: 'application/json' },
-                                  { name: 'KV-Type', value: 'refund' },
-                                  { name: 'KV-Status', value: 'Refund' },
-                                  { name: 'KV-AgreementId', value: _agrId },
-                                  { name: 'KV-Pubkey', value: String(_p.sellerPubkey || '') },
-                                  { name: 'KV-Counterparty', value: String(_p.buyerPubkey || '') },
-                                  { name: 'KV-FrostAddress', value: String(_p.frostAddr || '') },
-                                  { name: 'KV-Network', value: String(_p.network || 'testnet-10') },
-                                  { name: 'Unix-Time', value: String(Math.floor(Date.now() / 1000)) },
-                                ]);
-                                if (!_arRes || !_arRes.success || !_arRes.txId) {
-                                  /* COOLDOWN-TOLERANT: refund is already signed + persisted in SecureStore (kv_refund_pending_).
-                                     A rate-limit is not a durability failure - the SlothQueue holds the item and lands it when
-                                     poison decays. Funding must not be hostage to Irys cooldowns. Hard-block only on real failures. */
-                                  const _arErr = String((_arRes && _arRes.error) || '');
-                                  if (/cooldown|queued|rate|402|x402/i.test(_arErr)) { /* 402-TOLERANT */
-                                    console.warn('[Refund] Arweave rate-limited (' + _arErr.slice(0,60) + ') - proceeding to fund; SlothQueue will land the inscription.');
-                                  } else {
-                                  console.warn('[Refund] Arweave inscription FAILED:', _arRes && _arRes.error);
-                                  Alert.alert('Backup Failed', 'Could not publish the signed refund to Arweave, so it would only exist on this phone. Nothing was sent - try again.');
-                                  setIsLoading(false); return;
-                                  }
-                                }
-                                console.log('[Refund] Inscribed to Arweave:', _arRes.txId, '- survives phone loss.');
-                              } catch (_arE) {
-                                console.warn('[Refund] Arweave inscription threw:', _arE); if (/cooldown|queued|rate|402|x402/i.test(String(_arE))) { console.warn('[Refund] threw rate-limit - proceeding; SlothQueue lands it.'); } else {
-                                Alert.alert('Backup Failed', 'Could not publish the signed refund to Arweave. Nothing was sent.');
-                                setIsLoading(false); return;
-                              } }
+                                if (await SecureStore.getItemAsync('kv_funded_' + _agrId)) { console.log('[Refund] FUND-SENTINEL - already funded, skipping re-inscribe + re-fund');
+                                  /* KV_KILL_RESURFACE: a crash after funding can leave the kill undelivered - persist + copy it again. */
+                                  try { let _skj = await SecureStore.getItemAsync('kv_killsend_' + _agrId); if (!_skj && _killAgg?.txBody) { _skj = JSON.stringify({ txBody: _killAgg.txBody, predictedTxId: _p.predictedTxId, createdAt: Date.now() }); await SecureStore.setItemAsync('kv_killsend_' + _agrId, _skj); console.log('[Kill] FUND-SENTINEL: kill persisted (kv_killsend_)'); }
+                                    const _skb = _skj ? JSON.parse(_skj).txBody : null; if (_skb) { try { await Clipboard.setStringAsync(kvTitled('kill', contract.agreementId || '', JSON.stringify(_skb))); } catch {} Alert.alert('Already Funded - Cancel Ticket Copied', 'Your collateral was already sent. The signed cancel ticket is on your clipboard again - send it to the buyer (their GREEN box) if they do not have it yet.'); } } catch (_ske) { console.warn('[Kill] FUND-SENTINEL resurface failed:', _ske); }
+                                  setIsLoading(false); return; }
+      /* KV_ARWEAVE_RETIRED: the signed refund used to be inscribed to Arweave and funding was
+         BLOCKED until that worked. Arweave is retired (uploads fail fast by design), which blocked
+         every deal at this step. The signed refund is already persisted + read-back-verified in
+         SecureStore above; it is now ALSO written to this agreement's payload dossier (public
+         data - a co-signed tx only broadcastable after lockTime; no keys), which Export Rep can
+         carry off the phone. Funding is no longer hostage to a retired service. */
+      try { await recordPayload(_agrId, 'refund', _arBody, 'out'); console.log('[Refund] signed refund recorded in the agreement dossier (exportable)'); }
+      catch (_rpE) { console.warn('[Refund] dossier record failed (refund still in SecureStore):', _rpE); }
+                              } catch (_arE) { console.warn('[Refund] refund dossier step threw (non-blocking):', _arE); }
                               console.log('[Refund] Signed refund STORED. lockTime =', _lockTime, '— now funding.');
                               const _sentK = 'kv_funded_' + _agrId;
       await SecureStore.setItemAsync(_sentK, _p.predictedTxId);
       let _br: any = await broadcastPreparedTx(_p.preparedTx, _p.network);
       if (!_br.success && /already in the mempool/i.test(String(_br.error || ''))) { console.log('[Refund] FUND-SENTINEL: already-in-mempool -> success'); _br = { success: true, txId: _p.predictedTxId }; }
-      if (!_br.success) { await SecureStore.deleteItemAsync(_sentK).catch(() => {}); }
+      if (!_br.success) { /* KV_FUND_CHAIN_CHECK: the error may hide a landed tx (lost response, already spent/accepted, orphan). Ask the chain before declaring failure. */
+        let _bfs: 'funded' | 'unfunded' | 'unknown' = 'unknown';
+        for (let _bi = 0; _bi < 2 && _bfs !== 'funded'; _bi++) { if (_bi) await new Promise(r => setTimeout(r, 2500)); _bfs = await kvCheckEscrowFunded({ network: String(_p.network || 'testnet-10'), frostAddr: String(_p.frostAddr || ''), predictedTxId: String(_p.predictedTxId || '') }); }
+        console.log('[KV_FUND_CHAIN_CHECK] broadcast error "' + String(_br.error || '').slice(0, 80) + '" -> chain says:', _bfs);
+        if (_bfs === 'funded') { _br = { success: true, txId: _p.predictedTxId }; }
+        else { await SecureStore.deleteItemAsync(_sentK).catch(() => {}); }
+      }
                               if (!_br.success) {
                                 console.warn('[Refund] Funding broadcast failed:', _br.error);
                                 Alert.alert('Funding Failed', (_br.error || 'Broadcast failed') + '\n\nYour collateral was NOT sent.');
@@ -4734,23 +5271,28 @@ nonces: _killNonces,
                               const _match = _br.txId === _p.predictedTxId;
                               console.log('[Refund] Funding broadcast:', _br.txId, '| predicted:', _p.predictedTxId, _match ? 'MATCH ✓' : 'MISMATCH ✗');
       laUpsert({ agrId: _agrId, escrowTxId: _br.txId }).then(() => laStep(_agrId, 'seller_funded')).catch(() => {});
+      releasePreparedInputs('fund:' + _agrId).catch(() => {}); // AUDIT 2026-11-01: broadcast done - inputs are spent on chain
                               if (!_match) {
                                 Alert.alert('WARNING — txid mismatch', 'Collateral was sent, but the broadcast txid differs from the prediction, so the stored refund will not spend it. Do not rely on the reclaim for this agreement.');
                               }
-                              await SecureStore.deleteItemAsync('kv_refund_pending_' + _agrId).catch(() => {});
+                              // KV_KILL_DURABLE: the signed kill lives only in the pending record until here.
+                              // Persist it BEFORE deleting that record, so a crash in between cannot lose it.
+                              let _killSaved = false;
+                              try { await SecureStore.setItemAsync('kv_killsend_' + _agrId, JSON.stringify({ txBody: _killAgg.txBody, predictedTxId: _p.predictedTxId, createdAt: Date.now() })); _killSaved = !!(await SecureStore.getItemAsync('kv_killsend_' + _agrId)); console.log('[Kill] Signed kill persisted (kv_killsend_)'); } catch (_ke) { console.warn('[Kill] killsend persist failed:', _ke); }
+                              if (_killSaved) { await SecureStore.deleteItemAsync('kv_refund_pending_' + _agrId).catch(() => {}); }
+                              else { console.warn('[Kill] kv_killsend_ not confirmed - KEEPING kv_refund_pending_ (holds signedKillTxBody)'); }
                               setSellerLocked(true);
                               setContract(prev => ({ ...prev, sellerLockTxId: _br.txId }));
                               updateFrostEntry(_agrId, { timeoutN: Number(_p.N) });
                               // Paste 4: the buyer needs this to fund. Safe to hand over — it can only
                               // move the collateral from escrow back to escrow, never to a person.
-                              try { await SecureStore.setItemAsync('kv_killsend_' + _agrId, JSON.stringify({ txBody: _killAgg.txBody, predictedTxId: _p.predictedTxId, createdAt: Date.now() })); console.log('[Kill] Signed kill persisted (kv_killsend_)'); } catch (_ke) { console.warn('[Kill] killsend persist failed:', _ke); }
                               recordPayload(_agrId, 'kill', JSON.stringify(_killAgg.txBody), 'out').catch(() => {});
-                              try { await Clipboard.setStringAsync(JSON.stringify(_killAgg.txBody)); } catch {}
-                              Alert.alert('Collateral Sent — Send Kill Tx', 'Reclaim secured, then funded.\nTX: ' + (_br.txId || '').slice(0, 16) + '...\n\nThe KILL TX is now on your clipboard. Send it to the buyer — they cannot fund without it.\n\nIf they never fund, reclaim after ' + (Number(_p.N) / DAA_PER_MIN) + ' min.');
+                              try { await Clipboard.setStringAsync(kvTitled('kill', contract.agreementId || '', JSON.stringify(_killAgg.txBody))); } catch {}
+                              Alert.alert('Collateral Sent — Send Cancel Ticket', 'Reclaim secured, then funded.\nTX: ' + (_br.txId || '').slice(0, 16) + '...\n\nThe cancel ticket is now on your clipboard. Send it to the buyer — they cannot fund without it.\n\nIf they never fund, reclaim after ' + (Number(_p.N) / DAA_PER_MIN) + ' min.');
                             } catch (e) {
                               console.error('[Refund-Agg] Error:', e);
                               Alert.alert('Error', e instanceof Error ? e.message : 'Aggregate failed');
-                            } finally { setIsLoading(false); }
+                            } finally { setIsLoading(false); kvSignFundLockRef.current = false; }
                           }} style={{ backgroundColor: '#16a34a', borderRadius: 8, padding: 12, marginTop: 8, alignItems: 'center' }}>
                             <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: rs.font(13) }}>{'Review OK — Sign & Fund ' + contract.sellerCommitmentKas + ' KAS'}</Text>
                           </TouchableOpacity>
@@ -4782,7 +5324,7 @@ nonces: _killNonces,
                                 }
                               } catch (_arQe) { console.warn('[Reclaim] Arweave refund lookup failed:', _arQe); }
                             }
-                            if (!_rj) { Alert.alert('No Reclaim Stored', 'There is no co-signed refund for this agreement, on this phone or on Arweave. Your collateral can only be released by mutual signature.'); return; }
+                            if (!_rj) { Alert.alert('No Reclaim Stored', 'There is no approved refund for this agreement on this phone. Your collateral can only be released by mutual signature.'); return; }
                             const _r = JSON.parse(_rj);
                             const _api = String(_r.network || 'testnet-10').includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                             const _dag = await fetch(_api + '/info/blockdag');
@@ -4799,18 +5341,18 @@ nonces: _killNonces,
                             const _uResp = await fetch(_api + '/addresses/' + _r.frostAddr + '/utxos');
                             const _u = _uResp.ok ? await _uResp.json() : [];
                             if (Array.isArray(_u) && _u.length > 1) {
-                              Alert.alert('Buyer Has Funded', 'The buyer also funded the escrow, so this is a live trade. Reclaiming now would strand their deposit. Use release or mutual cancel instead.');
+                              Alert.alert('Buyer Has Funded', 'The buyer also funded the agreement, so this is a live trade. Reclaiming now would strand their deposit. Use release or mutual cancel instead.');
                               return;
                             }
                             if (Array.isArray(_u) && _u.length === 0) {
-                              Alert.alert('Nothing to Reclaim', 'The escrow is empty — the collateral has already moved.');
+                              Alert.alert('Nothing to Reclaim', 'The agreement is empty — the collateral has already moved.');
                               return;
                             }
                             Alert.alert('Reclaim Collateral?', 'Broadcast the timelocked refund for ' + (Number(_r.amountSompi) / 1e8) + ' KAS back to your wallet?', [
                               { text: 'Cancel', style: 'cancel' },
                               { text: 'Reclaim', onPress: async () => {
                                 try {
-                                  setIsLoading(true);
+                                  kvBusyMsg.current = 'Reclaiming your deposit…'; setIsLoading(true);
                                   const _resp = await fetch(_api + '/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(_r.txBody) });
                                   if (!_resp.ok) {
                                     const _t = await _resp.text();
@@ -4848,7 +5390,7 @@ nonces: _killNonces,
                           const _agrId = contract.agreementId || '';
                           try {
                             const _pj = await SecureStore.getItemAsync('kv_refund_pending_' + _agrId);
-                            if (!_pj) { Alert.alert('Nothing Pending', 'No frozen collateral is waiting on a buyer co-signature for this agreement.'); return; }
+                            if (!_pj) { Alert.alert('Nothing Pending', 'No frozen collateral is waiting on a buyer approval for this agreement.'); return; }
                             const _pp = JSON.parse(_pj);
                             // SAFETY GATE: abort is only legal while NOTHING is on-chain. If the escrow
                             // has any UTXO, the funding tx was broadcast - this is a live agreement and
@@ -4856,22 +5398,23 @@ nonces: _killNonces,
                             const _net = String(_pp.network || 'testnet-10');
                             const _api = _net.includes('testnet') ? 'https://api-tn10.kaspa.org' : 'https://api.kaspa.org';
                             const _fr = _pp.frostAddr || contract.multisigAddress || '';
-                            if (!_fr || _fr.length < 20) { Alert.alert('Error', 'Pending record has no escrow address - cannot verify safety. Not touching anything.'); return; }
+                            if (!_fr || _fr.length < 20) { Alert.alert('Error', 'Pending record has no agreement address - cannot verify safety. Not touching anything.'); return; }
                             const _ur = await fetch(_api + '/addresses/' + _fr + '/utxos');
-                            if (!_ur.ok) { Alert.alert('Error', 'Could not check the escrow on L1. Not touching anything - try again.'); return; }
+                            if (!_ur.ok) { Alert.alert('Error', 'Could not check the agreement on L1. Not touching anything - try again.'); return; }
                             const _uu = await _ur.json();
                             if (Array.isArray(_uu) && _uu.length > 0) {
-                              Alert.alert('Cannot Abort', 'The escrow already holds funds on-chain, so this is a live agreement. Aborting now would strand real collateral. Use Reclaim (after the timeout) or a mutual release instead.');
+                              Alert.alert('Cannot Abort', 'The agreement already holds funds on-chain, so this is a live agreement. Aborting now would strand real collateral. Use Reclaim (after the timeout) or a mutual release instead.');
                               return;
                             }
-                            Alert.alert('Abort Pending Agreement?', 'The buyer never returned their co-signature and nothing was sent on-chain. This frees your reserved ' + (Number(_pp.amountSompi || 0) / 1e8) + ' KAS and deletes the frozen (unsigned) refund. The agreement cannot be resumed after this.', [
+                            Alert.alert('Abort Pending Agreement?', 'The buyer never returned their approval and nothing was sent on-chain. This frees your reserved ' + (Number(_pp.amountSompi || 0) / 1e8) + ' KAS and deletes the frozen (unsigned) refund. The agreement cannot be resumed after this.', [
                               { text: 'Keep Waiting', style: 'cancel' },
                               { text: 'Abort & Free Funds', style: 'destructive', onPress: async () => {
                                 try {
-                                  setIsLoading(true);
+                                  kvBusyMsg.current = 'Freeing your funds…'; setIsLoading(true);
                                   try { await releaseCommitment(_agrId); console.log('[Abort] Released UTXO tags for', _agrId); } catch (e) { console.warn('[Abort] releaseCommitment failed:', e); }
       laAbort(_agrId, 'abort').catch(() => {});
                                   await SecureStore.deleteItemAsync('kv_refund_pending_' + _agrId).catch(() => {});
+                                  await releasePreparedInputs('fund:' + _agrId).catch(() => {}); // AUDIT 2026-11-01
                                   await removeFrostEntry(_agrId).catch(() => {});
                                   await archiveAgreementSession('aborted-pending').catch(() => {});
                                   await clearAgreementSession().catch(() => {});
@@ -4891,7 +5434,7 @@ nonces: _killNonces,
                         style={{ backgroundColor: '#fef2f2', borderWidth: 2, borderColor: '#dc2626', borderRadius: 12, paddingVertical: 12, alignItems: 'center', marginBottom: 16 }}
                       >
                         <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: '#991b1b' }}>Abort Pending Agreement</Text>
-                        <Text style={{ fontSize: rs.font(9), color: '#b91c1c', marginTop: 2 }}>Only if the buyer never co-signed and nothing was sent</Text>
+                        <Text style={{ fontSize: rs.font(9), color: '#b91c1c', marginTop: 2 }}>Only if the buyer never approved and nothing was sent</Text>
                       </TouchableOpacity>
                     )}
 
@@ -5000,7 +5543,7 @@ nonces: _killNonces,
                         onPress={() => setIouModalVisible(true)}
                       >
                         <Coins size={rs.s(18)} color={COLORS.purple600} />
-                        <Text style={styles.iouBtnText}>💰 IOU Balance Sheet</Text>
+                        <Text style={styles.iouBtnText}>💰 Village Tab</Text>
                       </TouchableOpacity>
                     ) : (
                       <View style={styles.iouBtnDisabled}>
@@ -5039,7 +5582,7 @@ nonces: _killNonces,
                         onPress={() => setIouModalVisible(true)}
                       >
                         <Coins size={rs.s(18)} color={COLORS.purple600} />
-                        <Text style={styles.iouBtnText}>💰 IOU Balance Sheet</Text>
+                        <Text style={styles.iouBtnText}>💰 Village Tab</Text>
                       </TouchableOpacity>
                     ) : (
                       <View style={styles.iouBtnDisabled}>
@@ -5060,7 +5603,7 @@ nonces: _killNonces,
             )}
             
             {/* Seller Release Bar */}
-            { /* Old R input bars removed � canonical template flow handles R internally */ }
+            { /* Old R input bars removed · canonical template flow handles R internally */ }
 
             {/* Step 5: Complete */}
             
@@ -5089,7 +5632,7 @@ nonces: _killNonces,
                       </View>
                       <View style={{ marginBottom: 10 }}>
                         <Text style={{ fontSize: 12, fontWeight: '600', color: '#1e40af', marginBottom: 2 }}>Confirmation / Receipt # (optional)</Text>
-                        <Text style={{ fontSize: 10, color: '#4338ca', marginBottom: 4 }}>{"Saved to Arweave as proof you received the item.\nShare separately in DM � do NOT mix with signed response."}</Text>
+                        <Text style={{ fontSize: 10, color: '#4338ca', marginBottom: 4 }}>{"Saved to Arweave as proof you received the item.\nShare separately in DM · do NOT mix with signed response."}</Text>
                         <TextInput
                           style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#93c5fd', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: '#1c1917' }}
                           placeholder="e.g. delivery confirmed, receipt #, etc."
@@ -5101,15 +5644,16 @@ nonces: _killNonces,
                         />
                       </View>
                       <TouchableOpacity onPress={buildReleaseTemplate} disabled={templateBuilt} style={{ backgroundColor: templateBuilt ? '#9ca3af' : '#059669', borderRadius: 8, padding: 14, alignItems: 'center' }}>
-                        <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 15 }}>{templateBuilt ? 'Template Built ✓ (paste response below)' : 'Build TX Template (generates k + R)'}</Text>
+                        <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>{templateBuilt ? 'Template Built ✓ (paste response below)' : 'Build TX Template (generates k + R)'}</Text>
                       </TouchableOpacity>
-                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#4f46e5', marginTop: 4, marginBottom: 4 }}>Paste Seller Response</Text>
+                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#4f46e5', marginTop: 4, marginBottom: 4 }}>🟦 Paste Seller Response</Text>
 
+                      <KvPasteBtn onText={(t) => { const v = stripKvHeader(t); if (v.length > 20) setSellerResponseB64(v); }} />{/* KV_DEAL_UI */}
                       <TextInput
 
                         style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#a5b4fc', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 11, fontFamily: 'monospace', color: '#1c1917', minHeight: 60, marginBottom: 8 }}
 
-                        placeholder="Paste seller response here (base64)..."
+                        placeholder="Paste the seller's release signature here..."
 
                         placeholderTextColor="#a8a29e"
 
@@ -5125,7 +5669,7 @@ nonces: _killNonces,
 
                       <TouchableOpacity onPress={async () => { if (sellerResponseB64 && sellerResponseB64.length > 20) { try { await Clipboard.setStringAsync(sellerResponseB64); } catch {} } processSellerResponse(); }} style={{ backgroundColor: '#4f46e5', borderRadius: 8, padding: 14, alignItems: 'center' }}>
 
-                        <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 15 }}>{'Process Seller Response'}</Text>
+                        <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>{'Process Seller Response'}</Text>
 
                       </TouchableOpacity>
                       <Text style={{ color: '#94a3b8', fontSize: 11, textAlign: 'center' }}>{'k lives only during this signing ceremony (~seconds)'}</Text>
@@ -5145,38 +5689,63 @@ nonces: _killNonces,
                           autoCorrect={false}
                         />
                       </View>
-                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1e40af', marginBottom: 4 }}>Paste Buyer Template</Text>
-                      <Text style={{ fontSize: 11, color: '#4338ca', marginBottom: 8 }}>The buyer sends a TX template. Paste it below to co-sign.</Text>
+                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1e40af', marginBottom: 4 }}>🟦 Paste Buyer Template</Text>
+                      <Text style={{ fontSize: 11, color: '#4338ca', marginBottom: 8 }}>The buyer sends a release template. Paste it below to sign it.</Text>
                       <TextInput
                         style={{ backgroundColor: '#fff', borderWidth: 1, borderColor: '#a5b4fc', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 11, fontFamily: 'monospace', color: '#1c1917', minHeight: 60, marginBottom: 8 }}
-                        placeholder="Paste buyer template here (base64)..."
+                        placeholder="Paste the buyer's release template here..."
                         placeholderTextColor="#a8a29e"
                         multiline
                         onChangeText={async (txt) => {
-                          const v = txt.trim();
+                          const v = kvDropTitle(txt).trim();
                           if (v.length < 20) return;
                           try {
-                            setIsLoading(true);
+                            kvBusyMsg.current = 'Signing the release…'; setIsLoading(true);
                             const wallet = await loadMainWallet();
                             if (!wallet) { Alert.alert('Error', 'Wallet not ready'); setIsLoading(false); return; }
                             const tmpl = parseTemplate(stripKvHeader(v));
                             if (!tmpl) { Alert.alert('Error', 'Invalid template format'); setIsLoading(false); return; }
                             try { await SecureStore.setItemAsync('kv_paste_tmpl_' + (contract.agreementId || ''), v); } catch {} // CAPTURE buyer template
                             // [SIGN-PREVIEW] Show exactly what this signature releases before signing.
+                            // KV_PAYOUT_HOME: resolve declared hidden payout addresses BEFORE the preview.
+                            // My declaration must verify against MY identity key AND be an address THIS
+                            // wallet actually derives - otherwise it is treated as unknown (refuse-friendly).
+                            const _sxP = (contract.sellerPubkey || '').replace(/^0[23]/, '');
+                            const _bxP = (contract.buyerPubkey || '').replace(/^0[23]/, '');
+                            const { kvPayoutScript: _kvps } = require('./canonical_agreement_steps');
+                            let _pdMine: any = _kvps((tmpl as any).pdb, _sxP) || _kvps((tmpl as any).pda, _sxP);
+                            if (_pdMine) {
+                              let _knownHere = false; try { _knownHere = await require('./kv_home_lane').kvIsMyWalletAddr(_pdMine.address); } catch {}
+                              if (!_knownHere) {
+                                Alert.alert('Payout Address Not On This Phone', 'The template pays you at a hidden address your identity key declared, but THIS phone cannot derive it. If you restored recently, scan your money seed card first (Receive → Money seed), then paste the template again. Nothing was signed.');
+                                setIsLoading(false); return;
+                              }
+                            }
+                            const _pdBuyer: any = _bxP ? (_kvps((tmpl as any).pda, _bxP) || _kvps((tmpl as any).pdb, _bxP)) : null;
                             const _previewOk = await new Promise((res) => {
                               try {
-                                const _sx = (contract.sellerPubkey || '').replace(/^0[23]/, '');
-                                const _bx = (contract.buyerPubkey || '').replace(/^0[23]/, '');
+                                const _sx = _sxP;
+                                const _bx = _bxP;
                                 const _outs = (tmpl as any).o || [];
                                 let _unknown = false;
                                 const _lines = _outs.map((out: any) => {
                                   const scr = String(out.s || out.script || '');
-                                  const who = (_sx && scr.includes(_sx)) ? 'YOU (seller)' : (_bx && scr.includes(_bx)) ? 'Buyer' : (_unknown = true, 'UNKNOWN ADDRESS');
+                                  const who = (_sx && scr.includes(_sx)) ? 'YOU (seller)'
+                                    : (_bx && scr.includes(_bx)) ? 'Buyer'
+                                    : (_pdMine && scr === _pdMine.scriptHex) ? 'YOU (seller) \u2014 your hidden home'
+                                    : (_pdBuyer && scr === _pdBuyer.scriptHex) ? 'Buyer \u2014 their hidden home'
+                                    : (_unknown = true, 'UNKNOWN ADDRESS');
                                   return (Number(out.v || out.amount || 0) / 1e8).toFixed(4) + ' KAS \u2192 ' + who;
                                 });
-                                const _kind = _outs.length === 1 ? 'RELEASE \u2014 trade complete' : 'CANCEL \u2014 collateral returned';
+                                // KV_TMPL_AMOUNTS: label by the ACTUAL outputs, and show escrow total + real fee.
+                                const _cls = classifyTemplateOutputs(tmpl, _sx, _bx || undefined);
+                                const _kind = _cls === 'release' ? 'RELEASE \u2014 all to you (seller)' : (_cls === 'cancel' && (tmpl as any).ux === '1') ? 'USD RELEASE \u2014 agreed dollar amount to you, rest back to buyer' + ((tmpl as any).px ? ' (their price $' + Number((tmpl as any).px).toFixed(6) + ')' : '') : _cls === 'cancel' ? 'CANCEL \u2014 split between buyer and you' : 'UNRECOGNISED \u2014 do not sign';
+                                const _inTot: bigint = ((tmpl as any).u || []).reduce((s: bigint, u: any) => s + BigInt(u.a || 0), 0n);
+                                const _outTot: bigint = _outs.reduce((s: bigint, o: any) => s + BigInt(o.v || 0), 0n);
+                                const _realFee: bigint = _inTot - _outTot;
+                                const _feeLine = '\n\nEscrow total: ' + (Number(_inTot) / 1e8).toFixed(4) + ' KAS\nNetwork fee: ' + (Number(_realFee) / 1e8).toFixed(6) + ' KAS' + (_realFee !== BigInt((tmpl as any).f || 0) ? ' (\u26a0 stated fee ' + (Number(BigInt((tmpl as any).f || 0)) / 1e8).toFixed(6) + ')' : '');
                                 const _warn = _unknown ? '\n\n\u26a0 An output pays an address that is neither party. Refuse unless you expect this.' : '';
-                                Alert.alert('Co-Sign: ' + _kind, _lines.join('\n') + _warn + '\n\nYour signature is final. Sign only if this matches what you agreed.', [
+                                Alert.alert('Sign: ' + _kind, _lines.join('\n') + _feeLine + _warn + '\n\nYour signature is final. Sign only if this matches what you agreed.', [
                                   { text: 'Refuse', style: 'cancel', onPress: () => res(false) },
                                   { text: 'Sign', onPress: () => res(true) },
                                 ], { cancelable: false });
@@ -5188,22 +5757,44 @@ nonces: _killNonces,
                               }
                             });
                             if (!_previewOk) { setIsLoading(false); return; }
+                            // KV_USD_DEAL: work out the least this phone accepts, from its own price (2% tolerance).
+                            let _usdMin: bigint | undefined = undefined;
+                            if ((tmpl as any).ux === '1') {
+                              try {
+                                const _U = require('./kv_usd_deal');
+                                const _st = await _U.loadUsdTerms(contract.agreementId || '', contract.itemDescription);
+                                if (_st) {
+                                  const _myPx = await _U.liveUsdPerKas();
+                                  _usdMin = _U.usdToSompi(_st.usd, _myPx * (1 + _U.USD_PRICE_TOL)) + BigInt(Math.round((contract.sellerCommitmentKas || 0) * 1e8));
+                                  console.log('[USD-Deal] seller price check: $' + _st.usd.toFixed(2) + ' agreed, my KAS price $' + _myPx.toFixed(6) + ', buyer used $' + String((tmpl as any).px || '?') + ' -> I need at least ' + (Number(_usdMin) / 1e8).toFixed(4) + ' KAS incl. deposit');
+                                }
+                              } catch (_ue: any) { Alert.alert('Cannot Check USD Amount', String(_ue?.message || _ue) + '\n\nNothing was signed.'); setIsLoading(false); return; }
+                            }
+                            // KV_DEAL_KEYS: sign with the one-time key when this deal runs on them
+                            let _ckS: null | { buyerPub: string; sellerPub: string; myPriv: string } = null;
+                            try { _ckS = await kvCeremony(contract.agreementId || '', contract); }
+                            catch (_ce: any) { Alert.alert('Seed Needed', String(_ce?.message || _ce)); setIsLoading(false); return; }
                             const result = sellerSignTemplate({
-                              privateKeyHex: wallet.privKeyHex,
-                              sellerPubkey: contract.sellerPubkey || '',
-                              buyerPubkey: contract.buyerPubkey || '',
+                              privateKeyHex: _ckS ? _ckS.myPriv : wallet.privKeyHex,
+                              sellerPubkey: _ckS ? _ckS.sellerPub : (contract.sellerPubkey || ''),
+                              buyerPubkey: _ckS ? _ckS.buyerPub : (contract.buyerPubkey || ''),
+                              myOutXOnly: contract.sellerPubkey || '',   // KV_DEAL_KEYS: outputs pay identities
+                              buyerOutXOnly: contract.buyerPubkey || '',
                               counter: contract.frostData?.frostCounter || 0,
                               template: tmpl,
+                              expectedBuyerAmountSompi: BigInt(Math.round((contract.itemPriceKas || 0) * 1e8)), // KV_TMPL_AMOUNTS
+                              expectedSellerAmountSompi: BigInt(Math.round((contract.sellerCommitmentKas || 0) * 1e8)),
+                              usdMinSellerSompi: _usdMin, // KV_USD_DEAL
                             });
                             if ('error' in result) { Alert.alert('Verification Failed', result.error); setIsLoading(false); return; }
                             let _mySSig = ''; try {
                               const _inSig = ((v.match(/STATSIG:([0-9a-fA-F]{100,})/) || [])[1]) || '';
-                              const _sRec = await srBuild({ agrId: contract.agreementId || '', frostAddr: contract.multisigAddress || '', escrowTxId: String(((JSON.parse(atob(stripKvHeader(v))) as any).u?.[0]?.txId) || ''), escrowDaaScore: 0, myPubkey: contract.sellerPubkey || '', cpPubkey: contract.buyerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), network: contract.frostData?.network || 'testnet-10', agreementType: ((((JSON.parse(atob(stripKvHeader(v))) as any).o) || []).length === 1 ? 'trade' : 'simple'), timeoutN: Number((contract as any).timeoutN || 0), descriptionHash: srDescHash((contract as any).description || ''), outcome: ((((JSON.parse(atob(stripKvHeader(v))) as any).o) || []).length === 1 ? 'complete' : 'cancel') as any, frostCounter: Number(contract.frostData?.frostCounter || 0), anchor: null });
+                              const _sRec = await srBuild({ agrId: contract.agreementId || '', frostAddr: contract.multisigAddress || '', escrowTxId: kvStatEscrowTxId(stripKvHeader(v)), escrowDaaScore: 0, myPubkey: contract.sellerPubkey || '', cpPubkey: contract.buyerPubkey || '', buyerAmountSompi: String(Math.floor(contract.itemPriceKas * 1e8)), sellerAmountSompi: String(Math.floor(contract.sellerCommitmentKas * 1e8)), network: contract.frostData?.network || 'testnet-10', agreementType: (require('./kv_usd_deal').kvTmplIsComplete(JSON.parse(atob(stripKvHeader(v)))) ? 'trade' : 'simple'), timeoutN: kvStatTimeoutN(contract), descriptionHash: srDescHash(kvStatDescription(contract)), outcome: (require('./kv_usd_deal').kvTmplIsComplete(JSON.parse(atob(stripKvHeader(v)))) ? 'complete' : 'cancel') as any, frostCounter: Number(contract.frostData?.frostCounter || 0), anchor: null });
                               if (_inSig) { const _r = await srAppend(_sRec, '', _inSig); console.log('[StatSig] buyer attestation ' + (_r.ok ? 'CHAINED' : 'REJECTED: ' + _r.error)); } else { console.log('[StatSig] no buyer sig in template header (older sender)'); }
                               _mySSig = srSign(_sRec, wallet.privKeyHex);
-                              const _pr = await (await import('./stat_records')).loadChain(); const _mine = _pr.find((c: any) => c.agrId === (contract.agreementId || '')); if (_mine) { _mine.mySignature = _mySSig; await (await import('@react-native-async-storage/async-storage')).default.setItem('kv_stat_chain_v1', JSON.stringify(_pr)); }
+                              const _pr = await (await import('./stat_records')).loadChain(); const _mine = _pr.find((c: any) => c.agrId === (contract.agreementId || '')); if (_mine) { _mine.mySignature = (_mine.v === 2) ? _mySSig : srSign(_mine, wallet.privKeyHex); /* KV_STAT_V1_RESIGN: stored as v1 -> sign v1 bytes */ await (await import('@react-native-async-storage/async-storage')).default.setItem('kv_stat_chain_v1', JSON.stringify(_pr)); }
                             } catch (_se) { console.warn('[StatSig] seller side failed:', _se); }
-                            try { const _hdr = 'KV-STEP-6-RESPONSE|' + (contract.agreementId || '') + (_mySSig ? '|STATSIG:' + _mySSig : ''); if (_mySSig) { try { const _ro: any = JSON.parse(atob(result.responseB64)); _ro.ss = _mySSig; (result as any).responseB64 = btoa(JSON.stringify(_ro)); console.log('[StatSig] ss embedded in response body'); } catch (_ee) { console.warn('[StatSig] ss embed failed:', _ee); } } console.log('[StatSig-Emit]', _hdr.slice(0, 90)); await Clipboard.setStringAsync(_hdr + '\n' + result.responseB64); } catch {}
+                            try { const _hdr = 'KV-STEP-6-RESPONSE|' + (contract.agreementId || '') + (_mySSig ? '|STATSIG:' + _mySSig : ''); if (_mySSig) { try { const _ro: any = JSON.parse(atob(result.responseB64)); _ro.ss = _mySSig; (result as any).responseB64 = btoa(JSON.stringify(_ro)); console.log('[StatSig] ss embedded in response body'); } catch (_ee) { console.warn('[StatSig] ss embed failed:', _ee); } } console.log('[StatSig-Emit]', _hdr.slice(0, 90)); await Clipboard.setStringAsync(kvTitled('response', contract.agreementId || '', _hdr + '\n' + result.responseB64)); } catch {}
                             recordPayload((contract.agreementId || ''), 'response', result.responseB64, 'out').catch(()=>{});
                             console.log('[Ceremony-Seller] Signed! Response:', result.responseB64.length, 'chars');
                             // Inscribe signed + tracking to Arweave (dispute evidence)
@@ -5245,26 +5836,26 @@ nonces: _killNonces,
                 </View>
                       {sellerResponseB64 ? (
                         <TouchableOpacity
-                          onPress={async () => { try { let _ss = ''; try { const _cj = (await AsyncStorage.getItem('kv_stat_chain_v1')) || '[]'; const _cr = JSON.parse(_cj).find((c: any) => c.agrId === (contract.agreementId || '')); _ss = (_cr && _cr.mySignature) || ''; } catch {} await Clipboard.setStringAsync('KV-STEP-6-RESPONSE|' + (contract.agreementId || '') + (_ss ? '|STATSIG:' + _ss : '') + '\n' + sellerResponseB64); Alert.alert('Copied!', 'Send this to the buyer.'); } catch {} }}
+                          onPress={async () => { try { let _ss = ''; try { const _cj = (await AsyncStorage.getItem('kv_stat_chain_v1')) || '[]'; const _cr = JSON.parse(_cj).find((c: any) => c.agrId === (contract.agreementId || '')); _ss = (_cr && _cr.mySignature) || ''; } catch {} await Clipboard.setStringAsync(kvTitled('response', contract.agreementId || '', 'KV-STEP-6-RESPONSE|' + (contract.agreementId || '') + (_ss ? '|STATSIG:' + _ss : '') + '\n' + sellerResponseB64)); Alert.alert('Copied!', 'Send this to the buyer.'); } catch {} }}
                           style={{ backgroundColor: '#059669', borderRadius: 8, padding: 14, alignItems: 'center', marginTop: 8 }}
                         >
-                          <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 15 }}>Copy Response & Send to Buyer</Text>
+                          <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>Copy Response & Send to Buyer</Text>
                         </TouchableOpacity>
                       ) : null}
             <View style={{ backgroundColor: '#f0fdf4', padding: 12, borderRadius: 8, marginBottom: 12, borderWidth: 1, borderColor: '#86efac' }}>
-              <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#166534', marginBottom: 6 }}>? Delivery Confirmed ? Send to Seller</Text>
+              <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#166534', marginBottom: 6 }}>✓ Delivery Confirmed → Send to Seller</Text>
               <Text style={{ fontSize: 11, color: '#15803d' }}>AGR ID: {contract.agreementId}</Text>
               <Text style={{ fontSize: 11, color: '#15803d', marginTop: 2 }}>Arweave TX: {contract.partialReleaseTx || contract.arweaveTxId || 'pending...'}</Text>
               <TouchableOpacity 
-                style={{ backgroundColor: '#22c55e', paddingVertical: 8, borderRadius: 6, marginTop: 8, alignItems: 'center' }}
+                style={{ backgroundColor: '#22c55e', paddingVertical: 8, borderRadius: 8, marginTop: 8, alignItems: 'center' }}
                 onPress={async () => {
                   try {
                     // Clipboard imported statically
-                    const myR = await (async () => { try { const s = await SecureStore.getItemAsync('kv_frost_nonce_' + (contract.agreementId || '')); if (s) return JSON.parse(s).R_hex || ''; } catch {} return ''; })(); await Clipboard.setStringAsync('AGR: ' + (contract.agreementId || '') + '\nR: ' + myR + '\nSIG: ' + (contract.partialReleaseTx || '') + '\nSeller: press Check for Release');
+                    const myR = await (async () => { try { const s = await SecureStore.getItemAsync('kv_frost_nonce_' + (contract.agreementId || '')); if (s) return JSON.parse(s).R_hex || ''; } catch {} return ''; })(); await Clipboard.setStringAsync(kvTitled('releasekey', contract.agreementId || '', 'AGR: ' + (contract.agreementId || '') + '\nR: ' + myR + '\nSIG: ' + (contract.partialReleaseTx || '') + '\nSeller: press Check for Release'));
                     Alert.alert('Copied', 'Send this to the seller so they can release funds');
                   } catch {}
                 }}>
-                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>?? Copy Delivery Confirmation</Text>
+                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>📋 Copy Delivery Confirmation</Text>
               </TouchableOpacity>
             </View>
               <View style={styles.completeContainer}>
@@ -5570,7 +6161,7 @@ nonces: _killNonces,
       <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
         <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, maxHeight: '82%' }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <Text style={{ fontSize: rs.font(15), fontWeight: '900', color: '#1e293b', flex: 1 }} numberOfLines={1}>Payloads — {dossierData?.description || ''}</Text>
+            <Text style={{ fontSize: rs.font(14), fontWeight: '900', color: '#1e293b', flex: 1 }} numberOfLines={1}>Payloads — {dossierData?.description || ''}</Text>
             <TouchableOpacity onPress={() => setDossierAgrId(null)} style={{ paddingHorizontal: 10, paddingVertical: 4 }}><Text style={{ fontSize: rs.font(16), color: '#64748b', fontWeight: 'bold' }}>✕</Text></TouchableOpacity>
           </View>
           <Text style={{ fontSize: rs.font(10), color: '#94a3b8', marginBottom: 10 }}>Everything pasted or created for this agreement, kept on this device. Copy any item and paste it where needed. Tap Explain for a plain-language description.</Text>
@@ -5578,27 +6169,27 @@ nonces: _killNonces,
             {(!dossierData || !dossierData.slots || dossierData.slots.length === 0) ? (
               <Text style={{ fontSize: rs.font(12), color: '#78716c', textAlign: 'center', paddingVertical: 24 }}>No payloads captured yet for this agreement.</Text>
             ) : dossierData.slots.map((slot: any, idx: number) => {
-              const LABELS: Record<string,string> = { proposal: 'Proposal (offer to trade)', templates: 'Refund + Kill Templates', cosig: 'Your Co-signatures', response: 'Seller Response', kill: 'Kill Transaction' };
+              const LABELS: Record<string,string> = { proposal: 'Proposal (offer to trade)', templates: '🟧 Safety Net (refund + cancel)', cosig: '🟩 Approvals (co-signatures)', response: 'Seller Response', kill: '🟪 Cancel Ticket (kill tx)' };
               const label = LABELS[slot.kind] || slot.kind;
               const isExplained = dossierExplain === slot.kind;
               return (
-                <View key={slot.kind + idx} style={{ borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, padding: 10, marginBottom: 8 }}>
+                <View key={slot.kind + idx} style={{ borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 12, padding: 10, marginBottom: 8 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Text style={{ fontSize: rs.font(12), fontWeight: 'bold', color: '#334155', flex: 1 }}>{label}</Text>
-                    <View style={{ backgroundColor: slot.dir === 'in' ? '#dbeafe' : '#dcfce7', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1, marginLeft: 6 }}>
+                    <View style={{ backgroundColor: slot.dir === 'in' ? '#dbeafe' : '#dcfce7', borderRadius: 8, paddingHorizontal: 6, paddingVertical: 1, marginLeft: 6 }}>
                       <Text style={{ fontSize: rs.font(8), fontWeight: 'bold', color: slot.dir === 'in' ? '#1e40af' : '#166534' }}>{slot.dir === 'in' ? 'RECEIVED' : 'CREATED'}</Text>
                     </View>
                   </View>
                   <Text style={{ fontSize: rs.font(8), color: '#94a3b8', marginTop: 2 }}>{slot.at ? new Date(slot.at).toLocaleString() : ''}</Text>
                   <View style={{ flexDirection: 'row', marginTop: 8 }}>
-                    <TouchableOpacity onPress={async () => { try { await Clipboard.setStringAsync(slot.text); Alert.alert('Copied', label + ' is on your clipboard. Paste it where needed (or tap the banner Paste button).'); } catch {} }} style={{ backgroundColor: '#4f46e5', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 14, marginRight: 8 }}>
+                    <TouchableOpacity onPress={async () => { try { await Clipboard.setStringAsync(kvTitled(((({ proposal: 'proposal', templates: 'templates', cosig: 'cosig', response: 'response', kill: 'kill' } as any)[slot.kind]) || 'payload') as any, (dossierData && dossierData.agrId) || '', slot.text, label)); Alert.alert('Copied', label + ' is on your clipboard. Paste it where needed (or tap the banner Paste button).'); } catch {} }} style={{ backgroundColor: '#4f46e5', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 14, marginRight: 8 }}>
                       <Text style={{ color: '#fff', fontSize: rs.font(11), fontWeight: 'bold' }}>Copy</Text>
                     </TouchableOpacity>
                     <TouchableOpacity onPress={() => setDossierExplain(isExplained ? null : slot.kind)} style={{ backgroundColor: isExplained ? '#e0e7ff' : '#f1f5f9', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 14 }}>
                       <Text style={{ color: '#4f46e5', fontSize: rs.font(11), fontWeight: 'bold' }}>{isExplained ? 'Hide' : 'Explain'}</Text>
                     </TouchableOpacity>
                   </View>
-                  {isExplained ? (<Text style={{ fontSize: rs.font(10), color: '#475569', marginTop: 8, lineHeight: rs.font(15) }}>{DOSSIER_EXPLAIN[slot.kind] || 'No description available.'}</Text>) : null}
+                  {isExplained ? (<Text style={{ fontSize: rs.font(10), color: '#475569', marginTop: 8, lineHeight: rs.font(14) }}>{DOSSIER_EXPLAIN[slot.kind] || 'No description available.'}</Text>) : null}
                 </View>
               );
             })}
@@ -5611,7 +6202,7 @@ nonces: _killNonces,
       <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
         <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, maxHeight: '88%' }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <Text style={{ fontSize: rs.font(15), fontWeight: '900', color: '#1e293b' }}>Shipping Helper</Text>
+            <Text style={{ fontSize: rs.font(14), fontWeight: '900', color: '#1e293b' }}>Shipping Helper</Text>
             <TouchableOpacity onPress={() => setShipAgrId(null)} style={{ paddingHorizontal: 10, paddingVertical: 4 }}><Text style={{ fontSize: rs.font(16), color: '#64748b', fontWeight: 'bold' }}>✕</Text></TouchableOpacity>
           </View>
           <Text style={{ fontSize: rs.font(10), color: '#b45309', backgroundColor: '#fffbeb', borderColor: '#fde68a', borderWidth: 1, borderRadius: 8, padding: 8, marginBottom: 10, lineHeight: rs.font(14) }}>Recommended practice, not verified by the app. Ship to a carrier PICKUP POINT (not a home address) to protect privacy and reduce fraud. Your enforced protection is the collateral + reputation system.</Text>
@@ -5964,7 +6555,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   roleTitle: {
-    fontSize: rs.font(15),
+    fontSize: rs.font(14),
     fontWeight: 'bold',
     marginTop: rs.s(8),
   },

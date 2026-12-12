@@ -350,7 +350,7 @@ export const RegistrationScreen: React.FC<RegistrationScreenProps> = ({
             <View style={styles.iconCircle}>
               <Shield size={rs.s(48)} color={COLORS.indigo600} />
             </View>
-            <Text style={styles.stepTitle}>Verify Your Device</Text>
+            <Text style={styles.stepTitle}>Check your device</Text>
             <Text style={styles.stepDesc}>
               We verify your device to ensure one wallet per device.
               Your APT will be assigned after you complete your avatar.
@@ -373,7 +373,7 @@ export const RegistrationScreen: React.FC<RegistrationScreenProps> = ({
             </View>
             
             <TouchableOpacity style={styles.primaryBtn} onPress={handleAttestation}>
-              <Text style={styles.primaryBtnText}>Verify Device</Text>
+              <Text style={styles.primaryBtnText}>Check device</Text>
               <ChevronRight size={rs.s(20)} color={COLORS.white} />
             </TouchableOpacity>
           </View>
@@ -383,7 +383,7 @@ export const RegistrationScreen: React.FC<RegistrationScreenProps> = ({
         {step === 'attesting' && (
           <View style={styles.stepContent}>
             <ActivityIndicator size="large" color={COLORS.amber500} />
-            <Text style={styles.loadingText}>Verifying device...</Text>
+            <Text style={styles.loadingText}>Checking device...</Text>
             <Text style={styles.loadingSubtext}>
               Checking device integrity
             </Text>

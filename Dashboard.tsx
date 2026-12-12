@@ -29,11 +29,13 @@ import { useKaspaPrice } from './useKaspaPrice';
 import * as SecureStore from 'expo-secure-store';
 import * as Clipboard from 'expo-clipboard';
 import ProceduralBackground from './expo_procedural_backgrounds';
-import { SlothPoisonBar } from './SlothPoisonMeter';
+// KV_ARWEAVE_RETIRED: SlothPoisonBar (Arweave upload meter) no longer shown
+// import { SlothPoisonBar } from './SlothPoisonMeter';
 import type { IOULedger } from './IOUBalanceSheetShare';
 import { calculateNetPosition } from './IOUBalanceSheetShare';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getFinancialSummary } from './proposal_share';
+import { useStreamer, isStreamer, maskAddr, STREAMER_BAL, STREAMER_USD } from './streamer_mode'; // KV_STREAMER
 // TownHall stats fetched directly via /user-stats POST (no counterparty_lookup needed)
 
 // ============================================================================
@@ -127,7 +129,7 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
       if (resolvedPubkey) {
         setKvScanning(true);
         try {
-          kvScanResult = await require('./counterparty_scan').scanCounterparty(String(resolvedPubkey), 'testnet-10', 40);
+          kvScanResult = await require('./counterparty_scan').scanCounterparty(String(resolvedPubkey), require('./kv_net').KV_NET, 40);
           setKvScan(kvScanResult);
         } catch (e) { console.warn('[DashStats] self-scan failed:', e); setKvScan({ error: true }); }
         finally { setKvScanning(false); }
@@ -187,6 +189,10 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
         console.log('[DashStats] Using balanceSompi fallback:', Number(balanceSompiFallback)/1e8);
       }
 
+      // KV_NET_SCOPE: reputation is per-network. Records carry KV-Network / network fields;
+      // legacy records without one are testnet-era. Mainnet trust must be earned on mainnet -
+      // otherwise testnet XP (free coins, free trust) would display as real reputation.
+      const __expectNet: string = require('./kv_tutorial').kvIsTutorial() ? 'testnet-10' : require('./kv_net').KV_NET;
       // 2) Arweave: frost-agreement stats (direct GraphQL, 8s timeout)
       let agreementsCompleted = 0, deadlocks = 0, pComplete = 0, xp = 0, totalVolumeSompi = 0;
       let totalAgreements = 0;
@@ -219,6 +225,7 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
           for (const e of allEdges) {
             const tags: Record<string, string> = {};
             for (const t of e.node.tags) tags[t.name] = t.value;
+            if ((tags['KV-Network'] || 'testnet-10') !== __expectNet) continue; // KV_NET_SCOPE
             const agrId = tags['KV-AgreementId'] || '';
             const status = tags['KV-Status'] || '';
             const amount = parseInt(tags['KV-Amount'] || '0', 10);
@@ -245,9 +252,11 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
         }
       } catch (e) { console.warn('[DashStats] Arweave error:', e); }
 
-      // Use local XP if Arweave didn't provide it
-      if (xp === 0 && localXp > 0) xp = localXp;
-      if (xp === 0 && xpFallback > 0) xp = xpFallback;
+      // Use local XP if Arweave didn't provide it (legacy local tallies are testnet-era)
+      if (__expectNet === 'testnet-10') { // KV_NET_SCOPE
+        if (xp === 0 && localXp > 0) xp = localXp;
+        if (xp === 0 && xpFallback > 0) xp = xpFallback;
+      }
 
       // ── TownHall Bayesian stats via /user-stats POST (direct Flux endpoint) ──
       const TOWNHALL_STATS_URL = 'https://kasvillage.app.runonflux.io/user-stats';
@@ -274,6 +283,10 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
           if (resp.ok) {
             const ts = await resp.json();
             townhallOnline = true;
+            // KV_NET_SCOPE: the relay's tallies are network-blind today (testnet-era data).
+            // Only merge them when they match this wallet's network; once the relay reports
+            // a 'network' field for mainnet, its stats flow in automatically.
+            if (((ts && ts.network) || 'testnet-10') !== __expectNet) throw new Error('TownHall stats are ' + ((ts && ts.network) || 'testnet-10') + ', wallet is ' + __expectNet + ' - skipped');
             const s = ts.successes || 0;
             const d = ts.deadlocks || 0;
             const n = s + d;
@@ -363,6 +376,7 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
           const txs: Array<{ type: string; amountSompi: string; status: string }> = JSON.parse(txJson);
           for (const tx of txs) {
             if (tx.status === 'failed') continue;
+            if (((tx as any).network || 'testnet-10') !== __expectNet) continue; // KV_NET_SCOPE
             const amt = BigInt(tx.amountSompi);
             if (tx.type === 'send') { totalSentSompi += amt; sendCount++; }
             if (tx.type === 'receive') { totalReceivedSompi += amt; receiveCount++; }
@@ -389,7 +403,8 @@ function useDashboardStats(pubkey?: string, balanceSompiFallback: bigint = 0n, x
         iousOwedSompi, iousOwedToYouSompi, agreementReturnsSompi,
         totalSentSompi, totalReceivedSompi, sendCount, receiveCount,
         storefronts: 0,
-        isSnailPoison: xp < 0,
+        // KV_STATS_UI: Slow mode uses the SAME rule that actually slows screens (snail_rule), not XP
+        isSnailPoison: (() => { try { return require('./snail_rule').trustFromStats({ xp, successes: agreementsCompleted, deadlocks }).snail; } catch { return false; } })(),
         bayesianScore, bayesianConfidence, townhallRiskRating, townhallOnline,
         townhallVolumeSompi, townhallAvgCompletionMs, townhallSuccesses, townhallDeadlocks,
         enhancedFactors,
@@ -659,11 +674,11 @@ const ChessboardHeader: React.FC<{
           const next = activeMode === "tutorial" ? "real" : "tutorial";
           Alert.alert(
             next === "real" ? "Switch to Real KAS?" : "Switch to Tutorial?",
-            next === "real" ? "You will use REAL Kaspa (mainnet). Transactions cost real money." : "Switch to Tutorial mode (testnet). Free tKAS for testing.",
+            next === "real" ? "You will use REAL Kaspa (mainnet). Transactions cost real money." : "Practice mode: simulated coins, nothing touches the chain.",
             [{ text: "Cancel", style: "cancel" }, { text: next === "real" ? "Go Real" : "Go Tutorial", onPress: () => onSwitchMode(next) }]
           );
         }}
-        style={{ backgroundColor: activeMode === "real" ? "#10B981" : "#F59E0B", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, position: "absolute", top: 8, right: 12 }}
+        style={{ backgroundColor: activeMode === "real" ? "#10B981" : "#F59E0B", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, position: "absolute", top: 8, right: 12 }}
       >
         <Text style={{ color: "#000", fontSize: 10, fontWeight: "bold" }}>{activeMode === "real" ? "REAL KAS ($)" : "TUTORIAL (free)"}</Text>
       </TouchableOpacity>
@@ -784,9 +799,9 @@ const SnailModeBanner: React.FC<{ threshold: number }> = ({ threshold }) => {
       <View style={bannerStyles.bannerContent}>
         <Text style={bannerStyles.bannerEmoji}>🐌</Text>
         <View>
-          <Text style={bannerStyles.bannerTitle}>SNAIL POISON ACTIVE</Text>
+          <Text style={bannerStyles.bannerTitle}>SLOW MODE (Snail Poison)</Text>
           <Text style={bannerStyles.bannerText}>
-            Your XP is below {threshold}. App is throttled. Complete successful transactions to recover.
+            {(() => { try { const r = require('./snail_rule').getTrust().reason; if (r) return r + ' '; } catch {} return 'Fewer than half your deals finished. '; })()}Some screens make you wait. Your money is never slowed.
           </Text>
         </View>
         <Text style={bannerStyles.bannerEmoji}>🐌</Text>
@@ -958,7 +973,8 @@ const BayesianGauge: React.FC<{
   riskRating: string;
   online: boolean;
   loading?: boolean;
-}> = ({ score, confidence, riskRating, online, loading }) => {
+  deals?: number;
+}> = ({ score, confidence, riskRating, online, loading, deals }) => {
   const size = rs.s(160);
   const sw = rs.s(14);
   const r = (size - sw) / 2;
@@ -976,7 +992,7 @@ const BayesianGauge: React.FC<{
   const fx = cx + r * Math.cos(fillAngle);
   const fy = cy - r * Math.sin(fillAngle);
 
-  const largeArc = clampedScore > 0.5 ? 1 : 0;
+  const largeArc = 0; // KV_STATS_UI: the fill is at most 180 degrees - never the large arc (1 drew it the long way round, clipped)
 
   // Color based on score
   const gc = clampedScore >= 0.85 ? '#22c55e'
@@ -990,7 +1006,7 @@ const BayesianGauge: React.FC<{
     reliable: '\u2713 Reliable',
     medium_risk: '\u26A0 Medium Risk',
     high_risk: '\uD83D\uDEA8 High Risk',
-    unknown: '? New User',
+    unknown: '🆕 New User',
   };
 
   const pctText = loading ? '...' : (clampedScore * 100).toFixed(0) + '%';
@@ -1021,19 +1037,20 @@ const BayesianGauge: React.FC<{
         {/* Center text overlay (RN Text, not SVG Text — avoids import conflict) */}
         <View style={{ position: 'absolute', top: rs.s(20), left: 0, right: 0, alignItems: 'center' }}>
           <Text style={{ fontSize: rs.font(32), fontWeight: '900', color: gc }}>{pctText}</Text>
-          <Text style={{ fontSize: rs.font(9), color: '#78716c', marginTop: rs.s(2) }}>Bayesian Trust</Text>
+          <Text style={{ fontSize: rs.font(11), color: '#78716c', marginTop: rs.s(2) }}>Trust score</Text>
         </View>
       </View>
       <Text style={{ fontSize: rs.font(13), fontWeight: 'bold', color: gc, marginTop: -rs.s(4) }}>
         {riskLabels[riskRating] || riskRating}
       </Text>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: rs.s(8), marginTop: rs.s(4) }}>
-        <Text style={{ fontSize: rs.font(9), color: '#a8a29e' }}>
-          Confidence: {(confidence * 100).toFixed(0)}%
+        <Text style={{ fontSize: rs.font(11), color: '#78716c' }}>
+          {/* KV_STATS_UI: plain words instead of "Confidence %" */}
+          {(deals || 0) < 3 ? 'Starting score - firms up after 3 deals' : 'Based on ' + (deals || 0) + ' deals'}
         </Text>
         <View style={{ width: rs.s(6), height: rs.s(6), borderRadius: rs.s(3), backgroundColor: online ? '#22c55e' : '#ef4444' }} />
         <Text style={{ fontSize: rs.font(9), color: online ? '#22c55e' : '#a8a29e' }}>
-          {online ? 'TownHall' : 'Offline'}
+          {online ? 'Village online' : 'Offline'}
         </Text>
       </View>
     </View>
@@ -1059,10 +1076,11 @@ const WalletOverview: React.FC<{
   onSwitchMode?: (mode: 'tutorial' | 'real') => void;
   activeMode?: 'tutorial' | 'real';
   balanceSompi?: bigint;
+  onNavigateSavings?: () => void; // KV_SAVINGS_UI
   // Stats from hook
   ds: ReturnType<typeof useDashboardStats>;
 }> = ({ balance, xp, onDeposit, onWithdraw, onSend, onPayNearby, onNavigateProfile, onNavigateNeighbor, onNavigateTxHistory, onNavigatePOBox,
-  onNavigatePhoneProof, onNavigateBalanceSheet, activeMode, onSwitchMode, balanceSompi = 0n, ds }) => {
+  onNavigatePhoneProof, onNavigateBalanceSheet, activeMode, onSwitchMode, balanceSompi = 0n, ds, onNavigateSavings }) => {
   const [collatOpen, setCollatOpen] = React.useState(false);
   const [collatRows, setCollatRows] = React.useState<{ agreementId: string; sompi: bigint; role: string; count: number }[]>([]);
   const loadCollat = React.useCallback(async () => {
@@ -1083,13 +1101,38 @@ const WalletOverview: React.FC<{
   }, []);
   const { formattedPrice, usdPerKas, loading: priceLoading, isStale } = useKaspaPrice({ autoStart: true });
   console.log('[WalletUI] render balanceSompi:', balanceSompi.toString());
-  const kasBalance = Number(balanceSompi) / 100_000_000;
+  const __kvTut = require('./kv_tutorial').kvIsTutorial(); // KV_TUTORIAL: practice coins on the dashboard
+  const __kvHi = { borderColor: '#D4AF37', borderWidth: 2, shadowColor: '#D4AF37', shadowOpacity: 0.6, shadowRadius: 6, shadowOffset: { width: 0, height: 0 } }; // KV_GUIDE: in Tutorial every action glows - tap it to learn it
+  // KV_GUIDE: the manual can "Practice it" / "Do it now" - it needs the real handlers and the mode switch
+  try { require('./kv_guide').kvRegisterGuideActions({
+    receive: onDeposit, send: onSend, 'practice-receive': onDeposit, 'practice-send': onSend, 'practice-deal': onNavigateNeighbor, 'practice-iou': () => onNavigateBalanceSheet?.(), 'practice-phoneproof': () => onNavigatePhoneProof?.(), paynearby: onPayNearby, profile: onNavigateProfile, store: onPayNearby,
+    history: () => onNavigateTxHistory?.(), agreement: onNavigateNeighbor, 'agreement-cancel': onNavigateNeighbor,
+    iou: () => onNavigateBalanceSheet?.(), phoneproof: () => onNavigatePhoneProof?.(),
+    bizstats: () => { (globalThis as any).__kvStatsOpen && (globalThis as any).__kvStatsOpen(); },
+    savings: onNavigateSavings, backup: onNavigateProfile, quantum: onNavigateProfile, retire: onNavigateProfile, anchor: onDeposit,
+  }, onSwitchMode); } catch {}
+  const kasBalance = __kvTut ? require('./kv_tutorial').kvPracticeBalance() /* KV_PRACTICE */ : Number(balanceSompi) / 100_000_000;
   const usdValue = kasBalance * usdPerKas;
+  const __sm = useStreamer();
+  const [showKvStats, setShowKvStats] = useState(false); // KV_STATS
+  useEffect(() => { try { require('./upload_queue').clearQueue().catch(() => {}); } catch {} }, []); // KV_ARWEAVE_RETIRED: drop uploads that can never land (stops the background retry loop)
+  useEffect(() => { (globalThis as any).__kvStatsOpen = () => setShowKvStats(true); return () => { if ((globalThis as any).__kvStatsOpen) (globalThis as any).__kvStatsOpen = undefined; }; }, []);
 
   return (
     <View style={walletStyles.container}>
-      {/* Sloth Poison Meter */}
-      <SlothPoisonBar />
+      {showKvStats ? (() => { const P = require('./kv_stats_panel').default; return <P visible={showKvStats} onClose={() => setShowKvStats(false)} />; })() : null}
+      {(() => { const { KvGuideModal } = require('./kv_guide'); return <KvGuideModal />; })()}{/* KV_GUIDE: the manual, openable from anywhere */}
+      {/* KV_ARWEAVE_RETIRED: the upload-queue meter tracked Arweave uploads only - retired with Arweave */}
+      {__kvTut ? (
+        <View style={{ backgroundColor: '#2b2410', borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, padding: 8, marginBottom: 8 }}>
+          <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: 'bold', textAlign: 'center' }}>🎓 TUTORIAL — practice coins. Nothing touches the chain.</Text>
+          <Text style={{ color: '#e9dfc0', fontSize: 11, textAlign: 'center', marginTop: 3 }}>Tap any button: it explains what it does before it runs. You don't have to finish anything - switch to Real Kaspa any time.</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 6, gap: 8 }}>
+            <TouchableOpacity onPress={() => require('./kv_guide').kvOpenGuide('concept')} style={{ backgroundColor: '#D4AF37', borderRadius: 6, paddingHorizontal: 10, paddingVertical: 5 }}><Text style={{ color: '#000', fontSize: 12, fontWeight: 'bold' }}>🏘 What is this wallet?</Text></TouchableOpacity>
+            <TouchableOpacity onPress={() => require('./kv_guide').kvOpenGuide()} style={{ borderColor: '#D4AF37', borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 5 }}><Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: 'bold' }}>📖 Guide</Text></TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
       {/* Price Card */}
       <Card style={walletStyles.priceCard}>
         <View style={walletStyles.priceRow}>
@@ -1105,22 +1148,26 @@ const WalletOverview: React.FC<{
       <Card style={walletStyles.balanceCard}>
         <Text style={walletStyles.balanceLabel}>Balance</Text>
         <Text style={walletStyles.balanceValue}>
-          {kasBalance.toFixed(4)} KASPA
+          {__sm ? STREAMER_BAL : kasBalance.toFixed(4) + ' KASPA'}
         </Text>
         {usdPerKas > 0 && (
-          <Text style={walletStyles.usdValue}>≈ ${usdValue.toFixed(2)} USD</Text>
+          <Text style={walletStyles.usdValue}>{__sm ? STREAMER_USD : '≈ $' + usdValue.toFixed(2) + ' USD'}</Text>
         )}
+        {/* KV_SAVINGS_UI: Savings vault tally (printed QRs not yet spent) */}
+        {!__kvTut ? (() => { const { KvSavingsTally } = require('./SavingsQRScreen'); return <KvSavingsTally style={{ marginTop: 6 }} hidden={!!__sm} onPress={onNavigateSavings} />; })() : null}
         <View style={walletStyles.xpRow}>
-          <Zap size={rs.s(14)} color={COLORS.amber600} />
+          {/* KV_PINK sweep: violet XP */}
+          <Zap size={rs.s(14)} color={'#a78bfa'} />
           <Text style={walletStyles.xpText}>{ds.loading ? '...' : ds.xp} XP</Text>
         </View>
       </Card>
+      {(() => { const { KvQuoteFull } = require('./kv_quotes'); return <KvQuoteFull />; })()}{/* KV_QUOTES: the full aphorism lives on the Dashboard */}
     
     {/* Action Buttons */}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 4 }}>
     <View style={[walletStyles.actions, { paddingHorizontal: 4 }]}>
       {/* DASH_PUBKEY_BTN */}
-      <TouchableOpacity style={[walletStyles.actionBtn, { borderRadius: 8 }]} onPress={async () => {
+      <TouchableOpacity style={[walletStyles.actionBtn, { borderRadius: 8 }, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('pubkey', async () => {
         try {
           const myPub = (await SecureStore.getItemAsync('kv_public_key'))
             || (await SecureStore.getItemAsync('kaspa_pubkey'))
@@ -1132,7 +1179,7 @@ const WalletOverview: React.FC<{
             Alert.alert('Not available', 'Your pubkey is not ready yet.');
           }
         } catch (e) { console.warn('[Dashboard][Pubkey] failed:', e); }
-      }}>
+      })}>
         <Text style={walletStyles.actionIcon}>🔑</Text>
         <Text style={walletStyles.actionLabel}>My Pubkey</Text>
       </TouchableOpacity>
@@ -1142,76 +1189,51 @@ const WalletOverview: React.FC<{
         const next = activeMode === 'tutorial' ? 'real' : 'tutorial';
         Alert.alert(
           next === 'real' ? 'Switch to Real Kaspa?' : 'Switch to Tutorial?',
-          next === 'real' ? 'Transactions will use REAL Kaspa (mainnet).' : 'Switch to Tutorial mode (testnet). Free tKAS.',
+          next === 'real' ? 'Transactions will use REAL Kaspa (mainnet).' : 'Practice mode: simulated coins, nothing touches the chain.',
           [{ text: 'Cancel', style: 'cancel' }, { text: next === 'real' ? 'Go Real' : 'Go Tutorial', onPress: () => onSwitchMode(next) }]
         );
       }}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={[walletStyles.actionLabel, { color: '#000' }]}>{activeMode === 'real' ? 'Real Kaspa' : 'Tutorial'}</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={async () => {
-        try {
-          const { probePayloadLimit } = require('./payload_publish');
-          const { _kvResolvePrivHex } = require('./proposal_share');
-          const pub = (await SecureStore.getItemAsync('kv_l1_pubkey')) || (await SecureStore.getItemAsync('kaspa_pubkey')) || (await SecureStore.getItemAsync('kv_public_key')) || '';
-          const addr = (await SecureStore.getItemAsync('kaspa_address')) || '';
-          const priv = await _kvResolvePrivHex();
-          if (!priv || !pub || !addr) { Alert.alert('Probe', 'Missing keys: priv=' + !!priv + ' pub=' + !!pub + ' addr=' + !!addr); return; }
-          Alert.alert('Probe', 'Running 4 test self-sends (500/1000/2000/5000B). Watch Metro.');
-          const res = await probePayloadLimit({ privateKeyHex: priv, pubkeyHex: pub, address: addr, network: 'testnet-10' });
-          Alert.alert('Probe done', res.map((r: any) => r.size + 'B: ' + (r.ok ? 'OK' : 'FAIL')).join('\n'));
-        } catch (e: any) { Alert.alert('Probe error', String((e && e.message) || e)); }
-      }}>
-        <Text style={walletStyles.actionIcon}>{'\u{1F9EA}'}</Text>
-        <Text style={walletStyles.actionLabel}>DEV Probe</Text>
+      
+      
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('bizstats', () => { (globalThis as any).__kvStatsOpen && (globalThis as any).__kvStatsOpen(); })}>{/* KV_STATS */}
+        <Text style={walletStyles.actionIcon}>📊</Text>
+        <Text style={walletStyles.actionLabel}>Stats</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={async () => {
-        try {
-          const { fetchRecords, verifyRecord } = require('./kaspa_payload');
-          const addr = (await SecureStore.getItemAsync('kaspa_address')) || '';
-          if (!addr) { Alert.alert('Read', 'No address'); return; }
-          const recs = await fetchRecords(addr, 'testnet-10', 50);
-          console.log('[KVRead] records found:', recs.length);
-          let okCount = 0;
-          for (const r of recs) {
-            const v = verifyRecord(r.record);
-            if (v) okCount++;
-            console.log('[KVRead]', r.txid.slice(0, 12), '| kind:', r.record.k, '| sig:', v ? 'VALID' : 'INVALID', '| t:', r.record.t, '| d:', JSON.stringify(r.record.d).slice(0, 80));
-          }
-          Alert.alert('Read done', recs.length + ' KVP1 records on-chain\n' + okCount + ' signatures VALID\n' + (recs.length - okCount) + ' invalid');
-        } catch (e: any) { console.warn('[KVRead] error:', e); Alert.alert('Read error', String((e && e.message) || e)); }
-      }}>
-        <Text style={walletStyles.actionIcon}>{'\u{1F4D6}'}</Text>
-        <Text style={walletStyles.actionLabel}>DEV Read</Text>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvOpenGuide()}>{/* KV_GUIDE */}
+        <Text style={walletStyles.actionIcon}>📖</Text>
+        <Text style={walletStyles.actionLabel}>Guide</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onDeposit}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('receive', onDeposit)}>
         <Text style={walletStyles.actionIcon}>⬇️</Text>
         <Text style={walletStyles.actionLabel}>Receive</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onSend}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('send', onSend)}>
         <Text style={walletStyles.actionIcon}>📤</Text>
         <Text style={walletStyles.actionLabel}>Send</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onPayNearby}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('paynearby', onPayNearby)}>
         <Text style={walletStyles.actionIcon}>📡</Text>
         <Text style={walletStyles.actionLabel}>Pay Nearby</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onNavigateProfile}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('profile', onNavigateProfile)}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Profile</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => onNavigateTxHistory?.()}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('history', () => onNavigateTxHistory?.())}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>History</Text>
       </TouchableOpacity>
       
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => {
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('buy', () => {
         require('react-native').Linking.openURL('https://www.kraken.com/prices/kaspa');
-      }}>
+      })}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Buy Kaspa</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => {
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => {
         require('react-native').Alert.alert(
           'Cash Out to USD',
           '1. Send KAS to your Kraken account\n2. Sell KAS for USD on Kraken\n3. Withdraw USD to your bank\n\nDa Village never holds your funds.',
@@ -1225,49 +1247,50 @@ const WalletOverview: React.FC<{
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Cash Out</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => { console.log('[PP] pressed', !!onNavigatePhoneProof); onNavigatePhoneProof?.(); }}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('phoneproof', () => { console.log('[PP] pressed', !!onNavigatePhoneProof); onNavigatePhoneProof?.(); })}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Phone Proof</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={onNavigateNeighbor}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('agreement', onNavigateNeighbor)}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
         <Text style={walletStyles.actionLabel}>Agreement</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={walletStyles.actionBtn} onPress={() => onNavigateBalanceSheet?.()}>
+      <TouchableOpacity style={[walletStyles.actionBtn, __kvTut ? __kvHi : null]} onPress={() => require('./kv_guide').kvExplainThen('iou', () => onNavigateBalanceSheet?.())}>
         <Text style={walletStyles.actionIcon}>{' '}</Text>
-        <Text style={walletStyles.actionLabel}>Balance Sheet</Text>
+        <Text style={walletStyles.actionLabel}>Village Tab</Text>
       </TouchableOpacity>
     </View>
     </ScrollView>
-    
 
+    {/* KV_FIRST_RUN: set-up checklist until the four steps are done (local checks only) */}
+    {!__kvTut ? (() => { const { FirstRunChecklist } = require('./kv_first_run'); return <FirstRunChecklist onProfile={onNavigateProfile} onReceive={onDeposit} />; })() : null}
 
     {/* Financial Summary — UTXO ledger tagged breakdown */}
     <Card variant="green" style={walletStyles.statsCard}>
       <Text style={walletStyles.statsTitle}>
-        {ds.loading ? 'Loading Financial Summary…' : 'Financial Summary'}
+        {ds.loading ? 'Loading your money…' : 'Your money'}
       </Text>
       <View style={{ marginTop: 8 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Total On-Chain</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('All your KAS', 'Everything you hold on the Kaspa chain: free coins, coins locked in deals and coins set aside for IOUs.')}>All your KAS ⓘ</Text>
           <Text style={{ color: "#D4AF37", fontSize: 13, fontWeight: "bold" }}>{(Number(ds.totalBalanceSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <TouchableOpacity onPress={() => { loadCollat(); setCollatOpen(true); }} style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Collateral (FROST) ⓘ</Text>
+          <Text style={{ color: "#888", fontSize: 13 }}>Locked in deals ⓘ</Text>
           <Text style={{ color: "#E67E22", fontSize: 13 }}>{((Number(ds.totalBalanceSompi || 0) - Number(ds.spendableBalanceSompi || 0)) / 1e8).toFixed(4)} KASPA</Text>
         </TouchableOpacity>
         <Modal visible={collatOpen} transparent animationType="fade" onRequestClose={() => setCollatOpen(false)}>
           <TouchableOpacity activeOpacity={1} onPress={() => setCollatOpen(false)} style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "center", padding: 20 }}>
             <TouchableOpacity activeOpacity={1} onPress={() => {}} style={{ backgroundColor: "#1a1a1a", borderRadius: 12, padding: 16, borderWidth: 1, borderColor: "#E67E22" }}>
-              <Text style={{ color: "#E67E22", fontSize: 16, fontWeight: "bold", marginBottom: 4 }}>Locked Collateral</Text>
+              <Text style={{ color: "#E67E22", fontSize: 16, fontWeight: "bold", marginBottom: 4 }}>Locked in deals</Text>
               <Text style={{ color: "#888", fontSize: 12, marginBottom: 12 }}>{(collatRows.reduce((a, r) => a + Number(r.sompi), 0) / 1e8).toFixed(4)} KASPA across {collatRows.length} agreement{collatRows.length === 1 ? "" : "s"}</Text>
               <ScrollView style={{ maxHeight: 320 }}>
                 {collatRows.length === 0 ? (
-                  <Text style={{ color: "#666", fontSize: 13, paddingVertical: 12 }}>No tagged collateral in local ledger.</Text>
+                  <Text style={{ color: "#666", fontSize: 13, paddingVertical: 12 }}>Nothing locked in deals right now. Money you put into a deal's agreement shows here until the deal pays out or is refunded.</Text>
                 ) : collatRows.map((r) => (
                   <TouchableOpacity key={r.agreementId} onPress={() => { Clipboard.setStringAsync(r.agreementId); Alert.alert("Copied", r.agreementId); }} style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#333" }}>
                     <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                      <Text style={{ color: "#D4AF37", fontSize: 13, fontWeight: "bold" }}>{(Number(r.sompi) / 1e8).toFixed(4)} KAS</Text>
+                      <Text style={{ color: "#D4AF37", fontSize: 13, fontWeight: "bold" }}>{isStreamer() ? STREAMER_BAL : (Number(r.sompi) / 1e8).toFixed(4) + ' KAS'}</Text>
                       <Text style={{ color: "#888", fontSize: 11 }}>{r.role} · {r.count} UTXO{r.count === 1 ? "" : "s"}</Text>
                     </View>
                     <Text style={{ color: "#aaa", fontSize: 11, marginTop: 2 }} numberOfLines={1}>{r.agreementId}</Text>
@@ -1282,51 +1305,51 @@ const WalletOverview: React.FC<{
           </TouchableOpacity>
         </Modal>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>IOU-Backed UTXOs</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Set aside for IOUs', "Coins held back for IOUs you wrote. They never leave your wallet; they are held so you can't spend money you promised, and freed when you pay or cancel.")}>Set aside for IOUs ⓘ</Text>
           <Text style={{ color: "#E67E22", fontSize: 13 }}>{(Number(ds.iouAllocatedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>IOUs You Owe (net)</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('You owe (IOUs)', 'What you still owe on IOUs, after subtracting what those same people owe you.')}>You owe (IOUs) ⓘ</Text>
           <Text style={{ color: "#E74C3C", fontSize: 13 }}>{(Number(ds.iousOwedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         {ds.pendingProposals > 0 && (
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Pending Proposals</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Deals waiting to start', 'Deals created but not yet accepted by the other person.')}>Deals waiting to start ⓘ</Text>
           <Text style={{ color: "#F59E0B", fontSize: 13, fontWeight: "bold" }}>{ds.pendingProposals}</Text>
         </View>
         )}
         {ds.acceptedProposals > 0 && (
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Active Agreements</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Deals in progress', 'Deals both sides accepted that are not finished yet.')}>Deals in progress ⓘ</Text>
           <Text style={{ color: "#10B981", fontSize: 13, fontWeight: "bold" }}>{ds.acceptedProposals}</Text>
         </View>
         )}
         <View style={{ height: 1, backgroundColor: "#333", marginVertical: 8 }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 14, fontWeight: "bold" }}>Spendable (free UTXOs)</Text>
+          <Text style={{ color: "#888", fontSize: 14, fontWeight: "bold" }} onPress={() => Alert.alert('Free to spend', 'All your KAS minus what is locked in deals and what you owe on IOUs. This is what you can safely send.')}>Free to spend ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 14, fontWeight: "bold" }}>{((Number(ds.spendableBalanceSompi || 0) - Number(ds.iousOwedSompi || 0)) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ height: 1, backgroundColor: "#333", marginVertical: 8 }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>IOUs Owed to You</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('Owed to you (IOUs)', 'What other people promised to pay you on IOUs you accepted.')}>Owed to you (IOUs) ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.iousOwedToYouSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Agreement Returns</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert("Coming back from deals", "Your own deposits that come back to you when your deals finish.")}>Coming back from deals ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.agreementReturnsSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ height: 1, backgroundColor: "#333", marginVertical: 8 }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#D4AF37", fontSize: 14, fontWeight: "bold" }}>Potential Balance</Text>
+          <Text style={{ color: "#D4AF37", fontSize: 14, fontWeight: "bold" }} onPress={() => Alert.alert("If everything comes back", "All your KAS, plus what people owe you on IOUs, plus your deposits coming back from deals. Not yours to spend until it actually arrives.")}>If everything comes back ⓘ</Text>
           <Text style={{ color: "#D4AF37", fontSize: 14, fontWeight: "bold" }}>{((Number(ds.totalBalanceSompi) + Number(ds.iousOwedToYouSompi) + Number(ds.agreementReturnsSompi)) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ height: 1, backgroundColor: "#555", marginVertical: 8 }} />
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Total Sent ({ds.sendCount})</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert("Sent from this app", "Payments you sent with this app on this phone. For every payment in and out, open History.")}>Sent from this app ({ds.sendCount}) ⓘ</Text>
           <Text style={{ color: "#E74C3C", fontSize: 13 }}>-{(Number(ds.totalSentSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
-          <Text style={{ color: "#888", fontSize: 13 }}>Total Received ({ds.receiveCount})</Text>
+          <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert("Received (logged here)", "Payments this app logged on this phone. Money arriving at your hidden addresses is in your balance and in History even when it is not counted here.")}>Received, logged here ({ds.receiveCount}) ⓘ</Text>
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.totalReceivedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
       </View>
@@ -1344,6 +1367,7 @@ const WalletOverview: React.FC<{
         riskRating={ds.townhallRiskRating}
         online={ds.townhallOnline}
         loading={ds.loading}
+        deals={(ds.agreementsCompleted || 0) + (ds.deadlocks || 0)}
       />
       {/* Enhanced Bayesian factor badges */}
       {ds.enhancedFactors && !ds.loading && (
@@ -1368,62 +1392,50 @@ const WalletOverview: React.FC<{
           )}
         </View>
       )}
-      <View style={walletStyles.statsRow}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.xp >= 2000 ? "Archon" : ds.xp >= 1000 ? "Sentinel" : ds.xp >= 500 ? "Custodian" : ds.xp >= 200 ? "Verified" : "Base"}</Text>
-          <Text style={walletStyles.statLabel}>Tier</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.xp}</Text>
-          <Text style={walletStyles.statLabel}>XP</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.agreementsCompleted > 0 ? (ds.pComplete >= 0.9 ? "Low" : ds.pComplete >= 0.7 ? "Med" : "High") : "Unknown"}</Text>
-          <Text style={walletStyles.statLabel}>Risk Rating</Text>
-        </View>
-      </View>
-      <View style={[walletStyles.statsRow, { marginTop: 8 }]}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.agreementsCompleted}</Text>
-          <Text style={walletStyles.statLabel}>Completed</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.deadlocks}</Text>
-          <Text style={walletStyles.statLabel}>Deadlocks</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.agreementsCompleted > 0 ? (ds.pComplete * 100).toFixed(1) + '%' : 'N/A'}</Text>
-          <Text style={walletStyles.statLabel}>P(Complete)</Text>
-        </View>
-      </View>
-      <View style={[walletStyles.statsRow, { marginTop: 8 }]}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.storefronts}</Text>
-          <Text style={walletStyles.statLabel}>Storefronts</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{(ds.totalVolumeSompi / 1e8).toFixed(2)}</Text>
-          <Text style={walletStyles.statLabel}>Volume (KAS)</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={[walletStyles.statValue, ds.isSnailPoison ? { color: COLORS.red600 } : {}]}>{ds.isSnailPoison ? "Yes" : "No"}</Text>
-          <Text style={walletStyles.statLabel}>Snail Poison</Text>
-        </View>
-      </View>
-      <View style={[walletStyles.statsRow, { marginTop: 8 }]}>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.sendCount}</Text>
-          <Text style={walletStyles.statLabel}>Sends</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.receiveCount}</Text>
-          <Text style={walletStyles.statLabel}>Receives</Text>
-        </View>
-        <View style={walletStyles.statItem}>
-          <Text style={walletStyles.statValue}>{ds.sendCount + ds.receiveCount}</Text>
-          <Text style={walletStyles.statLabel}>Total TXs</Text>
-        </View>
-      </View>
+      {/* KV_STATS_UI: one plain sentence, then what others see, then your activity. Tap any number for what it means. */}
+      {!ds.loading && (() => {
+        const _deals = (ds.agreementsCompleted || 0) + (ds.deadlocks || 0);
+        const _rate = _deals > 0 ? Math.round(ds.pComplete * 100) + '%' : '-';
+        const _risk = ds.agreementsCompleted > 0 ? (ds.pComplete >= 0.9 ? 'Low' : ds.pComplete >= 0.7 ? 'Medium' : 'High') : 'Unknown';
+        const _level = ds.xp >= 2000 ? 'Archon' : ds.xp >= 1000 ? 'Sentinel' : ds.xp >= 500 ? 'Custodian' : ds.xp >= 200 ? 'Verified' : 'Base';
+        const _next = ds.xp >= 2000 ? '' : ds.xp >= 1000 ? 'Archon at 2000 XP' : ds.xp >= 500 ? 'Sentinel at 1000 XP' : ds.xp >= 200 ? 'Custodian at 500 XP' : 'Verified at 200 XP';
+        const _head = _deals === 0 ? 'No deals yet. Your first finished deal starts your record.'
+          : ds.isSnailPoison ? 'Fewer than half your deals finished - slow mode is on.'
+          : (ds.agreementsCompleted + ' deal' + (ds.agreementsCompleted === 1 ? '' : 's') + ' finished' + (ds.deadlocks ? ', ' + ds.deadlocks + ' unresolved.' : ', none unresolved.') + (_deals < 3 ? ' Your score firms up after 3 deals.' : ''));
+        const _info = (t: string, m: string) => Alert.alert(t, m);
+        const Tile = ({ v, l, info, color }: { v: string; l: string; info: string; color?: string }) => (
+          <TouchableOpacity style={walletStyles.statItem} onPress={() => _info(l, info)}>
+            <Text style={[walletStyles.statValue, color ? { color } : {}]} numberOfLines={1} adjustsFontSizeToFit>{v}</Text>
+            <Text style={[walletStyles.statLabel, { fontSize: rs.font(11), textAlign: 'center' }]} numberOfLines={2}>{l + ' ⓘ'}</Text>
+          </TouchableOpacity>
+        );
+        return (
+          <View>
+            <Text style={{ fontSize: rs.font(13), color: '#1c1917', textAlign: 'center', marginBottom: rs.s(10), fontWeight: '600' }}>{_head}</Text>
+            {ds.isSnailPoison ? (
+              <TouchableOpacity onPress={() => _info('Slow mode (Snail Poison)', 'Slow mode protects the village from people who start deals and walk away.\n\nWhat causes it: after 3 or more deals, fewer than half finished.\n\nWhat it does: opening the Mailbox, Workspace, games, apps, Town Hall or a NEW agreement makes you wait first - 1 minute plus 1 per unresolved deal, up to 10. Each screen then stays open for 30 minutes.\n\nYour money is never slowed: balance, send, receive, existing deals and vaults always open instantly.\n\nHow it ends: finish deals cleanly. It lifts by itself once over half your deals finish.')}
+                style={{ backgroundColor: '#fef2f2', borderColor: '#dc2626', borderWidth: 1, borderRadius: 10, padding: rs.s(10), marginBottom: rs.s(10) }}>
+                <Text style={{ color: '#991b1b', fontWeight: 'bold', fontSize: rs.font(13) }}>🐌 Slow mode is on ⓘ</Text>
+                <Text style={{ color: '#991b1b', fontSize: rs.font(12), marginTop: 2 }}>{(() => { try { return require('./snail_rule').trustFromStats({ xp: ds.xp, successes: ds.agreementsCompleted, deadlocks: ds.deadlocks }).reason; } catch { return ''; } })()}</Text>
+              </TouchableOpacity>
+            ) : null}
+            <Text style={{ fontSize: rs.font(11), fontWeight: 'bold', color: '#15803d', letterSpacing: 1, marginBottom: 4 }}>WHAT OTHERS SEE</Text>
+            <View style={walletStyles.statsRow}>
+              <Tile v={String(ds.agreementsCompleted)} l="Finished" info="Deals you completed and paid out." />
+              <Tile v={String(ds.deadlocks)} l="Unresolved" color={ds.deadlocks ? COLORS.red600 : undefined} info="Deals where the money stayed locked because the two sides never both approved a release. Fewer is better." />
+              <Tile v={_rate} l="Finish rate" info="Your finished deals out of all your deals, adjusted so one lucky deal can't read as 100%: (finished + 1) / (all deals + 2). That's why 4 of 4 shows 83%." />
+              <Tile v={_risk} l="Risk" color={_risk === 'High' ? COLORS.red600 : undefined} info="Low = 90%+ finish rate. Medium = 70-90%. High = under 70%. Unknown until your first finished deal." />
+            </View>
+            <Text style={{ fontSize: rs.font(11), fontWeight: 'bold', color: '#15803d', letterSpacing: 1, marginTop: rs.s(12), marginBottom: 4 }}>YOUR ACTIVITY</Text>
+            <View style={walletStyles.statsRow}>
+              <Tile v={(ds.totalVolumeSompi / 1e8).toFixed(2)} l="Volume (KAS)" info="Total KAS that went through your deals." />
+              <Tile v={String(ds.xp)} l="XP" info="Experience points from finished deals and village activity." />
+              <Tile v={_level} l="Level" info={'Levels: Base, Verified (200 XP), Custodian (500), Sentinel (1000), Archon (2000).' + (_next ? '\n\nNext: ' + _next + '.' : '')} />
+              <Tile v={String(ds.storefronts)} l="Stores" info="Storefronts you run in the village." />
+            </View>
+          </View>
+        );
+      })()}
     </Card>
     </View>
   );
@@ -1528,6 +1540,7 @@ const walletStyles = StyleSheet.create({
   },
   statItem: {
     alignItems: 'center',
+    flex: 1, // KV_STATS_UI: even columns
   },
   statValue: {
     fontSize: rs.font(18),
@@ -1572,6 +1585,7 @@ interface DashboardProps {
   activeMode?: 'tutorial' | 'real';
   onSwitchMode?: (mode: 'tutorial' | 'real') => void;
   balanceSompi?: bigint;
+  onNavigateSavings?: () => void; // KV_SAVINGS_UI
 }
 
 
@@ -1599,6 +1613,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   activeMode = 'tutorial',
   onSwitchMode,
   balanceSompi = 0n,
+  onNavigateSavings,
 }) => {
 
   const [activeTab, setActiveTab] = useState<'wallet' | 'mailbox' | 'workspace' | 'bathroom'>('wallet');
@@ -1650,7 +1665,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           apartment={user.apartment}
           isSnailMode={isSnailMode}
           isEliteMode={isEliteMode}
-          network={activeMode === 'real' ? 'mainnet' : 'testnet-10'}
+          network={activeMode === 'real' ? 'mainnet' : require('./kv_net').KV_NET}
           activeMode={activeMode}
           onSwitchMode={onSwitchMode}
         />
@@ -1682,6 +1697,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               onNavigateNeighbor={onNavigateNeighbor}
               onNavigateTxHistory={onNavigateTxHistory}
               onNavigatePOBox={onNavigatePOBox}
+              onNavigateSavings={onNavigateSavings}
               onNavigatePhoneProof={onNavigatePhoneProof}
               onNavigateBalanceSheet={onNavigateBalanceSheet}
               onPayNearby={() => onNavigatePayNearby?.()}
@@ -1694,7 +1710,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {ds.kvScanning ? <Text style={{ fontSize: 12, color: '#A89880' }}>Reading the chain...</Text> : null}
               {ds.kvScan && ds.kvScan.error ? <Text style={{ fontSize: 12, color: '#A89880' }}>Unavailable right now.</Text> : null}
               {ds.kvScan && !ds.kvScan.error && ds.kvScan.total === 0 ? (
-                <Text style={{ fontSize: 12, color: '#A89880' }}>No escrow history on-chain yet.</Text>
+                <Text style={{ fontSize: 12, color: '#A89880' }}>No agreement history on-chain yet.</Text>
               ) : null}
               {ds.kvScan && !ds.kvScan.error && ds.kvScan.total > 0 ? (
                 <View>

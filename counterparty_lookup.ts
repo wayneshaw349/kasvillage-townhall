@@ -115,7 +115,7 @@ const SNAIL_MODE_DELAY_PER_DEADLOCK = 30_000;
 const SNAIL_MODE_MAX_DELAY_MS = 240_000;
 
 const XP_INCUBATOR = 500;
-const XP_ELITE = 5000;
+const XP_ELITE = 2000; // KV_XP_ONE_LADDER: passport = Archon
 
 // BAYESIAN COMPUTATION
 export function computePComplete(successes: number, deadlocks: number): number {
@@ -418,6 +418,7 @@ export async function lookupCounterparty(
     const params = new URLSearchParams();
     if (options.includeHistory) params.set('include_history', 'true');
     if (options.includeProof) params.set('include_proof', 'true');
+    params.set('network', require('./kv_vault_active').kvActiveNet()); // KV_RELAY_NET: proofs are per-network
     
     const url = endpoint
       ? `${TOWNHALL_API}/api/counterparty/${pubkey}/${endpoint}?${params.toString()}`
@@ -681,7 +682,8 @@ export function getProofStatusLabel(proof: StatsProof | undefined): string {
   if (!proof) return '❓ Unverified';
   if (!isProofFresh(proof)) return '⏰ Stale Proof';
   if (proof.proofType.includes('Mock')) return '🧪 Mock Proof';
-  return '✓ ZK Verified';
+  if (proof.proofType.startsWith('Hash')) return '⚠️ Unproven (hash only)';
+  return '✓ SNARK-bound'; // numbers are public inputs; anyone can verify at /api/verify/stats-check
 }
 
 export function getProofStatusColor(proof: StatsProof | undefined): string {
@@ -698,7 +700,7 @@ export function getRiskLabel(rating: RiskRating): string {
     reliable: '✓ Reliable',
     medium_risk: '⚠ Medium Risk',
     high_risk: '🚨 High Risk',
-    unknown: '? Unknown',
+    unknown: '❔ Unknown',
   };
   return labels[rating];
 }

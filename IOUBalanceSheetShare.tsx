@@ -48,7 +48,7 @@ import { type KaspaNetwork } from './KaspaClient';
 // Arweave
 import { allocateForIOU, releaseIOU, getSpendableUtxos, syncLedger , releaseOrphanIOUs } from './utxo_ledger';
 import { sendKaspaViaRest } from './kaspa_rest_tx';
-import { createProposal, decodeProposal, verifyProposal, acceptProposal, shareProposal, shareAcceptance, decodeAcceptance, verifyAcceptance } from './proposal_share';
+import { createProposal, decodeProposal, verifyProposal, acceptProposal, shareProposal, shareAcceptance, decodeAcceptance, verifyAcceptance, isValidProposalAmount } from './proposal_share';
 import { uploadToTurbo, uploadToIrys, type IrysUploadResult } from './arweave_upload';
 import { type ArweaveTag } from './arweave_module';
 
@@ -228,10 +228,28 @@ function mapStatus(s: SignedIOU['status']): CoinStatus {
 
 async function _kvResolvePrivHex(): Promise<string | null> {
   const isHex = (v: string | null): v is string => !!v && /^[0-9a-fA-F]{64}$/.test(v.trim());
+  // KV_IOU_KEYCHECK: a resolved key is only returned if it derives the stored public key.
+  // (The envelope keystream below may not match how the envelope was written; a wrong key
+  // would otherwise sign IOUs that nobody can verify.)
+  const _storedPubs: string[] = [];
+  for (const k of ['kv_public_key', 'kaspa_pubkey', 'kv_l1_pubkey', 'public_key', 'kaspa_public_key']) {
+    try { const v = await SecureStore.getItemAsync(k); if (v && v.trim()) _storedPubs.push(v.trim().toLowerCase().replace(/^0x/, '')); } catch {}
+  }
+  const _xo = (pk: string) => (pk.length === 66 ? pk.slice(2) : pk);
+  const matchesStored = (privHex: string): boolean => {
+    try {
+      const pub = bytesToHex(secp256k1.getPublicKey(hexToBytes(privHex.trim()), true)).toLowerCase();
+      return _storedPubs.some(sp => sp === pub || (sp.length === 64 && sp === _xo(pub)));
+    } catch { return false; }
+  };
+  if (_storedPubs.length === 0) { console.warn('[KVKey] no stored public key to validate against'); return null; }
   // 1) plain-hex candidates
   for (const k of ['kv_private_key', 'kasvillage_private_key', 'kv_l1_privkey']) {
     const v = await SecureStore.getItemAsync(k);
-    if (isHex(v)) { console.log('[KVKey] using plain key:', k); return v.trim(); }
+    if (isHex(v)) {
+      if (matchesStored(v)) { console.log('[KVKey] using plain key:', k); return v.trim(); }
+      console.warn('[KVKey] plain key', k, 'does not match stored pubkey - skipped');
+    }
   }
   // 2) encrypted envelope (JSON { privateKeyEnc }) XOR scheme from avatar_arweave_upload
   try {
@@ -249,7 +267,8 @@ async function _kvResolvePrivHex(): Promise<string | null> {
         out.push((eb ^ kb).toString(16).padStart(2, '0'));
       }
       const hex = out.join('');
-      if (isHex(hex)) { console.log('[KVKey] using decrypted envelope'); return hex; }
+      if (isHex(hex) && matchesStored(hex)) { console.log('[KVKey] using decrypted envelope'); return hex; }
+      if (isHex(hex)) console.warn('[KVKey] decrypted envelope does not match stored pubkey - rejected');
     }
   } catch (e) { console.warn('[KVKey] envelope decrypt failed:', e); }
   console.warn('[KVKey] no valid private key found');
@@ -486,6 +505,25 @@ export async function getWalletState(address: string): Promise<WalletState> {
 // ============================================================================
 
 function computeIOUHash(iou: Partial<SignedIOU>): Uint8Array {
+  // KV_IOU_CREATEDAT: createdAt drives the countersign window, so it must be signed or
+  // anyone relaying the IOU could refresh it. IOUs carrying createdAt hash as V3 (V2 fields
+  // + createdAt). Legacy IOUs without createdAt keep the exact V2 hash.
+  if (typeof iou.createdAt === 'number') {
+    const canonicalV3 = JSON.stringify({
+      id: iou.id,
+      version: iou.version,
+      issuerPubkey: iou.issuerPubkey,
+      recipientPubkey: iou.recipientPubkey,
+      amountSompi: iou.amountSompi,
+      description: iou.description,
+      frostAgreementId: iou.frostAgreementId,
+      frostTxId: iou.frostTxId,
+      createdAtDaa: iou.createdAtDaa,
+      backedByBatches: iou.backedByBatches,
+      createdAt: iou.createdAt,
+    });
+    return sha256(new TextEncoder().encode('KV_IOU_V3:' + canonicalV3));
+  }
   const canonical = JSON.stringify({
     id: iou.id,
     version: iou.version,
@@ -588,6 +626,40 @@ function resolveRecipientAddress(ledger: IOULedger, recipientPubkey: string): st
   return null;
 }
 
+
+// AUDIT pass 3 (KV_IOU_PAY_ONCE): one shared Pay & Settle path. A per-IOU in-flight guard
+// stops double taps; a persisted "paying" marker (with the predicted txid) stops a retry from
+// paying twice after an ambiguous submit; closed IOUs can't be paid; the IOU's own lock is
+// excluded from the balance floor; the send goes through the simulation/confirm sheet.
+const _iouPaying = new Set<string>();
+async function kvPayIOU(nonce: string, amountStr: string, counterAddr: string, removePropIOU: (n: string) => Promise<void>): Promise<{ ok: boolean; txId?: string; error?: string }> {
+  if (_iouPaying.has(nonce)) return { ok: false, error: 'This IOU is already being paid.' };
+  _iouPaying.add(nonce);
+  const AS = require('@react-native-async-storage/async-storage').default;
+  const mk = 'kv_iou_paying_' + nonce;
+  try {
+    if (!isValidProposalAmount(amountStr)) return { ok: false, error: 'Invalid settle amount (must be at least 600 sompi) - nothing sent' };
+    if (await require('./proposal_share').kvIsClosedIOU(nonce)) return { ok: false, error: 'This IOU was already settled or cancelled.' };
+    const prior = await AS.getItem(mk);
+    if (prior) return { ok: false, error: 'A payment for this IOU may already be on chain (tx ' + String(prior).slice(0, 16) + '…). Check the explorer before paying again.' };
+    const amt = BigInt(amountStr);
+    const network = await currentNetwork();
+    const creds = await getWalletCredentials();
+    if (!creds) return { ok: false, error: 'Wallet not initialized' };
+    await AS.setItem(mk, 'pending');
+    const r: any = await sendKaspaViaRest({ preview: 'You - settle IOU', senderAddress: creds.address, privateKeyHex: creds.privkey, recipientAddress: counterAddr, amountSompi: amt, network, payload: _p2hex('KV-IOU-SETTLE:prop_' + nonce), settlingIouId: 'prop_' + nonce } as any);
+    if (!r || !r.success) {
+      if (/may still land/.test(String(r?.error || ''))) await AS.setItem(mk, String(r?.error || 'unknown').replace(/^.*check tx /, '').slice(0, 20));
+      else await AS.removeItem(mk);
+      return { ok: false, error: r?.error || 'Send failed' };
+    }
+    try { await require('./proposal_share').kvMarkClosedIOU(nonce); } catch {}
+    try { await releaseIOU('prop_' + nonce); } catch {}
+    await removePropIOU(nonce);
+    await AS.setItem(mk, String(r.txId || 'sent'));
+    return { ok: true, txId: r.txId };
+  } finally { _iouPaying.delete(nonce); }
+}
 async function currentNetwork(): Promise<'mainnet' | 'testnet-10'> {
   try {
     const n = await SecureStore.getItemAsync(KEYS.NETWORK);
@@ -612,8 +684,9 @@ export async function settleIOUBySend(iou: SignedIOU): Promise<{ success: boolea
   const recipientAddress = resolveRecipientAddress(ledger, iou.recipientPubkey);
   if (!recipientAddress) return { success: false, error: 'Recipient address unknown' };
 
+  if (!isValidProposalAmount(iou.amountSompi)) return { success: false, error: 'Invalid settle amount (must be at least 600 sompi) - nothing sent' }; // KV_IOU_AMOUNT_GUARD
   const network = await currentNetwork();
-  const result = await sendKaspaViaRest({
+  const result = await sendKaspaViaRest({ preview: 'You - settle IOU', /* KV_TX_SIM */
     senderAddress: creds.address,
     privateKeyHex: creds.privkey,
     recipientAddress,
@@ -792,9 +865,18 @@ export async function countersignIOU(iou: SignedIOU, uploadToArweave: boolean = 
   if (!creds) return { error: 'Wallet not initialized' };
   
   if (iou.recipientPubkey !== creds.pubkey) return { error: 'Not the recipient' };
+  // KV_IOU_CREATEDAT: the window needs a signed createdAt; an IOU without one cannot be timed.
+  if (typeof iou.createdAt !== 'number') return { error: 'IOU has no signed creation time (old format). Ask the issuer to reissue.' };
   if (!verifyIOUSignature(iou, iou.issuerSignature, iou.issuerPubkey)) return { error: 'Invalid issuer signature' };
   if (iou.createdAt && Date.now() - iou.createdAt > IOU_COUNTERSIGN_WINDOW_MS) {
     return { error: 'IOU expired (countersign window elapsed). Ask the issuer to reissue.' };
+  }
+  // KV_IOU_DEDUPE: countersigning the same IOU twice must not double-count it.
+  {
+    const _ledgers0 = await loadLedgers();
+    const _l0 = _ledgers0.find(l => l.frostAgreementId === iou.frostAgreementId);
+    const _dup = _l0 ? _l0.ious.find(x => x.id === iou.id) : undefined;
+    if (_dup) { console.log('[IOU] already countersigned, not re-adding:', iou.id); await removePendingIOU(iou.id); return _dup; }
   }
   
   const signed: SignedIOU = {
@@ -814,7 +896,7 @@ export async function countersignIOU(iou: SignedIOU, uploadToArweave: boolean = 
   
   const ledgers = await loadLedgers();
   const ledger = ledgers.find(l => l.frostAgreementId === iou.frostAgreementId);
-  if (ledger) {
+  if (ledger && !ledger.ious.some(x => x.id === signed.id)) { // KV_IOU_DEDUPE
     ledger.ious.push(signed);
     const amt = BigInt(iou.amountSompi);
     const net = BigInt(ledger.netPositionSompi);
@@ -990,6 +1072,7 @@ export async function registerBluetoothPeer(pubkey: string, deviceId: string): P
 }
 
 async function sendViaTailscale(pubkey: string, payload: string): Promise<boolean> {
+  if (pubkey !== null) return false; /* KV_NO_LAN_TS: removed - share the IOU file instead */
   const peers = await loadPeers(KEYS.TAILSCALE_PEERS);
   const peer = peers.get(pubkey);
   if (!peer || Date.now() - peer.lastSeen > 5 * 60 * 1000) return false;
@@ -1016,12 +1099,13 @@ async function sendViaTailscale(pubkey: string, payload: string): Promise<boolea
 }
 
 async function sendViaBluetooth(pubkey: string, payload: string): Promise<boolean> {
+  if (pubkey !== null) return false; /* KV_NO_BLE_IOU: Bluetooth removed */
   const peers = await loadPeers(KEYS.BLUETOOTH_PEERS);
   const peer = peers.get(pubkey);
   if (!peer) return false;
   
   try {
-    const { BleManager } = await import('react-native-ble-plx');
+    const { BleManager } = (null as any); /* KV_NO_BLE_IMP */
     const manager = new BleManager();
     const device = await manager.connectToDevice(peer.endpoint, { timeout: 5000 });
     await device.discoverAllServicesAndCharacteristics();
@@ -1052,6 +1136,7 @@ async function sendViaBluetooth(pubkey: string, payload: string): Promise<boolea
 }
 
 async function sendViaWiFi(pubkey: string, payload: string): Promise<boolean> {
+  if (pubkey !== null) return false; /* KV_NO_LAN_WIFI: removed - share the IOU file instead */
   try {
     const localIP = await Network.getIpAddressAsync();
     if (!localIP) return false;
@@ -1367,10 +1452,12 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
   const [frostAddr, setFrostAddr] = useState('');
   const [counterpartyInput, setCounterpartyInput] = useState('');
   const [frostBalance, setFrostBalance] = useState(0n);
-  const [showActive, setShowActive] = useState(false);
+  const [showActive, setShowActive] = useState(true); // KV_IOU_UI: your IOUs show by default
+  const [showFrost, setShowFrost] = useState(false); // KV_IOU_UI: shared collateral is advanced
   const [newIOUMode, setNewIOUMode] = useState<'none'|'send'|'receive'>('none');
   const [proposalAmount, setProposalAmount] = useState('');
   const [proposalDesc, setProposalDesc] = useState('');
+  const [proposalTo, setProposalTo] = useState(''); // AUDIT pass 3: IOU names its recipient
   const [proposalSending, setProposalSending] = useState(false);
   const [pasteInput, setPasteInput] = useState('');
   const [incomingAcceptance, setIncomingAcceptance] = useState<any>(null); /* KV1A-ROUTE */
@@ -1378,7 +1465,7 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
   const [propIOUs, setPropIOUs] = useState<any[]>([]);
   React.useEffect(() => { (async () => { try { const j = await AsyncStorage.getItem('kv_prop_ious'); const arr = j ? JSON.parse(j) : []; setPropIOUs(arr); /* ORPHAN-IOU-SWEEP-CALL: free stale iou-*/ const liveProp = arr.filter((p: any) => p.status === 'awaiting_acceptance' || p.status === 'accepted').map((p: any) => 'prop_' + p.nonce); const pend = await loadPendingIOUs(); const liveSigned = pend.filter((i: any) => i.status === 'pending' || i.status === 'signed').map((i: any) => i.id); const ledgers = await loadLedgers(); const liveLedger: string[] = []; for (const l of ledgers) for (const i of (l.ious || [])) if (i.status === 'pending' || i.status === 'signed') liveLedger.push(i.id); const freed = await releaseOrphanIOUs([...liveProp, ...liveSigned, ...liveLedger]); if (freed) console.log('[IOU] Orphan sweep freed', freed, 'stale allocation(s)'); } catch (e) { console.warn('[IOU] orphan sweep failed:', e); } })(); }, []);
   const upsertPropIOU = async (rec: any) => { setPropIOUs(prev => { const old = prev.find(p => p.nonce === rec.nonce) || {}; const next = [{ ...old, ...rec }, ...prev.filter(p => p.nonce !== rec.nonce)]; AsyncStorage.setItem('kv_prop_ious', JSON.stringify(next)).catch(() => {}); return next; }); };
-  const removePropIOU = async (nonce: string) => { setPropIOUs(prev => { const next = prev.filter(p => p.nonce !== nonce); AsyncStorage.setItem('kv_prop_ious', JSON.stringify(next)).catch(() => {}); return next; }); };
+  const removePropIOU = async (nonce: string) => { try { await require('./proposal_share').kvMarkClosedIOU(nonce); } catch {} setPropIOUs(prev => { const next = prev.filter(p => p.nonce !== nonce); AsyncStorage.setItem('kv_prop_ious', JSON.stringify(next)).catch(() => {}); return next; }); };
   const [incomingProposal, setIncomingProposal] = useState<any>(null);
   const [proposalVerified, setProposalVerified] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -1583,6 +1670,15 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
           <Text style={styles.xpIcon}>🐌</Text>
           <Text style={styles.xpTitle}>IOU Locked</Text>
           <Text style={styles.xpText}>Need {XP_THRESHOLD_IOU_ACCESS} XP (have {wallet.userXP})</Text>
+          <Text style={[styles.xpText, { fontSize: 13, marginTop: 8, paddingHorizontal: 24, textAlign: 'center' }]}>{'IOUs are promises to pay later, so they open once you have a track record. Finish deals and take part in the village to earn XP.'}</Text>
+          {/* KV_PRACTICE_SCENES: practice works before the XP unlock (pretend neighbors only - nothing real is set aside) */}
+          {(() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })() ? (
+            <View style={{ marginTop: 16, width: '85%' }}>
+              <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14, textAlign: 'center' }}>🎓 You can still practice</Text>
+              <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwe()} style={{ marginTop: 8, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 12, alignItems: 'center' }}><Text style={{ color: '#000', fontWeight: 'bold' }}>I owe Kofi 5</Text></TouchableOpacity>
+              <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwed()} style={{ marginTop: 8, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 12, alignItems: 'center' }}><Text style={{ color: '#D4AF37', fontWeight: 'bold' }}>Mama Ade owes me 20</Text></TouchableOpacity>
+            </View>
+          ) : null}
           <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
             <Text style={styles.closeBtnText}>Close</Text>
           </TouchableOpacity>
@@ -1598,7 +1694,10 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
     <Modal visible animationType="slide" presentationStyle="pageSheet">
       <View style={styles.container}>
         <View style={styles.header}>
-          <Text style={styles.title}>IOU Balance Sheet</Text>
+          <View>
+            <Text style={styles.title}>Village Tab</Text>
+            <Text style={{ color: '#9a9aa8', fontSize: 12, marginTop: 2 }}>IOUs - promises to pay, between neighbors</Text>
+          </View>
           <View style={styles.headerRight}>
             {(pendingIOUs.length > 0 || settleRequests.length > 0) && (
               <View style={styles.badge}>
@@ -1609,7 +1708,28 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
             <TouchableOpacity onPress={onClose}><Text style={styles.x}>✕</Text></TouchableOpacity>
           </View>
         </View>
-        
+        {/* KV_IOU_CARD: the ledger as a card - an IOU is a promise-to-pay instrument, so draw it as one */}
+        {(() => {
+          let sm = false; try { sm = require('./streamer_mode').isStreamer(); } catch {}
+          const net = netPos.theyOwe - netPos.iOwe;
+          const kas = (Number(net < 0n ? -net : net) / 1e8).toFixed(2);
+          return (
+            <View style={{ backgroundColor: '#e8837d', borderRadius: 12, marginHorizontal: 16, marginTop: 10, padding: 14 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <Text style={{ color: '#232a4d', fontWeight: 'bold', fontSize: 14 }}>IOU CARD</Text>
+                <Text style={{ color: '#232a4d', fontWeight: 'bold', fontSize: 12 }}>KasVillage</Text>
+              </View>
+              <View style={{ width: 34, height: 26, borderRadius: 4, backgroundColor: '#f4c84a', marginTop: 10, borderWidth: 1, borderColor: '#caa32e' }} />
+              <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: '#232a4d', fontSize: 20, fontWeight: 'bold', letterSpacing: 2, marginTop: 8, fontVariant: ['tabular-nums'] }}>
+                {sm ? '₭ ••••' : (net === 0n ? '₭ 0.00 · even' : (net > 0n ? '₭ ' + kas + ' owed to you' : '₭ ' + kas + ' you owe'))}
+              </Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 6 }}>
+                <Text style={{ color: '#232a4d', fontSize: 12 }}>{(counterpartyAlias || 'open ledger').toString().slice(0, 24)}</Text>
+                <Text style={{ color: '#f4c84a', fontSize: 18, fontWeight: 'bold' }}>₭</Text>
+              </View>
+            </View>
+          );
+        })()}
         <ScrollView style={styles.content}>
           {/* FROST Collateral */}
           <FrostCollateralBox frost={frost} myAlias="You" counterpartyAlias={counterpartyAlias} />
@@ -1638,11 +1758,11 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
           {/* Wallet State */}
           {wallet && (
             <View style={styles.box}>
-              <Text style={styles.boxTitle}>Your Sompi Batches</Text>
+              <Text style={styles.boxTitle}>Your coins for IOUs</Text>
+              <Text style={styles.boxRow}>Free to promise: <Text style={[styles.boxVal, { color: '#2ecc71' }]}>{formatKAS(wallet.freeBalance)}</Text></Text>
+              <Text style={styles.boxRow}>Set aside for IOUs you owe: <Text style={[styles.boxVal, { color: '#f39c12' }]}>{formatKAS(wallet.allocatedBalance)}</Text></Text>
               <Text style={styles.boxRow}>Total: <Text style={styles.boxVal}>{formatKAS(wallet.totalBalance)}</Text></Text>
-              <Text style={styles.boxRow}>Allocated: <Text style={[styles.boxVal, { color: '#f39c12' }]}>{formatKAS(wallet.allocatedBalance)}</Text></Text>
-              <Text style={styles.boxRow}>Free: <Text style={[styles.boxVal, { color: '#2ecc71' }]}>{formatKAS(wallet.freeBalance)}</Text></Text>
-              <Text style={styles.boxRow}>Batches: <Text style={styles.boxVal}>{wallet.batches.length}</Text></Text>
+              <Text style={{ color: '#777', fontSize: 11, marginTop: 4 }}>{'"Set aside" coins never leave your wallet - they are held so you can\'t spend money you promised. They are freed when you pay or cancel. (' + wallet.batches.length + ' coin batch' + (wallet.batches.length === 1 ? '' : 'es') + ')'}</Text>
             </View>
           )}
           
@@ -1669,12 +1789,30 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
           {/* Signed IOUs */}
           <Text style={styles.section}>IOUs ({ledger?.ious.length || 0})</Text>
           {!ledger?.ious.length ? (
-            <><Text style={styles.empty}>No IOUs yet</Text>
-            <Text style={{ color: '#888', fontSize: 12, marginTop: 8, textAlign: 'center' }}>Create a FROST 2-of-2 collateral wallet with your counterparty, then issue IOUs backed by locked KAS.</Text>
-            {/* FROST Address Input */}
-            <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 10, padding: 14 }}>
+            <>
+            {/* KV_PRACTICE_SCENES: walk an IOU alone with a pretend neighbor */}
+            {(() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })() ? (
+              <View style={{ backgroundColor: '#2b2410', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#D4AF37', marginBottom: 12 }}>
+                <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14 }}>🎓 Practice with a pretend neighbor</Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwe()} style={{ flex: 1, backgroundColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}><Text style={{ color: '#000', fontWeight: 'bold', fontSize: 12 }}>I owe Kofi 5</Text></TouchableOpacity>
+                  <TouchableOpacity onPress={() => require('./kv_practice_scenes').kvPracticeIouOwed()} style={{ flex: 1, borderWidth: 1, borderColor: '#D4AF37', borderRadius: 8, paddingVertical: 10, alignItems: 'center' }}><Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 12 }}>Mama Ade owes me 20</Text></TouchableOpacity>
+                </View>
+              </View>
+            ) : null}
+            {/* KV_IOU_UI: how it works, in three steps */}
+            <View style={{ backgroundColor: '#14141f', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#D4AF37' }}>
+              <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14 }}>How an IOU works</Text>
+              <Text style={{ color: '#ddd', fontSize: 13, marginTop: 8, lineHeight: 19 }}>
+                {'1. The person who owes taps "I owe someone", enters the amount and the other person\'s public key, and sends them the IOU message. Their coins for it are set aside (not sent).\n\n2. The other person pastes it below and taps Accept. Their phone sends back an acceptance message.\n\n3. The person who owes pastes the acceptance, then taps Pay & Settle when ready - or Cancel to free the coins.'}
+              </Text>
+              <Text style={{ color: '#9a9aa8', fontSize: 12, marginTop: 8 }}>{'Every message is signed, so each side can check it really came from the other.'}</Text>
+            </View>
+            {/* FROST Address Input (advanced) */}
+            {showFrost && (
+            <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 12, padding: 14 }}>
               <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 13, marginBottom: 8 }}>FROST 2-of-2 Collateral</Text>
-              <Text style={{ color: '#888', fontSize: 11, marginBottom: 8 }}>Enter your shared FROST escrow address to track collateral and issue IOUs.</Text>
+              <Text style={{ color: '#888', fontSize: 11, marginBottom: 8 }}>Enter your shared FROST agreement address to track collateral and issue IOUs.</Text>
               <TextInput value={frostAddr} onChangeText={setFrostAddr} placeholder="kaspa:... or kaspatest:..." placeholderTextColor="#555" style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 13, borderWidth: 1, borderColor: '#333', fontFamily: 'monospace' }} />
               <Text style={{ color: '#888', fontSize: 11, marginTop: 10, marginBottom: 4 }}>Counterparty Pubkey or APT</Text>
               <TextInput value={counterpartyInput} onChangeText={setCounterpartyInput} placeholder="02... or APT-XXXX" placeholderTextColor="#555" style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 13, borderWidth: 1, borderColor: '#333', fontFamily: 'monospace' }} />
@@ -1687,9 +1825,10 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
                 <Text style={{ color: '#49d6aa', fontSize: 14, fontWeight: 'bold', marginTop: 8, textAlign: 'center' }}>Locked: {(Number(frostBalance) / 1e8).toFixed(4)} KAS</Text>
               )}
             </View>
+            )}
 
             {pendingIOU && (
-              <View style={{ marginTop: 12, backgroundColor: '#3a2a1a', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#D4AF37' }}>
+              <View style={{ marginTop: 12, backgroundColor: '#3a2a1a', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#D4AF37' }}>
                 <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 13 }}>Pending IOU — awaiting signed acceptance</Text>
                 <Text style={{ color: '#fff', fontSize: 14, marginTop: 4 }}>{pendingIOU.amount} KAS held</Text>
                 <Text style={{ color: '#888', fontSize: 11, marginTop: 2 }}>Auto-releases {new Date(pendingIOU.created + pendingIOU.expiresMs).toLocaleString()}</Text>
@@ -1699,31 +1838,36 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
               </View>
             )}
             {/* Active IOUs */}
-            <TouchableOpacity onPress={() => setShowActive(!showActive)} style={{ marginTop: 12, backgroundColor: '#1a1a2e', padding: 12, borderRadius: 10, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 13 }}>Active IOUs</Text>
+            <TouchableOpacity onPress={() => setShowActive(!showActive)} style={{ marginTop: 12, backgroundColor: '#1a1a2e', padding: 12, borderRadius: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ color: '#D4AF37', fontWeight: 'bold', fontSize: 14 }}>{'Your IOUs (' + propIOUs.length + ')'}</Text>
               <Text style={{ color: '#888', fontSize: 12 }}>{showActive ? 'Hide' : 'Show'}</Text>
             </TouchableOpacity>
             {showActive && (
               <View style={{ backgroundColor: '#0a0a0a', borderRadius: 8, padding: 10, marginTop: 4 }}>
                 {propIOUs.length === 0 ? (
-                  <Text style={{ color: '#888', fontSize: 12, textAlign: 'center' }}>No active IOUs — create one below</Text>
+                  <Text style={{ color: '#888', fontSize: 12, textAlign: 'center' }}>No IOUs yet. Tap "I owe someone" below to start one, or paste one you were sent.</Text>
                 ) : propIOUs.map((pi: any) => (
                   <View key={pi.nonce} style={{ backgroundColor: '#1a1a2e', borderRadius: 8, padding: 10, marginBottom: 8 }}>
-                    <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>{(Number(pi.amountSompi || 0) / 1e8).toFixed(4)} KAS {pi.role === 'issuer' ? '(you owe)' : '(owed to you)'}</Text>
-                    <Text style={{ color: '#888', fontSize: 11 }}>{pi.status === 'awaiting_acceptance' ? 'Awaiting acceptance' : pi.role === 'recipient' ? ('Accepted — awaiting payment from ' + (pi.fromName || 'issuer')) : ('Accepted by ' + (pi.counterName || 'recipient'))}</Text>
+                    <Text style={{ color: pi.role === 'issuer' ? '#f39c12' : '#2ecc71', fontSize: 14, fontWeight: 'bold' }}>{(pi.role === 'issuer' ? 'You owe ' : 'Owed to you: ') + (Number(pi.amountSompi || 0) / 1e8).toFixed(4) + ' KAS'}</Text>
+                    {/* KV_IOU_UI: where it stands + what to do next */}
+                    <Text style={{ color: '#ccc', fontSize: 12, marginTop: 2 }}>{pi.status === 'awaiting_acceptance'
+                      ? 'Step 1 of 3 · Waiting for them to accept. Send them the IOU message if you haven\'t; then paste their acceptance below.'
+                      : pi.role === 'recipient'
+                        ? 'Step 3 of 3 · You accepted. Waiting for ' + (pi.fromName || 'them') + ' to pay. Remove it here once the KAS arrives.'
+                        : 'Step 3 of 3 · ' + (pi.counterName || 'They') + ' accepted. Pay & Settle when ready, or Cancel.'}</Text>
                     {pi.desc ? <Text style={{ color: '#666', fontSize: 11 }}>{pi.desc}</Text> : null}
                     {pi.role === 'issuer' && pi.status === 'accepted' && pi.counterAddr ? (
-                      <TouchableOpacity onPress={async () => { try { const amt = BigInt(pi.amountSompi); const network = await currentNetwork(); const creds = await getWalletCredentials(); if (!creds) throw new Error('Wallet not initialized'); const r = await sendKaspaViaRest({ senderAddress: creds.address, privateKeyHex: creds.privkey, recipientAddress: pi.counterAddr, amountSompi: amt, network, payload: _p2hex('KV-IOU-SETTLE:prop_' + pi.nonce) } as any); if (!r || !r.success) throw new Error(r?.error || 'Send failed'); try { await releaseIOU('prop_' + pi.nonce); } catch {} await removePropIOU(pi.nonce); Alert.alert('Settled', 'Paid ' + (Number(amt) / 1e8).toFixed(4) + ' KAS. TX: ' + (r.txId || '').slice(0, 16)); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ marginTop: 6, backgroundColor: '#27AE60', padding: 8, borderRadius: 6, alignItems: 'center' }}>
+                      <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('iou-pay', async () => { const r = await kvPayIOU(String(pi.nonce), String(pi.amountSompi), String(pi.counterAddr), removePropIOU); if (r.ok) Alert.alert('Settled', 'Paid ' + (Number(pi.amountSompi) / 1e8).toFixed(4) + ' KAS. TX: ' + (r.txId || '').slice(0, 16)); else Alert.alert('Not paid', r.error || 'Send failed');}, { once: true })} style={{ marginTop: 6, backgroundColor: '#27AE60', padding: 8, borderRadius: 8, alignItems: 'center' }}>
                         <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 12 }}>{'\u{1F4B8}'} Pay & Settle</Text>
                       </TouchableOpacity>
                     ) : null}
                     {pi.role === 'issuer' ? (
-                      <TouchableOpacity onPress={async () => { try { try { await releaseIOU('prop_' + pi.nonce); } catch {} await removePropIOU(pi.nonce); Alert.alert('Cancelled', 'IOU cancelled — lock freed.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ marginTop: 6, backgroundColor: '#333', padding: 8, borderRadius: 6, alignItems: 'center' }}>
+                      <TouchableOpacity onPress={async () => { try { try { await releaseIOU('prop_' + pi.nonce); } catch {} await removePropIOU(pi.nonce); Alert.alert('Cancelled', 'IOU cancelled — lock freed.'); } catch (e: any) { Alert.alert('Error', e.message); } }} style={{ marginTop: 6, backgroundColor: '#333', padding: 8, borderRadius: 8, alignItems: 'center' }}>
                         <Text style={{ color: '#e74c3c', fontWeight: 'bold', fontSize: 12 }}>{'\u2715'} Cancel</Text>
                       </TouchableOpacity>
                     ) : (
-                      <TouchableOpacity onPress={() => removePropIOU(pi.nonce)} style={{ marginTop: 6, backgroundColor: '#333', padding: 8, borderRadius: 6, alignItems: 'center' }}>
-                        <Text style={{ color: '#888', fontSize: 12 }}>Dismiss (paid / void)</Text>
+                      <TouchableOpacity onPress={() => removePropIOU(pi.nonce)} style={{ marginTop: 6, backgroundColor: '#333', padding: 8, borderRadius: 8, alignItems: 'center' }}>
+                        <Text style={{ color: '#888', fontSize: 12 }}>Got paid / remove</Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -1732,18 +1876,26 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
             )}
 
             <View style={{ flexDirection: 'row', gap: 12, marginTop: 16 }}>
-              <TouchableOpacity onPress={() => setNewIOUMode('send')} style={{ flex: 1, backgroundColor: '#D4AF37', padding: 14, borderRadius: 10, alignItems: 'center' }}>
-                <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 15 }}>New IOU</Text>
+              <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('iou-owe', () => setNewIOUMode('send'), { once: true })} style={{ flex: 1, backgroundColor: '#D4AF37', padding: 14, borderRadius: 12, alignItems: 'center' }}>
+                <Text style={{ color: '#000', fontWeight: 'bold', fontSize: 14 }}>I owe someone</Text>
+                <Text style={{ color: '#3a2f0b', fontSize: 11, marginTop: 2 }}>write an IOU</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => setNewIOUMode('receive')} style={{ flex: 1, backgroundColor: '#49d6aa20', padding: 14, borderRadius: 10, alignItems: 'center', borderWidth: 1, borderColor: '#49d6aa' }}>
-                <Text style={{ color: '#49d6aa', fontWeight: 'bold', fontSize: 15 }}>Receive IOU</Text>
+              <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('iou-paste', () => setNewIOUMode('receive'), { once: true })} style={{ flex: 1, backgroundColor: '#49d6aa20', padding: 14, borderRadius: 12, alignItems: 'center', borderWidth: 1, borderColor: '#49d6aa' }}>
+                <Text style={{ color: '#49d6aa', fontWeight: 'bold', fontSize: 14 }}>Paste a message</Text>
+                <Text style={{ color: '#49d6aa', fontSize: 11, marginTop: 2 }}>an IOU or an acceptance</Text>
               </TouchableOpacity>
             </View>
+            <TouchableOpacity onPress={() => setShowFrost(!showFrost)} style={{ marginTop: 14, alignItems: 'center' }}>
+              <Text style={{ color: '#777', fontSize: 12 }}>{(showFrost ? '▾ ' : '▸ ') + 'Advanced: shared collateral (FROST 2-of-2)'}</Text>
+            </TouchableOpacity>
             {newIOUMode === 'send' && (
-              <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 10, padding: 14 }}>
+              <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 12, padding: 14 }}>
+                <Text style={{ color: '#ddd', fontSize: 13, marginBottom: 10 }}>{'You are promising to pay this amount later. It is set aside from your free coins now (not sent), so you can\'t spend it by accident.'}</Text>
                 <Text style={{ color: '#888', fontSize: 12, marginBottom: 8 }}>Amount (KAS)</Text>
                 <TextInput value={proposalAmount} onChangeText={setProposalAmount} placeholder="0.00" placeholderTextColor="#555" keyboardType="decimal-pad" style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 16, borderWidth: 1, borderColor: '#333' }} />
-                <Text style={{ color: '#888', fontSize: 12, marginTop: 10, marginBottom: 8 }}>Description</Text>
+                <Text style={{ color: '#888', fontSize: 12, marginTop: 10, marginBottom: 8 }}>Who is it for? (their public key - they copy it from their wallet)</Text>
+                <TextInput value={proposalTo} onChangeText={(t) => setProposalTo(t.trim().toLowerCase())} placeholder="02… or 03… (66 characters)" placeholderTextColor="#555" autoCapitalize="none" autoCorrect={false} style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 12, borderWidth: 1, borderColor: /^0[23][0-9a-f]{64}$/.test(proposalTo) ? '#27AE60' : '#333' }} />
+<Text style={{ color: '#888', fontSize: 12, marginTop: 10, marginBottom: 8 }}>Description</Text>
                 <TextInput value={proposalDesc} onChangeText={setProposalDesc} placeholder="What's this for?" placeholderTextColor="#555" style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 14, borderWidth: 1, borderColor: '#333' }} />
                 <TouchableOpacity onPress={async () => { setProposalSending(true); try { const amtSompiNum = Math.floor(parseFloat(proposalAmount) * 1e8);
                   console.log('[IOU] amtSompi:', amtSompiNum);
@@ -1752,28 +1904,31 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
                   if (!addr) throw new Error('No address');
                   const spendable = await getSpendableUtxos(addr);
                   if (spendable.spendableBalance < amtSompi) throw new Error('Insufficient free balance: ' + (Number(spendable.spendableBalance)/1e8).toFixed(4) + ' KAS available');
-                  const p = await createProposal('iou', parseFloat(proposalAmount), proposalDesc); if ('error' in p) throw new Error(p.error); const alloc = await allocateForIOU(addr, amtSompi, 'prop_' + p.proposal.nonce); /* nonce-linked allocation */
+                  if (!/^0[23][0-9a-f]{64}$/.test(proposalTo)) throw new Error('Paste the public key of the person this IOU is for (66 characters, starts with 02 or 03). Only their acceptance will count.'); const p = await createProposal('iou', parseFloat(proposalAmount), proposalDesc, proposalTo); if ('error' in p) throw new Error(p.error); const alloc = await allocateForIOU(addr, amtSompi, 'prop_' + p.proposal.nonce); /* nonce-linked allocation */
                   if (!alloc.success) throw new Error(alloc.error || 'Allocation failed'); await upsertPropIOU({ nonce: p.proposal.nonce, role: 'issuer', status: 'awaiting_acceptance', amountSompi: String(amtSompi), desc: proposalDesc || '', created: Date.now() });
                   /* PROP-FIRST: moved above allocation */
                   
-                  await shareProposal(p.encoded, parseFloat(proposalAmount)||0); } catch(e:any) { Alert.alert('Error', e.message); } setProposalSending(false); }} disabled={proposalSending || !proposalAmount} style={{ marginTop: 12, backgroundColor: '#D4AF37', padding: 12, borderRadius: 8, alignItems: 'center', opacity: proposalSending || !proposalAmount ? 0.5 : 1 }}>
-                  <Text style={{ color: '#000', fontWeight: 'bold' }}>{proposalSending ? 'Creating...' : 'Create & Share'}</Text>
+                  await shareProposal(p.encoded, parseFloat(proposalAmount)||0); } catch(e:any) { Alert.alert('Error', e.message); } setProposalSending(false); }} disabled={proposalSending || !proposalAmount || !/^0[23][0-9a-f]{64}$/.test(proposalTo)} style={{ marginTop: 12, backgroundColor: '#D4AF37', padding: 12, borderRadius: 8, alignItems: 'center', opacity: proposalSending || !proposalAmount ? 0.5 : 1 }}>
+                  <Text style={{ color: '#000', fontWeight: 'bold' }}>{proposalSending ? 'Creating...' : 'Create & send the IOU message'}</Text>
                 </TouchableOpacity>
               </View>
             )}
             {newIOUMode === 'receive' && (
-              <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 10, padding: 14 }}>
-                <Text style={{ color: '#888', fontSize: 12, marginBottom: 8 }}>Paste proposal from sender</Text>
+              <View style={{ marginTop: 16, backgroundColor: '#1a1a2e', borderRadius: 12, padding: 14 }}>
+                <Text style={{ color: '#ddd', fontSize: 13, marginBottom: 8 }}>{'Paste the message you were sent:\n• an IOU (someone owes you) - you will check it and accept it\n• an acceptance (someone accepted your IOU) - you can then pay or cancel'}</Text>
+                <TouchableOpacity onPress={async () => { try { const t = await require('expo-clipboard').getStringAsync(); if (t) setPasteInput(t); } catch {} }} style={{ alignSelf: 'flex-start', backgroundColor: '#2a2a3e', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, marginBottom: 8 }}>
+                  <Text style={{ color: '#49d6aa', fontWeight: 'bold', fontSize: 12 }}>📋 Paste</Text>
+                </TouchableOpacity>
                 <TextInput value={pasteInput} onChangeText={setPasteInput} placeholder="Paste proposal here..." placeholderTextColor="#555" multiline style={{ backgroundColor: '#0a0a0a', color: '#fff', padding: 10, borderRadius: 8, fontSize: 12, borderWidth: 1, borderColor: '#333', minHeight: 80 }} />
-                <TouchableOpacity onPress={async () => { try { if (/kv1a:/.test(pasteInput)) { const acc = decodeAcceptance(pasteInput.trim()); if (!acc) throw new Error('Invalid acceptance'); const va = verifyAcceptance(acc); if (!va.valid) throw new Error(va.error || 'Acceptance failed verification'); const myPk = (await SecureStore.getItemAsync('kv_public_key')) || ''; if (!myPk.startsWith(acc.proposal.from)) throw new Error('This acceptance is not for your proposal'); setIncomingAcceptance(acc); setIncomingProposal(null); await upsertPropIOU({ nonce: acc.proposal.nonce, role: 'issuer', status: 'accepted', amountSompi: String(acc.proposal.amount || '0'), desc: acc.proposal.desc || '', counterName: acc.counterName || '', counterAddr: acc.counterAddr || '', counterPubkey: acc.counterPubkey || '', accepted: Date.now() }); Alert.alert('Acceptance Verified', 'Signed by ' + (acc.counterName || acc.counterPubkey.slice(0,12)) + ' - Pay & Settle or Cancel below.'); return; } const d = decodeProposal(pasteInput.trim()); if(!d) throw new Error('Invalid proposal'); const v = await verifyProposal(d); setIncomingProposal(d); setProposalVerified(v.valid); } catch(e:any) { Alert.alert('Invalid', e.message); } }} disabled={!pasteInput.trim()} style={{ marginTop: 12, backgroundColor: '#49d6aa', padding: 12, borderRadius: 8, alignItems: 'center', opacity: !pasteInput.trim() ? 0.5 : 1 }}>
-                  <Text style={{ color: '#000', fontWeight: 'bold' }}>Verify Proposal</Text>
+                <TouchableOpacity onPress={async () => { try { if (/kv1a:/.test(pasteInput)) { const acc = decodeAcceptance(pasteInput.trim()); if (!acc) throw new Error('Invalid acceptance'); if (await require('./proposal_share').kvIsClosedIOU(acc.proposal.nonce)) throw new Error('This IOU was already settled or cancelled'); /* KV_IOU_CLOSED */ const va = verifyAcceptance(acc); if (!va.valid) throw new Error(va.error || 'Acceptance failed verification'); const myPk = (await SecureStore.getItemAsync('kv_public_key')) || ''; if (!myPk.startsWith(acc.proposal.from)) throw new Error('This acceptance is not for your proposal'); setIncomingAcceptance(acc); setIncomingProposal(null); await upsertPropIOU({ nonce: acc.proposal.nonce, role: 'issuer', status: 'accepted', amountSompi: String(acc.proposal.amount || '0'), desc: acc.proposal.desc || '', counterName: acc.counterName || '', counterAddr: acc.counterAddr || '', counterPubkey: acc.counterPubkey || '', accepted: Date.now() }); Alert.alert('Acceptance Verified', 'Signed by the recipient key you named (' + acc.counterPubkey.slice(0, 10) + '…) - Pay & Settle or Cancel below.'); return; } const d = decodeProposal(pasteInput.trim()); if(!d) throw new Error('Invalid proposal'); const v = await verifyProposal(d); setIncomingProposal(d); setProposalVerified(v.valid); } catch(e:any) { Alert.alert('Invalid', e.message); } }} disabled={!pasteInput.trim()} style={{ marginTop: 12, backgroundColor: '#49d6aa', padding: 12, borderRadius: 8, alignItems: 'center', opacity: !pasteInput.trim() ? 0.5 : 1 }}>
+                  <Text style={{ color: '#000', fontWeight: 'bold' }}>Check message</Text>
                 </TouchableOpacity>
                 {incomingAcceptance && (
                   <View style={{ marginTop: 12, backgroundColor: '#0a0a0a', padding: 12, borderRadius: 8 }}>
-                    <Text style={{ color: '#fff', fontSize: 14 }}>Acceptance: {(Number(incomingAcceptance.proposal?.amount || 0) / 1e8).toFixed(4)} KAS</Text>
-                    <Text style={{ color: '#888', fontSize: 12 }}>Signed by: {incomingAcceptance.counterName || incomingAcceptance.counterPubkey?.slice(0,12)}</Text>
+                    <Text style={{ color: '#fff', fontSize: 14 }}>They accepted your IOU for {(Number(incomingAcceptance.proposal?.amount || 0) / 1e8).toFixed(4)} KAS</Text>
+                    <Text style={{ color: '#888', fontSize: 12 }}>Signed by key: {String(incomingAcceptance.counterPubkey || '').slice(0, 10)}…{String(incomingAcceptance.counterPubkey || '').slice(-6)}{incomingAcceptance.counterName ? ' (says "' + incomingAcceptance.counterName + '" - name not verified)' : ''}</Text>
                     <Text style={{ color: '#888', fontSize: 11 }}>Pays to: {incomingAcceptance.counterAddr?.slice(0,24)}...</Text>
-                    <TouchableOpacity onPress={async () => { try { const amt = BigInt(incomingAcceptance.proposal.amount); const network = await currentNetwork(); const creds = await getWalletCredentials(); if (!creds) throw new Error('Wallet not initialized'); /* SETTLE-CREDS */ const r = await sendKaspaViaRest({ senderAddress: creds.address, privateKeyHex: creds.privkey, recipientAddress: incomingAcceptance.counterAddr, amountSompi: amt, network, payload: _p2hex('KV-IOU-SETTLE:prop_' + incomingAcceptance.proposal.nonce) } as any); if (!r || !r.success) throw new Error(r?.error || 'Send failed'); try { await releaseIOU('prop_' + incomingAcceptance.proposal.nonce); } catch {} await removePropIOU(incomingAcceptance.proposal.nonce); setIncomingAcceptance(null); setPasteInput(''); Alert.alert('Settled', 'Paid ' + (Number(amt)/1e8).toFixed(4) + ' KAS. TX: ' + (r.txId || '').slice(0,16)); } catch(e:any) { Alert.alert('Error', e.message); } }} style={{ marginTop: 8, backgroundColor: '#27AE60', padding: 10, borderRadius: 8, alignItems: 'center' }}>
+                    <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('iou-pay', async () => { const acc = incomingAcceptance; const r = await kvPayIOU(String(acc.proposal.nonce), String(acc.proposal.amount), String(acc.counterAddr), removePropIOU); if (r.ok) { setIncomingAcceptance(null); setPasteInput(''); Alert.alert('Settled', 'Paid ' + (Number(acc.proposal.amount) / 1e8).toFixed(4) + ' KAS. TX: ' + (r.txId || '').slice(0, 16)); } else Alert.alert('Not paid', r.error || 'Send failed');}, { once: true })} style={{ marginTop: 8, backgroundColor: '#27AE60', padding: 10, borderRadius: 8, alignItems: 'center' }}>
                       <Text style={{ color: '#fff', fontWeight: 'bold' }}>{'\u{1F4B8}'} Pay & Settle</Text>
                     </TouchableOpacity>
                     <TouchableOpacity onPress={async () => { try { try { await releaseIOU('prop_' + incomingAcceptance.proposal.nonce); } catch {} await removePropIOU(incomingAcceptance.proposal.nonce); setIncomingAcceptance(null); setPasteInput(''); Alert.alert('Cancelled', 'IOU cancelled - locked coin freed.'); } catch(e:any) { Alert.alert('Error', e.message); } }} style={{ marginTop: 8, backgroundColor: '#333', padding: 10, borderRadius: 8, alignItems: 'center' }}>
@@ -1783,11 +1938,12 @@ export function IOUBalanceSheetModal(rawProps: Partial<Props> & { visible: boole
                 )}
                 {incomingProposal && (
                   <View style={{ marginTop: 12, backgroundColor: '#0a0a0a', padding: 12, borderRadius: 8 }}>
-                    <Text style={{ color: '#fff', fontSize: 14 }}>Amount: {(Number(incomingProposal.amount || 0) / 1e8).toFixed(4)} KAS</Text>
-                    <Text style={{ color: '#888', fontSize: 12 }}>From: {incomingProposal.fromName || incomingProposal.from?.slice(0,16)}</Text>
-                    <Text style={{ color: proposalVerified ? '#27AE60' : '#e74c3c', fontSize: 12, marginTop: 4 }}>{proposalVerified ? 'Verified' : 'INVALID'}</Text>
+                    <Text style={{ color: '#fff', fontSize: 14 }}>{(incomingProposal.fromName || incomingProposal.from?.slice(0,16)) + ' promises to pay you ' + (Number(incomingProposal.amount || 0) / 1e8).toFixed(4) + ' KAS'}</Text>
+                    {incomingProposal.desc ? <Text style={{ color: '#aaa', fontSize: 12 }}>{'For: ' + incomingProposal.desc}</Text> : null}
+                    <Text style={{ color: proposalVerified ? '#27AE60' : '#e74c3c', fontSize: 12, marginTop: 4 }}>{proposalVerified ? '✓ Signature checks out - this IOU really comes from that key.' : '✗ This message failed the check - do not accept it.'}</Text>
+                    {proposalVerified ? <Text style={{ color: '#888', fontSize: 11, marginTop: 2 }}>Accepting sends them an acceptance message. No money moves until they pay.</Text> : null}
                     {proposalVerified && (
-                      <TouchableOpacity onPress={async () => { try { const a = await acceptProposal(incomingProposal); if('error' in a) throw new Error(a.error); await shareAcceptance(a.encoded, Number(incomingProposal?.amount || 0) / 1e8); await upsertPropIOU({ nonce: incomingProposal.nonce, role: 'recipient', status: 'accepted', amountSompi: String(incomingProposal.amount || '0'), desc: incomingProposal.desc || '', fromName: incomingProposal.fromName || '', from: incomingProposal.from || '', created: Date.now() }); Alert.alert('Accepted', 'IOU accepted and shared'); } catch(e:any) { Alert.alert('Error', e.message); } }} style={{ marginTop: 8, backgroundColor: '#27AE60', padding: 10, borderRadius: 8, alignItems: 'center' }}>
+                      <TouchableOpacity onPress={() => require('./kv_guide').kvExplainThen('iou-accept', async () => { try { const a = await acceptProposal(incomingProposal); if('error' in a) throw new Error(a.error); await shareAcceptance(a.encoded, Number(incomingProposal?.amount || 0) / 1e8); await upsertPropIOU({ nonce: incomingProposal.nonce, role: 'recipient', status: 'accepted', amountSompi: String(incomingProposal.amount || '0'), desc: incomingProposal.desc || '', fromName: incomingProposal.fromName || '', from: incomingProposal.from || '', created: Date.now() }); Alert.alert('Accepted', 'IOU accepted and shared'); } catch(e:any) { Alert.alert('Error', e.message); } }, { once: true })} style={{ marginTop: 8, backgroundColor: '#27AE60', padding: 10, borderRadius: 8, alignItems: 'center' }}>
                         <Text style={{ color: '#fff', fontWeight: 'bold' }}>Accept IOU</Text>
                       </TouchableOpacity>
                     )}
@@ -1850,7 +2006,7 @@ const styles = StyleSheet.create({
   headerRight: { flexDirection: 'row', alignItems: 'center' },
   title: { fontSize: rs(20), fontWeight: 'bold', color: '#fff' },
   x: { fontSize: rs(24), color: '#888' },
-  badge: { backgroundColor: '#e74c3c', borderRadius: 10, paddingHorizontal: 6, paddingVertical: 2, marginRight: 8 },
+  badge: { backgroundColor: '#e74c3c', borderRadius: 12, paddingHorizontal: 6, paddingVertical: 2, marginRight: 8 },
   badgeText: { color: '#fff', fontSize: 12, fontWeight: 'bold' },
   content: { flex: 1, padding: rs(16) },
   

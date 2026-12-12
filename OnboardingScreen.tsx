@@ -454,7 +454,22 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({
     return () => clearInterval(timer);
   }, [step, session]);
 
-  const handleQuizTimeout = () => {
+  const handleQuizTimeout = async () => {
+    // KV_TIMEOUT_FAILCOUNT: a timeout counts as a failed attempt (read from store; interval closure is stale)
+    try {
+      const prev = parseInt((await SecureStore.getItemAsync('kv_onboard_fails')) || '0', 10) || 0;
+      const newFails = prev + 1;
+      setFailAttempts(newFails);
+      await SecureStore.setItemAsync('kv_onboard_fails', newFails.toString());
+      if (newFails >= ONBOARDING_MAX_ATTEMPTS) {
+        const lockTime = Date.now() + ONBOARDING_LOCKOUT_DURATION;
+        await SecureStore.setItemAsync('kv_onboard_lockout', lockTime.toString());
+        setLockoutEnd(lockTime);
+        setStep('locked_out');
+        setTimeout(() => { onFail({ reason: 'locked_out', score: scoreRef.current }); }, 2000);
+        return;
+      }
+    } catch {}
     setStep('failed');
   };
 
@@ -576,7 +591,7 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({
           {isReturningUser ? 'Welcome Back!' : 'Entering the Village...'}
         </Text>
         <Text style={styles.loadingSubtitle}>
-          {isReturningUser ? 'Quick verification' : 'Preparing your apartment application'}
+          {isReturningUser ? 'Quick check' : 'Preparing your apartment application'}
         </Text>
       </View>
     );
@@ -610,7 +625,7 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({
       <View style={styles.failedContainer}>
         <View style={styles.failedCard}>
           <AlertTriangle size={rs.s(64)} color={COLORS.red600} />
-          <Text style={styles.failedTitle}>Verification Failed</Text>
+          <Text style={styles.failedTitle}>Check did not pass</Text>
           <Text style={styles.failedText}>Your identity check did not pass.</Text>
           
           <View style={styles.tipsBox}>

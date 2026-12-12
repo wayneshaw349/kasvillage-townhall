@@ -12,7 +12,7 @@
 // ============================================================================
 
 /** DAA blocks per minute on Kaspa (1 block/sec * 60). timeoutN = minutes * this. */
-export const DAA_PER_MIN = 3600;
+export const DAA_PER_MIN = 600; // 10 blocks/s (mainnet + testnet-10). Must match NeighborAgreement, which encodes timeoutN = minutes * 600
 
 export type DecodeRole = 'buyer' | 'seller';
 
@@ -130,7 +130,7 @@ export function decodeProposal(p: DecodeInput, role: DecodeRole): DecodedProposa
 
   // Total in escrow
   rows.push({
-    label: 'Total in escrow',
+    label: 'Total in the agreement',
     value: totalKas.toFixed(2) + ' KAS',
     detail: 'Held in a shared vault that neither side can move alone.',
   });

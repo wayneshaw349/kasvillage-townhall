@@ -509,6 +509,7 @@ export function renderAvatar(avatar: GeneratedCharacter | UserAvatarPlugin, opti
 // Required SDK module imports — DApps MUST import at least one
 export const REQUIRED_SDK_IMPORTS = [
   'procedural_sdk',
+  'kasvillage_materials',
   'kasvillage_avatar_engine',
   'kasvillage_canvas_renderer',
   'kasvillage_audio_ui',
@@ -1195,8 +1196,14 @@ export function scanDAppCode(code: string, registeredDomains: string[] = []): Sc
       continue;
     }
 
+    // KV_SCAN_FIX: pictures smuggled in as embedded data (data:image/png;base64,...) - a raster image is a raster image
+    if (/data:image\/(png|jpe?g|webp|gif|bmp|avif)[^,'"`]{0,40};base64,[A-Za-z0-9+\/]{200}/i.test(line) || /data:image\/svg\+xml[^'"`]{0,4000}base64,[A-Za-z0-9+\/]{200}/i.test(line)) {
+      violations.push({ line: lineNum, pattern: 'embedded_image_data', code: line.slice(0, 120), severity: 'critical' });
+      continue;
+    }
+
     // eval() — always blocked
-    if (/[^a-zA-Z]eval\s*\(/.test(line) && !/\/\//.test(line.split('eval')[0])) {
+    if (/(^|[^a-zA-Z0-9_$])eval\s*\(/.test(line) && !/\/\//.test(line.split('eval')[0])) { // KV_SCAN_FIX: also catch eval( at the start of a line
       violations.push({ line: lineNum, pattern: 'eval', code: line, severity: 'critical' });
       continue;
     }
@@ -1331,6 +1338,23 @@ export function scanDAppCode(code: string, registeredDomains: string[] = []): Sc
     if (/atob|btoa|fromCharCode|charCodeAt/.test(line)) { whitelistApplied++; }
     if (/AudioContext|createOscillator|createGain/.test(line)) { whitelistApplied++; }
     if (/OffscreenCanvas|getContext/.test(line)) { whitelistApplied++; }
+  }
+
+  // KV_PIXEL_SMUGGLE: a photo hidden as a big blob of numbers or base64 and then painted pixel by pixel.
+  // Code-drawn textures (loops, noise) never need a huge literal blob, so blob + pixel sink = smuggled picture.
+  {
+    const sink = code.search(/putImageData|new\s+ImageData\s*\(|DataTexture\s*\(|texImage2D\s*\(|createImageBitmap\s*\(|type\s*:\s*['"`]image\//);
+    if (sink >= 0) {
+      const b64 = /['"`][A-Za-z0-9+\/=_-]{4000,}['"`]/.exec(code);
+      const nums = /\[\s*(?:-?\d{1,3}\s*,\s*){3000,}/.exec(code);
+      const hex = /['"`](?:[0-9a-fA-F]{2}){3000,}['"`]/.exec(code);
+      const hit = b64 || nums || hex;
+      if (hit) {
+        const ln = code.slice(0, hit.index).split('\n').length;
+        violations.push({ line: ln, pattern: 'pixel_smuggling', code: hit[0].slice(0, 80) + '…', severity: 'critical' });
+        warnings.push({ line: ln, pattern: 'pixel_smuggling', code: '', note: 'A large data blob is painted into pixels - that is a hidden picture. Draw textures with code (kasvillage_materials) or use the pinned texture library.' });
+      }
+    }
   }
 
   // SDK IMPORT REQUIREMENT — must use at least one KasVillage module

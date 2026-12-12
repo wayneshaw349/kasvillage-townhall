@@ -21,6 +21,7 @@
 // ============================================================================
 
 import { sha256 } from '@noble/hashes/sha256';
+import { secp256k1 as _secp } from '@noble/curves/secp256k1';
 import {
   deriveAggregateKey,
   deriveAddress,
@@ -30,7 +31,7 @@ import {
   verificationCode,
   computeSighash,
   generateNonce,
-  partialSign,
+  partialSign2,
   aggregateSigs,
   verifySig,
   buildTxBody,
@@ -79,10 +80,12 @@ export interface VaultInfo {
   myPubkey: string;        // compressed 33-byte hex
   cosignerPubkey: string;  // compressed 33-byte hex
   aggXOnly: string;
+  p2sh?: boolean;          // KV_VAULT_P2SH: vault lives at the HASHED address (chain never shows the key)
   address: string;
   escrowScript: string;    // p2pkScript(aggXOnly)
   verificationCode: string; // both devices display; humans compare
   createdAt: number;
+  paperCosign?: boolean;    // KV_PAPER_COSIGN: cosigner is a paper/QR key, not a second phone
 }
 
 /**
@@ -94,9 +97,11 @@ export function deriveVault(params: {
   myPubkey: string;
   cosignerPubkey: string;
   network: KaspaNetwork;
+  p2sh?: boolean;          // KV_VAULT_P2SH: true = hashed address; MUST match what the vault was created with
 }): VaultInfo {
   const counter = vaultCounterFromId(params.vaultId);
   const agg = deriveAggregateKey(params.myPubkey, params.cosignerPubkey, counter);
+  const SQ = require('./kv_savings_core');
   return {
     vaultId: params.vaultId,
     counter,
@@ -104,8 +109,9 @@ export function deriveVault(params: {
     myPubkey: params.myPubkey,
     cosignerPubkey: params.cosignerPubkey,
     aggXOnly: agg.aggXOnly,
-    address: deriveAddress(agg.aggXOnly, params.network),
-    escrowScript: p2pkScript(agg.aggXOnly),
+    address: params.p2sh ? SQ.sqP2shAddress(agg.aggXOnly, params.network) : deriveAddress(agg.aggXOnly, params.network),
+    escrowScript: params.p2sh ? SQ.sqP2shScript(agg.aggXOnly) : p2pkScript(agg.aggXOnly),
+    ...(params.p2sh ? { p2sh: true } : {}),
     verificationCode: verificationCode(params.myPubkey, params.cosignerPubkey),
     createdAt: Date.now(),
   };
@@ -116,25 +122,31 @@ export function deriveVault(params: {
 // ---------------------------------------------------------------------------
 
 export interface VaultSetupPayload {
-  type: 'kvv_setup';
+  type: 'kvv_setup' | 'kvv_setup2';
   pubkey: string;
   vaultId: string;
   network: KaspaNetwork;
   name?: string;
+  pv: 1 | 2;               // KV_VAULT_P2SH: 2 = this phone derives the HASHED vault address
 }
 
+/** New phones emit kvv_setup2 (hashed vault). An un-updated phone cannot parse it, so a mixed
+ *  pair fails LOUDLY instead of the two phones silently deriving different addresses.
+ *  Pass legacy=true (responder mirroring an old phone) to emit the old payload. */
 export function makeVaultSetupQR(p: {
-  pubkey: string; vaultId: string; network: KaspaNetwork; name?: string;
+  pubkey: string; vaultId: string; network: KaspaNetwork; name?: string; legacy?: boolean;
 }): string {
-  const payload: VaultSetupPayload = { type: 'kvv_setup', ...p };
+  const { legacy, ...rest } = p;
+  const payload: VaultSetupPayload = { type: legacy ? 'kvv_setup' : 'kvv_setup2', ...rest, pv: legacy ? 1 : 2 };
   return JSON.stringify(payload);
 }
 
 export function parseVaultSetupQR(data: string): VaultSetupPayload | null {
   try {
     const obj = JSON.parse(data);
-    if (obj.type !== 'kvv_setup' || !obj.pubkey || !obj.vaultId || !obj.network) return null;
+    if ((obj.type !== 'kvv_setup' && obj.type !== 'kvv_setup2') || !obj.pubkey || !obj.vaultId || !obj.network) return null;
     if (typeof obj.pubkey !== 'string' || obj.pubkey.length !== 66) return null;
+    obj.pv = obj.type === 'kvv_setup2' ? 2 : 1;
     return obj as VaultSetupPayload;
   } catch { return null; }
 }
@@ -148,6 +160,16 @@ export function parseVaultSetupQR(data: string): VaultSetupPayload | null {
  * One fresh k per input (same rule as buyerBuildTemplate). Phone keeps nonces
  * ONLY until vaultAggregate returns, then destroys them.
  */
+/** [KV_VAULT_FEE_SHAPE] canonical vault min fee for the ACTUAL template shape (builder + verifier). */
+export function vaultMinFee(inputCount: number, outputCount: number): bigint {
+  return BigInt(inputCount * 115000 + outputCount * 48000 + 5000);
+}
+/** Highest fee an honest builder declares for this shape: a 1-output template may absorb
+ *  change up to the 2-output fee + 600-sompi dust boundary. */
+export function vaultMaxHonestFee(inputCount: number, outputCount: number): bigint {
+  return outputCount === 1 ? vaultMinFee(inputCount, 2) + 600n : vaultMinFee(inputCount, outputCount);
+}
+
 export function vaultBuildSpendTemplate(params: {
   vault: VaultInfo;
   privateKeyHex: string;   // phone's key
@@ -176,16 +198,21 @@ export function vaultBuildSpendTemplate(params: {
   }
 
   const totalIn = sorted.reduce((s, u) => s + BigInt(u.amount), 0n);
-  // Fee floor mirrors canonical formula, assume 2 outputs (recipient + change)
-  const fee = params.fee || BigInt(sorted.length * 115000 + 2 * 48000 + 5000);
-  if (amountSompi + fee > totalIn) {
-    return { error: 'Insufficient vault balance: need ' + (amountSompi + fee) + ', have ' + totalIn };
+  // [KV_VAULT_FEE_SHAPE] fee for the ACTUAL output count: 2 (recipient + change) when the
+  // change is non-dust, else 1 output with the leftover absorbed into the declared fee.
+  const fee2 = params.fee || vaultMinFee(sorted.length, 2);
+  const fee1 = params.fee || vaultMinFee(sorted.length, 1);
+  if (amountSompi + fee1 > totalIn) {
+    return { error: 'Insufficient vault balance: need ' + (amountSompi + fee1) + ', have ' + totalIn };
   }
 
-  const change = totalIn - amountSompi - fee;
+  const change = totalIn - amountSompi - fee2;
   const outputs: { v: string; s: string }[] = [{ v: amountSompi.toString(), s: recipientScript }];
-  if (change > 546n) outputs.push({ v: change.toString(), s: vault.escrowScript }); // change stays in vault
-  // change <= 546 (dust): absorbed into fee implicitly (outputs+fee < inputs is fine — verified below as non-inflation)
+  // [KV_VAULT_FEE_EXACT] dust change is absorbed into the DECLARED fee so the
+  // cosigner's check (declared fee == sum(in) - sum(out)) holds exactly.
+  let declaredFee = fee2;
+  if (change > 600n) outputs.push({ v: change.toString(), s: vault.escrowScript }); // change stays in vault
+  else declaredFee = totalIn - amountSompi; // 1 output: fee1 + leftover (<= fee2 - fee1 + 600)
 
   const nonces: FrostNonce[] = sorted.map(() =>
     generateNonce(privateKeyHex, vault.myPubkey, vault.cosignerPubkey, vault.counter)
@@ -194,8 +221,9 @@ export function vaultBuildSpendTemplate(params: {
   const template: TxTemplate = {
     u: sorted.map((u) => ({ t: u.txId, i: u.index, a: u.amount, s: u.scriptPubKey })),
     o: outputs,
-    f: fee.toString(),
+    f: declaredFee.toString(),
     R: nonces.map((n) => n.R_hex),
+    R2: nonces.map((n) => n.R2_hex as string), // KV_MUSIG2: a hijacked cosigner can't run the dust/ROS forgery
     agr: 'VAULT_' + vault.vaultId,
     lt: '0',
   };
@@ -236,6 +264,11 @@ export function vaultVerifySpendTemplate(
   amountSompi?: bigint;
   changeSompi?: bigint;
   feeSompi?: bigint;
+  /** [KV_VAULT_ALL_OUTPUTS] every non-change output (what actually leaves the vault). */
+  outputs?: { script: string; sompi: bigint }[];
+  /** Real fee = sum(inputs) - sum(outputs). Equals feeSompi when valid. */
+  computedFeeSompi?: bigint;
+  declaredFeeSompi?: bigint;
 } {
   if (!Array.isArray(template.R) || template.R.length !== template.u.length) {
     return { valid: false, error: 'Template must carry one R nonce per input (v2).' };
@@ -255,7 +288,8 @@ export function vaultVerifySpendTemplate(
     return { valid: false, error: 'Vault spend must have 1-2 outputs, saw ' + template.o.length };
   }
   for (let i = 0; i < template.o.length; i++) {
-    if (!isPureP2PK(template.o[i].s)) {
+    // KV_VAULT_P2SH: change back to a hashed vault is its own escrow script, not pure P2PK
+    if (template.o[i].s !== vault.escrowScript && !isPureP2PK(template.o[i].s)) {
       return { valid: false, error: 'Output ' + i + ' is not standard P2PK — possible covenant.' };
     }
   }
@@ -266,30 +300,67 @@ export function vaultVerifySpendTemplate(
   if (totalOut + fee > totalIn) {
     return { valid: false, error: 'Inflation: outputs + fee exceed inputs.' };
   }
-  const minFee = BigInt(template.u.length * 115000 + template.o.length * 48000 + 5000);
-  if (fee < minFee) {
-    return { valid: false, error: 'Fee too low: ' + fee + ' < ' + minFee };
+  // [KV_VAULT_REAL_FEE] the fee the network actually takes is in - out. A
+  // declared fee lower than that hides burned funds from the human.
+  const computedFee = totalIn - totalOut;
+  if (computedFee !== fee) {
+    return {
+      valid: false,
+      error: 'Fee mismatch: request declares ' + fee + ' sompi but inputs - outputs = ' + computedFee +
+        ' sompi. Refusing to sign.',
+    };
+  }
+  const minFee = vaultMinFee(template.u.length, template.o.length); // [KV_VAULT_FEE_SHAPE]
+  if (computedFee < minFee) {
+    return { valid: false, error: 'Fee too low: ' + computedFee + ' < ' + minFee };
   }
 
-  // Identify change (pays back to vault) vs recipient
-  const changeIdx = template.o.findIndex((o) => o.s === vault.escrowScript);
-  const recipIdx = template.o.findIndex((o) => o.s !== vault.escrowScript);
-  if (recipIdx < 0) {
+  // [KV_VAULT_ALL_OUTPUTS] change = pays back to the vault; EVERY other output is a recipient.
+  let change = 0n;
+  const recipients: { script: string; sompi: bigint }[] = [];
+  for (const o of template.o) {
+    if (o.s === vault.escrowScript) change += BigInt(o.v);
+    else recipients.push({ script: o.s, sompi: BigInt(o.v) });
+  }
+  const selfSweep = recipients.length === 0;
+  const sent = selfSweep ? totalOut : recipients.reduce((s, r) => s + r.sompi, 0n);
+
+  // Absurd-fee guard: > 1 KAS, or > 10% of the amount sent (the standard
+  // minimum fee for this template shape is always allowed).
+  const ONE_KAS = 100_000_000n;
+  if (computedFee > ONE_KAS) {
+    return { valid: false, error: 'Fee is absurd: ' + computedFee + ' sompi (> 1 KAS). Refusing to sign.' };
+  }
+  if (computedFee * 10n > sent && computedFee > vaultMaxHonestFee(template.u.length, template.o.length) + 1000n) { // [KV_VAULT_FEE_SHAPE]
+    return {
+      valid: false,
+      error: 'Fee is absurd: ' + computedFee + ' sompi is more than 10% of the ' + sent +
+        ' sompi being sent. Refusing to sign.',
+    };
+  }
+
+  if (selfSweep) {
     // Self-sweep (consolidation back into vault) — allowed, recipient IS the vault
     return {
       valid: true,
       recipientScript: vault.escrowScript,
       amountSompi: totalOut,
       changeSompi: 0n,
-      feeSompi: fee,
+      feeSompi: computedFee,
+      outputs: [],
+      computedFeeSompi: computedFee,
+      declaredFeeSompi: fee,
     };
   }
   return {
     valid: true,
-    recipientScript: template.o[recipIdx].s,
-    amountSompi: BigInt(template.o[recipIdx].v),
-    changeSompi: changeIdx >= 0 ? BigInt(template.o[changeIdx].v) : 0n,
-    feeSompi: fee,
+    recipientScript: recipients[0].script,
+    amountSompi: sent,
+    changeSompi: change,
+    feeSompi: computedFee,
+    outputs: recipients,
+    computedFeeSompi: computedFee,
+    declaredFeeSompi: fee,
   };
 }
 
@@ -305,6 +376,9 @@ export function vaultCosignTemplate(params: {
 
   const v = vaultVerifySpendTemplate(template, vault);
   if (!v.valid) return { error: v.error || 'Vault template verification failed' };
+  if (!Array.isArray(template.R2) || template.R2.length !== template.u.length) {
+    return { error: 'This vault template uses the old one-nonce signing - update KasVillage on both devices and build a fresh one.' };
+  }
 
   const agg = deriveAggregateKey(vault.myPubkey, vault.cosignerPubkey, vault.counter);
   assertLMatch(agg, template.u, 'vaultCosignTemplate', vault.counter); // [L-GUARD]
@@ -318,14 +392,15 @@ export function vaultCosignTemplate(params: {
 
   const partials: string[] = [];
   const myR: string[] = [];
+  const myR2: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
-    const nonce = generateNonce(privateKeyHex, vault.myPubkey, vault.cosignerPubkey, vault.counter); // fresh k per input
-    myR.push(nonce.R_hex);
+    const nonce = generateNonce(privateKeyHex, vault.myPubkey, vault.cosignerPubkey, vault.counter); // fresh (k, k2) per input
+    myR.push(nonce.R_hex); myR2.push(nonce.R2_hex as string);
     const shHex = bytesToHex(computeSighash(inputs, outputs, i, 0n));
-    partials.push(partialSign(nonce, template.R[i], agg.aggXOnly, shHex).s_hex);
+    partials.push(partialSign2(nonce, template.R[i], (template.R2 as string[])[i], agg.aggXOnly, shHex).s_hex);
   }
 
-  const response: SellerResponse = { R: myR, s: partials };
+  const response: SellerResponse = { R: myR, R2: myR2, s: partials };
   return { response, responseB64: encodeResponse(response) };
 }
 
@@ -354,6 +429,12 @@ export function vaultAggregate(params: {
   if (cosignerResponse.s.length !== template.u.length) {
     return { error: 'Cosigner sent ' + cosignerResponse.s.length + ' partial(s) for ' + template.u.length + ' input(s).' };
   }
+  // KV_MUSIG2: two-nonce only, and the stored nonces must be the ones in the template.
+  if (!Array.isArray(template.R2) || template.R2.length !== template.u.length) return { error: 'Vault template is one-nonce - build a fresh one.' };
+  if (!Array.isArray(cosignerResponse.R2) || cosignerResponse.R2.length !== template.u.length) return { error: 'Cosigner answered with the old one-nonce signing. Do NOT broadcast - update KasVillage on the cosigner.' };
+  for (let i = 0; i < nonces.length; i++) {
+    if (nonces[i].k2 === undefined || nonces[i].R_hex !== template.R[i] || nonces[i].R2_hex !== template.R2[i]) return { error: 'Stored nonces do not match this template - build a fresh one.' };
+  }
 
   const agg = deriveAggregateKey(vault.myPubkey, vault.cosignerPubkey, vault.counter);
   assertLMatch(agg, template.u, 'vaultAggregate', vault.counter); // [L-GUARD]
@@ -368,7 +449,7 @@ export function vaultAggregate(params: {
   const signatures: string[] = [];
   for (let i = 0; i < inputs.length; i++) {
     const shHex = bytesToHex(computeSighash(inputs, outputs, i, 0n));
-    const myPartial = partialSign(nonces[i], cosignerResponse.R[i], agg.aggXOnly, shHex);
+    const myPartial = partialSign2(nonces[i], cosignerResponse.R[i], (cosignerResponse.R2 as string[])[i], agg.aggXOnly, shHex);
     const sigHex = aggregateSigs(myPartial.R_agg_x_hex, myPartial.s_hex, cosignerResponse.s[i]);
     if (!verifySig(sigHex, shHex, agg.aggXOnly)) {
       return { error: 'Input ' + i + ' failed BIP340 verification. Aborting.' };
@@ -376,7 +457,8 @@ export function vaultAggregate(params: {
     signatures.push(sigHex);
   }
 
-  return { txBody: buildTxBody(template, signatures), signatures };
+  // KV_VAULT_P2SH: a hashed vault's inputs reveal the aggregate-key script at spend time
+  return { txBody: buildTxBody(template, signatures, vault.p2sh ? p2pkScript(agg.aggXOnly) : undefined), signatures };
 }
 
 // ============================================================================
@@ -463,3 +545,70 @@ export function parseAssembledResponse(payloadB64: string): SellerResponse | nul
 // QR transport   : chunkForQR, QrAssembler, templateToQRFrames, responseToQRFrames,
 //                  parseAssembledTemplate, parseAssembledResponse
 // ============================================================================
+
+
+// ============================================================================
+// SECTION 6: PAPER COSIGN KEY (KV_PAPER_COSIGN)
+// ============================================================================
+// The cosigner can be a key that lives only on paper: shown ONCE as a QR + 64 hex at setup,
+// never stored. At spend time it is scanned (or typed), signs with fresh two-nonce values,
+// and is dropped. Format: KVCK1|<vaultId>|<network>|<64-hex private key>
+// ============================================================================
+
+export function makePaperCosignKey(vaultId: string, network: KaspaNetwork, p2sh = false): { privHex: string; pubkey: string; qr: string } {
+  const privHex = bytesToHex((_secp as any).utils.randomPrivateKey());
+  const pubkey = bytesToHex(_secp.getPublicKey(hexToBytes(privHex), true));
+  // KVCK2 = the vault this key cosigns lives at a HASHED address (restore must re-derive it that way)
+  return { privHex, pubkey, qr: (p2sh ? 'KVCK2|' : 'KVCK1|') + vaultId + '|' + network + '|' + privHex };
+}
+
+/** Accepts the full KVCK1 QR text, or just the 64 hex characters (typed from paper). */
+export function parsePaperCosignKey(raw: string, vault: VaultInfo): { privHex: string } | { error: string } {
+  const t = String(raw || '').trim();
+  let privHex = '';
+  if (t.startsWith('KVCK1|') || t.startsWith('KVCK2|')) {
+    const [, vid, net, k] = t.split('|');
+    if (vid !== vault.vaultId) return { error: 'This cosign key belongs to a different vault.' };
+    if (net !== vault.network) return { error: 'This cosign key is for ' + net + ', the vault is on ' + vault.network + '.' };
+    privHex = String(k || '').toLowerCase();
+  } else {
+    privHex = t.replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+  }
+  if (!/^[0-9a-f]{64}$/.test(privHex)) return { error: 'Not a cosign key (expected the QR or 64 hex characters).' };
+  let pub = '';
+  try { pub = bytesToHex(_secp.getPublicKey(hexToBytes(privHex), true)); } catch { return { error: 'Invalid key.' }; }
+  if (pub !== vault.cosignerPubkey) return { error: 'This key does not match this vault\'s cosigner - check the paper.' };
+  return { privHex };
+}
+
+/** Cosign a spend template with the scanned paper key (verify -> two-nonce sign). */
+export function paperCosignTemplate(vault: VaultInfo, privHex: string, template: TxTemplate): { response: SellerResponse; responseB64: string } | { error: string } {
+  const cosignerView: VaultInfo = { ...vault, myPubkey: vault.cosignerPubkey, cosignerPubkey: vault.myPubkey };
+  return vaultCosignTemplate({ privateKeyHex: privHex, vault: cosignerView, template });
+}
+
+/** Recovery: rebuild a paper-cosign vault on a (new) phone from the restored wallet key
+ *  plus the paper QR (which carries the vault id and network). Nothing secret is stored. */
+export function restorePaperVault(raw: string, myPubkey: string): { vault: VaultInfo } | { error: string } {
+  const t = String(raw || '').trim();
+  if (!t.startsWith('KVCK1|') && !t.startsWith('KVCK2|')) return { error: 'Scan the cosign QR from your paper (it starts with KVCK).' };
+  const p2sh = t.startsWith('KVCK2|'); // KV_VAULT_P2SH: KVCK2 vaults live at the hashed address
+  const [, vid, net, k] = t.split('|');
+  const privHex = String(k || '').toLowerCase();
+  if (!vid || !/^[0-9a-f]{64}$/.test(privHex) || !['mainnet', 'testnet-10', 'testnet-11'].includes(String(net))) return { error: 'Not a valid cosign QR.' };
+  let pub = '';
+  try { pub = bytesToHex(_secp.getPublicKey(hexToBytes(privHex), true)); } catch { return { error: 'Invalid key.' }; }
+  if (pub === myPubkey) return { error: 'That key is this phone\'s own key.' };
+  return { vault: { ...deriveVault({ vaultId: vid, myPubkey, cosignerPubkey: pub, network: net as KaspaNetwork, p2sh }), paperCosign: true } };
+}
+
+/** Public facts from a paper cosign QR (vault id, network, cosign pubkey). The private key in
+ *  it is used only to compute the pubkey and is not returned or stored. */
+export function paperQrPublic(raw: string): { vaultId: string; network: KaspaNetwork; pubkey: string; p2sh: boolean } | { error: string } {
+  const t = String(raw || '').trim();
+  if (!t.startsWith('KVCK1|') && !t.startsWith('KVCK2|')) return { error: 'Scan the cosign QR from your paper (it starts with KVCK).' };
+  const [, vid, net, k] = t.split('|');
+  if (!vid || !/^[0-9a-f]{64}$/i.test(String(k || '')) || !['mainnet', 'testnet-10', 'testnet-11'].includes(String(net))) return { error: 'Not a valid cosign QR.' };
+  try { return { vaultId: vid, network: net as KaspaNetwork, pubkey: bytesToHex(_secp.getPublicKey(hexToBytes(String(k).toLowerCase()), true)), p2sh: t.startsWith('KVCK2|') }; }
+  catch { return { error: 'Invalid key.' }; }
+}

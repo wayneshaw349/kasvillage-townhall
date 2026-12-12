@@ -17,7 +17,7 @@ import { blake2b } from '@noble/hashes/blake2b';
 const N_ORDER = BigInt('0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141');
 
 // ============================================================================
-// KASPA SIGHASH � Blake2b-256 with TransactionSigningHash domain key
+// KASPA SIGHASH · Blake2b-256 with TransactionSigningHash domain key
 // Must match kaspa_rest_tx.ts computeSighash exactly
 // ============================================================================
 const KASPA_HASH_KEY = new TextEncoder().encode('TransactionSigningHash');
@@ -85,7 +85,11 @@ export interface FrostAddress {
   sessionId: string;
   verificationCode: string;
   createdAt: number;
+  p2sh?: boolean;          // KV_ESCROW_P2SH: escrow lives at the HASHED address (chain never shows the key)
 }
+
+/** KV_ESCROW_P2SH: a Kaspa address whose first payload character is 'p' is a hashed (ScriptHash) address. */
+export const kvIsHashedAddr = (a: string): boolean => (String(a || '').split(':')[1] || '')[0] === 'p';
 
 export interface FrostPartialSig {
   partialSig: string;
@@ -151,12 +155,14 @@ export function deriveAggregatePubkey(pubkeyA: string, pubkeyB: string, agreemen
   return bytesToHex(P_agg.toRawBytes(true)); // 33-byte compressed pubkey
 }
 
-export function aggregateToAddress(aggregatePubkey: string, network: KaspaNetwork): string {
+export function aggregateToAddress(aggregatePubkey: string, network: KaspaNetwork, p2sh = false): string {
   const prefix = network === 'mainnet' ? 'kaspa' : 'kaspatest';
   // aggregatePubkey is a real 33-byte compressed EC point
-  // Use x-only (32 bytes) for P2PK address � looks like a normal Kaspa address
+  // Use x-only (32 bytes) for P2PK address · looks like a normal Kaspa address
   const aggBytes = hexToBytes(aggregatePubkey);
   const xOnlyBytes = aggBytes.length === 33 ? aggBytes.slice(1) : aggBytes;
+  // KV_ESCROW_P2SH: hashed escrow - the chain shows blake2b-256 of the script, never the key
+  if (p2sh) return require('./kv_savings_core').sqP2shAddress(bytesToHex(xOnlyBytes), network);
 
   const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
   function kaspaPolymod(values: number[]): bigint {
@@ -208,6 +214,7 @@ export function deriveFrostAddressLocal(params: {
   pubkeyB: string;
   network: KaspaNetwork;
   agreementId?: string;
+  p2sh?: boolean;          // KV_ESCROW_P2SH: MUST match the form the agreement was created with
 }): FrostAddress {
   const { pubkeyA, pubkeyB, network, agreementId } = params;
   let frostCounter = params.frostCounter; // agrNonceDerived
@@ -216,7 +223,7 @@ export function deriveFrostAddressLocal(params: {
   }
   const [pk1, pk2] = [pubkeyA, pubkeyB].sort();
   const aggregatedPubkey = deriveAggregatePubkey(pk1, pk2, agreementId, frostCounter);
-  const address = aggregateToAddress(aggregatedPubkey, network);
+  const address = aggregateToAddress(aggregatedPubkey, network, !!params.p2sh);
   const verificationCode = generateVerificationCode(pk1, pk2);
 
   return {
@@ -229,6 +236,7 @@ export function deriveFrostAddressLocal(params: {
     sessionId: agreementId || `FROST_${Date.now()}`,
     verificationCode,
     createdAt: Date.now(),
+    ...(params.p2sh ? { p2sh: true } : {}),
   };
 }
 
@@ -238,6 +246,8 @@ export function verifyFrostAddress(
   theirPubkey: string,
   network: KaspaNetwork
 ): { valid: boolean; expected: string; code: string } {
+  // KV_DEPRECATED: drops the agreement counter/agreementId, so it can "verify" the wrong address. No callers.
+  throw new Error('verifyFrostAddress deprecated - do not use (ignores agreement counter); use deriveAddress/assertLMatch from canonical_agreement_steps');
   const local = deriveFrostAddressLocal({ pubkeyA: myPubkey, pubkeyB: theirPubkey, network });
   return {
     valid: local.address === claimedAddress,
@@ -252,6 +262,8 @@ export function verifyFrostAddress(
 
 
 export function aggregatePartialSigs(sigA: string, sigB: string): string {
+  // KV_DEPRECATED: lifts x-only R with a guessed parity and never recomputes e - wrong R_agg. No callers.
+  throw new Error('aggregatePartialSigs deprecated - do not use (wrong R); use buyerAggregate/aggregateSigs from canonical_agreement_steps');
   const sigABytes = hexToBytes(sigA);
   const sigBBytes = hexToBytes(sigB);
 
@@ -260,7 +272,7 @@ export function aggregatePartialSigs(sigA: string, sigB: string): string {
   }
 
   // R_agg = R_A + R_B (EC point addition on secp256k1)
-  // R is x-only (32 bytes) � lift to full point, add, compress back to x-only
+  // R is x-only (32 bytes) · lift to full point, add, compress back to x-only
   let R_A; try { R_A = (secp as any).ProjectivePoint.fromHex(new Uint8Array([0x02, ...sigABytes.slice(0, 32)])); } catch { R_A = (secp as any).ProjectivePoint.fromHex(new Uint8Array([0x03, ...sigABytes.slice(0, 32)])); }
   let R_B; try { R_B = (secp as any).ProjectivePoint.fromHex(new Uint8Array([0x02, ...sigBBytes.slice(0, 32)])); } catch { R_B = (secp as any).ProjectivePoint.fromHex(new Uint8Array([0x03, ...sigBBytes.slice(0, 32)])); }
   const R_agg = R_A.add(R_B);
@@ -586,6 +598,7 @@ export async function connectToWifiPeer(
   myName?: string,
   onProgress?: (p: ExchangeProgress) => void
 ): Promise<PeerInfo> {
+  if (ip !== null) throw new Error('Wi-Fi pairing was removed - use QR or paste'); /* KV_NO_LAN_FROST */
   onProgress?.({ phase: 'connecting', progress: 20, message: `Connecting to ${ip}...` });
   const response = await fetch(`http://${ip}:${port}/frost/pubkey`, {
     method: 'POST',
@@ -603,6 +616,7 @@ export async function connectToWifiPeer(
 // ----------------------------------------------------------------------------
 
 export async function getTailscaleIP(): Promise<string | null> {
+  if (Date.now() > 0) return null; /* KV_NO_LAN_TSIP: Tailscale removed */
   try {
     const ip = await getLocalIP();
     if (ip && ip.startsWith('100.') && parseInt(ip.split('.')[1]) >= 64) return ip;
@@ -792,7 +806,7 @@ export function cleanup(): void {
 
 /** Validate escrow destination is standard P2PK, not a covenant. */
 export async function validateEscrowDestination(
-  address: string, network: KaspaNetwork = 'testnet-10'
+  address: string, network: KaspaNetwork = require('./kv_net').KV_NET
 ): Promise<{ safe: boolean; reason?: string }> {
   const prefix = network === 'mainnet' ? 'kaspa:' : 'kaspatest:';
   if (!address.startsWith(prefix)) return { safe: false, reason: "Invalid address prefix" };

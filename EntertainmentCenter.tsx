@@ -59,98 +59,8 @@ const BOARD_COLORS: Record<string, { bg: string; text: string }> = {
   Incubator: { bg: '#059669', text: '#FFFFFF' },
 };
 
-// ============================================================================
-// MOCK DATA
-// ============================================================================
-
-const mockDApps: DApp[] = [
-  {
-    id: 'dapp-1',
-    name: 'KasSwap DEX',
-    category: 'DeFi',
-    board: 'Elite',
-    url: 'https://kasswap.example.com',
-    stakeKas: 5200,
-    lockStart: '2025-01-01',
-    lockEnd: '2026-01-01',
-    trustScore: 9800,
-    ownerApt: 'APT-101',
-    verified: true,
-    price: 0,
-  },
-  {
-    id: 'dapp-2',
-    name: 'Village Chess',
-    category: 'Game',
-    board: 'Main',
-    url: 'https://chess.example.com',
-    stakeKas: 800,
-    lockStart: '2025-03-01',
-    lockEnd: '2025-12-31',
-    trustScore: 3200,
-    ownerApt: 'APT-205',
-    verified: true,
-    price: 5,
-  },
-  {
-    id: 'dapp-3',
-    name: 'NFT Gallery',
-    category: 'Art',
-    board: 'Incubator',
-    url: 'https://gallery.example.com',
-    stakeKas: 150,
-    lockStart: '2025-06-01',
-    lockEnd: '2025-09-30',
-    trustScore: 650,
-    ownerApt: 'APT-412',
-    verified: false,
-    price: 0,
-  },
-  {
-    id: 'dapp-4',
-    name: 'Prediction Market',
-    category: 'DeFi',
-    board: 'Main',
-    url: 'https://predict.example.com',
-    stakeKas: 1200,
-    lockStart: '2025-02-15',
-    lockEnd: '2026-02-15',
-    trustScore: 4100,
-    ownerApt: 'APT-118',
-    verified: true,
-    price: 0,
-  },
-];
-
-const mockBookshelf: BookshelfItem[] = [
-  {
-    id: 'book-1',
-    type: 'abstract',
-    title: 'Zero-Knowledge Proofs in L2 Systems',
-    author: 'Dr. A. Nakamoto',
-    abstractSummary: 'Survey of ZK implementations in blockchain layer 2 solutions',
-    costKas: 25,
-    purchased: true,
-    purchasedAt: Date.now() - 86400000 * 5,
-  },
-  {
-    id: 'book-2',
-    type: 'tutoring',
-    title: 'Rust Smart Contract Development',
-    author: 'Prof. K. Buterin',
-    costKas: 100,
-    purchased: false,
-  },
-  {
-    id: 'book-3',
-    type: 'audit',
-    title: 'Security Audit: KasSwap V2',
-    author: 'ChainSec Labs',
-    abstractSummary: 'Comprehensive audit of token swap logic',
-    costKas: 500,
-    purchased: false,
-  },
-];
+// KV_NO_MOCKS: launch build ships no example content - lanes start empty and fill
+// from the chain (installed/published games) and real purchases only.
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -392,7 +302,7 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
   const [activeTab, setActiveTab] = useState<'dapps' | 'bookshelf'>('dapps');
   const [activeBoard, setActiveBoard] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [dapps, setDapps] = useState<DApp[]>(mockDApps);
+  const [dapps, setDapps] = useState<DApp[]>([]); // KV_NO_MOCKS
   const [playingChain, setPlayingChain] = useState<any>(null);
   useEffect(() => {
     (async () => {
@@ -419,7 +329,7 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
       } catch (e) { console.warn('[EC] installed games load failed:', e); }
     })();
   }, []);
-  const [bookshelf, setBookshelf] = useState<BookshelfItem[]>(mockBookshelf);
+  const [bookshelf, setBookshelf] = useState<BookshelfItem[]>([]); // KV_NO_MOCKS
   const [selectedDApp, setSelectedDApp] = useState<DApp | null>(null);
   // In-app engine player. null = not playing; otherwise the fetched
   // descriptor plus the record it came from.
@@ -438,7 +348,7 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
       // the artifact - same bytes DOWNLOAD verified against HEAD.
       setLaunching(false);
       const RN = require('react-native');
-      RN.Alert.alert(
+      require('./kv_prompt').kvChoose( // KV_EC_DELETE: 4 buttons (Android Alert shows only 3)
         dapp.name,
         'Saved on this phone (verified vs HEAD ' + String(_cg.head).slice(0, 12) + '\u2026). Plays offline.',
         [
@@ -451,6 +361,21 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
                 if (!info.exists) { RN.Alert.alert('Not cached yet', 'Open the game once (PLAY) or re-download it in the Mailbox, then export.'); return; }
                 await RN.Share.share({ url: uri, title: (dapp.name || 'game') + '.html' });
               } catch (e: any) { RN.Alert.alert('Export failed', String(e?.message || e)); }
+            } },
+          { text: 'DELETE FROM PHONE', style: 'destructive', onPress: () => {
+              RN.Alert.alert('Delete ' + (dapp.name || 'this game') + '?', 'Removes it from this phone only. It stays on chain, so you can download it again from the Mailbox (while it is still posted). Nothing is spent.', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Delete', style: 'destructive', onPress: async () => {
+                  try {
+                    const AS = require('@react-native-async-storage/async-storage').default;
+                    const inst: any[] = JSON.parse((await AS.getItem('kv_installed_games')) || '[]');
+                    await AS.setItem('kv_installed_games', JSON.stringify(inst.filter((g: any) => !(g && (g.head === _cg.head)))));
+                    try { const FS = require('expo-file-system/legacy'); await FS.deleteAsync(FS.documentDirectory + 'kv_games/' + _cg.head + '.html', { idempotent: true }); } catch {}
+                    setDapps((prev) => prev.filter((d) => d.id !== dapp.id));
+                    RN.Alert.alert('Deleted', (dapp.name || 'Game') + ' was removed from this phone.');
+                  } catch (e: any) { RN.Alert.alert('Delete failed', String(e?.message || e)); }
+                } },
+              ]);
             } },
           { text: 'Cancel', style: 'cancel' },
         ],
@@ -481,11 +406,12 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
         // record carries an attested hash, and its validate() gates the rest.
         setPlayingGame({ dapp, descriptor: text });
       } else {
-        Linking.openURL(dapp.url);
+        // KV_CHAIN_ONLY_DAPPS: not a KasVillage scene -> not opened in a browser either
+        require('react-native').Alert.alert('Not available', 'This DApp is not published on chain, so KasVillage cannot run it.');
       }
     } catch (e) {
-      // Unreachable content: fall back to the browser rather than a dead tap.
-      Linking.openURL(dapp.url);
+      // KV_CHAIN_ONLY_DAPPS: no browser fallback
+      require('react-native').Alert.alert('Not available', 'This DApp could not be loaded.');
     }
     setLaunching(false);
   };
@@ -526,9 +452,10 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
       <OnChainPageView
         storeAddress={playingChain.manifestAddress}
         pageHash={playingChain.manifestHash}
-        network={'testnet-10'}
+        network={require('./kv_net').KV_NET}
         game={{ manifestAddress: playingChain.manifestAddress, manifestHash: playingChain.manifestHash, head: playingChain.head,
-          anchor_hash: (playingChain as any).anchor_hash, daa_from: (playingChain as any).daa_from, daa_to: (playingChain as any).daa_to }}
+          anchor_hash: (playingChain as any).anchor_hash, daa_from: (playingChain as any).daa_from, daa_to: (playingChain as any).daa_to,
+          relay: (playingChain as any).relay /* KV_DEV_RELAY */ }}
         onClose={() => setPlayingChain(null)}
       />
     );
@@ -560,7 +487,12 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
       
       {/* Header */}
       <View style={styles.header}>
-        <View>
+        {onClose ? ( /* KV_EC_BACK */
+          <TouchableOpacity onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} style={{ paddingVertical: 6, paddingHorizontal: 12, marginRight: 10, borderRadius: 16, borderWidth: 1, borderColor: '#d6a54a', backgroundColor: '#2a2118' }}>
+            <Text style={{ color: '#f0c860', fontWeight: '800', fontSize: 14 }}>{'\u2039 Back'}</Text>
+          </TouchableOpacity>
+        ) : null}
+        <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle}>🎮 Entertainment Center</Text>
           <Text style={styles.headerSubtitle}>DApps, Games & Academic Research</Text>
         </View>
@@ -652,17 +584,7 @@ export const EntertainmentCenter: React.FC<{ navigation?: any; onClose?: () => v
               </View>
             )}
             
-            {/* Build DApp CTA */}
-            <TouchableOpacity 
-              style={styles.buildCta}
-              onPress={() => Linking.openURL('https://claude.ai/code')}
-            >
-              <Text style={styles.buildCtaIcon}>🛠️</Text>
-              <View>
-                <Text style={styles.buildCtaTitle}>Build Your Own DApp</Text>
-                <Text style={styles.buildCtaSubtitle}>Claude Code IDE</Text>
-              </View>
-            </TouchableOpacity>
+            {/* KV_NO_CLAUDE_CTA removed */}
           </>
         ) : (
           <>

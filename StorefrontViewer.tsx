@@ -140,11 +140,7 @@ const ALLOWED_DOMAIN_PATTERNS = [
 /**
  * Validate if URL is from a whitelisted domain
  */
-const isWhitelistedUrl = (url: string): boolean => {
-  if (!url) return false;
-  const lowerUrl = url.toLowerCase();
-  return ALLOWED_DOMAIN_PATTERNS.some(domain => lowerUrl.includes(domain));
-};
+const isWhitelistedUrl = (url: string): boolean => { const u = String(url || '').trim(); return require('./kv_link_whitelist').isWhitelistedUrl(/^https?:\/\//i.test(u) ? u.replace(/^http:/i, 'https:') : 'https://' + u); }; // shared host-exact check (bare 'instagram.com/x' still works)
 
 /**
  * Get platform name from URL
@@ -249,7 +245,7 @@ const HeroSection: React.FC<SectionPreviewProps> = ({ section, theme }) => (
 
 const BrandBarSection: React.FC<SectionPreviewProps> = ({ section, theme, storefront }) => (
   <View style={sectionStyles.brandBar}>
-    {storefront?.logoUrl && isWhitelistedUrl(storefront.logoUrl) ? (
+    {false /* KV_PROCEDURAL_LOGO: no photo logos */ && storefront?.logoUrl ? (
       <Image
         source={{ uri: storefront.logoUrl }}
         style={[
@@ -277,7 +273,7 @@ const ProductCardSection: React.FC<SectionPreviewProps> = ({ section, theme, sto
   
   const handleViewOnSocial = () => {
     if (section.visualsUrl && isWhitelistedUrl(section.visualsUrl)) {
-      Linking.openURL(section.visualsUrl);
+      require('./kv_link_whitelist').openWhitelisted(section.visualsUrl);
     } else if (section.visualsUrl) {
       Alert.alert('Invalid Link', 'This link is not from an approved platform.');
     }
@@ -354,7 +350,7 @@ const SocialBlockSection: React.FC<SectionPreviewProps> = ({ section, theme, sto
                 sectionStyles.socialIcon,
                 { backgroundColor: hasLink ? (PLATFORM_STYLES[p.label]?.bg || COLORS.stone700) : COLORS.stone200 }
               ]}
-              onPress={() => hasLink && Linking.openURL(url)}
+              onPress={() => hasLink && require('./kv_link_whitelist').openWhitelisted(url)}
               disabled={!hasLink}
             >
               <Text style={[sectionStyles.socialEmoji, !hasLink && { opacity: 0.3 }]}>
@@ -573,7 +569,7 @@ const CouponCard: React.FC<CouponCardProps> = ({ coupon, storefront, onStartAgre
   
   const handleViewOnPlatform = () => {
     if (coupon.visualsUrl && isWhitelistedUrl(coupon.visualsUrl)) {
-      Linking.openURL(coupon.visualsUrl);
+      require('./kv_link_whitelist').openWhitelisted(coupon.visualsUrl);
     }
   };
   
@@ -607,7 +603,7 @@ const CouponCard: React.FC<CouponCardProps> = ({ coupon, storefront, onStartAgre
                 <TouchableOpacity
                   key={key}
                   style={[couponStyles.socialButton, { backgroundColor: bg }]}
-                  onPress={() => Linking.openURL(url as string)}
+                  onPress={() => require('./kv_link_whitelist').openWhitelisted(url as string)}
                 >
                   <Text style={couponStyles.socialButtonText}>{label}</Text>
                 </TouchableOpacity>
@@ -805,7 +801,10 @@ interface StashItemCardProps {
   item: any;
 }
 
-const StashItemCard: React.FC<StashItemCardProps> = ({ item }) => {
+const StashItemCard: React.FC<StashItemCardProps> = ({ item: rawItem }) => {
+  // KV_ITEM_PHOTO: the Workspace editor saves the per-item post link as `socialUrl`;
+  // this viewer only read `visualsUrl`, so the link never showed. Accept both.
+  const item = { ...rawItem, visualsUrl: rawItem?.visualsUrl || rawItem?.socialUrl };
   const platform = item.visualsPlatform || getPlatformFromUrl(item.visualsUrl);
   const platformStyle = platform ? PLATFORM_STYLES[platform] : null;
   
@@ -818,10 +817,15 @@ const StashItemCard: React.FC<StashItemCardProps> = ({ item }) => {
       {item.kaspaPrice > 0 && (
         <Text style={stashStyles.price}>{item.kaspaPrice.toLocaleString()} KAS</Text>
       )}
+      {(item.name || item.title) ? (
+        <TouchableOpacity onPress={() => require('./kv_compare').kvComparePrices(item.name || item.title, Number(item.kaspaPrice || 0))} style={{ marginBottom: rs.s(8) }}>
+          <Text style={{ fontSize: rs.font(11), fontWeight: '700', color: '#2563eb' }}>🔎 Compare prices</Text>
+        </TouchableOpacity>
+      ) : null}
       {item.visualsUrl && isWhitelistedUrl(item.visualsUrl) && (
         <TouchableOpacity
           style={[stashStyles.viewButton, { backgroundColor: platformStyle?.bg || COLORS.stone700 }]}
-          onPress={() => Linking.openURL(item.visualsUrl)}
+          onPress={() => require('./kv_link_whitelist').openWhitelisted(item.visualsUrl)}
         >
           <Text style={stashStyles.viewButtonText}>
             {platformStyle?.emoji || '🔗'} View on {platform || 'Social'}
@@ -1185,7 +1189,7 @@ export const StorefrontViewer: React.FC<StorefrontViewerProps> = ({
           {/* Header */}
           <View style={[styles.header, { backgroundColor: theme.primary }]}>
             <View style={styles.headerLeft}>
-              {storefront?.logoUrl && isWhitelistedUrl(storefront.logoUrl) ? (
+              {false /* KV_PROCEDURAL_LOGO: no photo logos */ && storefront?.logoUrl ? (
                 <Image
                   source={{ uri: storefront.logoUrl }}
                   style={[
@@ -1193,7 +1197,11 @@ export const StorefrontViewer: React.FC<StorefrontViewerProps> = ({
                     storefront.logoShape === 'square' ? { borderRadius: rs.s(8) } : { borderRadius: rs.s(20) }
                   ]}
                 />
-              ) : null}
+              ) : (
+                <View style={{ width: rs.s(32), height: rs.s(32), borderRadius: storefront?.logoShape === 'square' ? rs.s(8) : rs.s(16), backgroundColor: (theme as any).accent || '#a855f7', alignItems: 'center', justifyContent: 'center', marginRight: rs.s(8) }}>
+                  <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: rs.font(14) }}>{String(storefront?.brandName || '?').trim().charAt(0).toUpperCase()}</Text>
+                </View>
+              )}
               <Text style={styles.headerTitle}>
                 {storefront?.brandName || hostName}
               </Text>
@@ -1277,6 +1285,7 @@ export const StorefrontViewer: React.FC<StorefrontViewerProps> = ({
             )}
           </ScrollView>
         </View>
+        {(() => { const { KvCompareHost } = require('./kv_compare'); return <KvCompareHost />; })()}{/* KV_COMPARE_PP */}
       </View>
     </Modal>
   );

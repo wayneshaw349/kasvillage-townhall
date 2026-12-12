@@ -39,8 +39,7 @@ export const KV_FROST_VAULT_ADDR_KEY = 'kv_frost_vault_address';
 /** Load the stored FROST vault (null if none). */
 export async function loadFrostVault(): Promise<VaultInfo | null> {
   try {
-    const raw = await SecureStore.getItemAsync(KV_FROST_VAULT_KEY);
-    return raw ? (JSON.parse(raw) as VaultInfo) : null;
+    return (await require('./kv_vault_active').kvFrostVaultActive()) as VaultInfo | null; // KV_VAULT_ACTIVE
   } catch { return null; }
 }
 
@@ -57,7 +56,7 @@ export interface VaultSetupScreenProps {
 }
 
 export const VaultSetupScreen: React.FC<VaultSetupScreenProps> = ({
-  visible, onClose, getMyPubkey, network = 'testnet-10', onCreated,
+  visible, onClose, getMyPubkey, network = require('./kv_net').KV_NET, onCreated,
 }) => {
   const [step, setStep] = useState<Step>('start');
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +64,7 @@ export const VaultSetupScreen: React.FC<VaultSetupScreenProps> = ({
   const [vaultId, setVaultId] = useState('');
   const [myQR, setMyQR] = useState('');
   const [theirPubkey, setTheirPubkey] = useState('');
+  const [theirPv, setTheirPv] = useState<1 | 2>(2); // KV_VAULT_P2SH: both phones hashed (2) unless the other is old
   const [vault, setVault] = useState<VaultInfo | null>(null);
   const [pasteBuf, setPasteBuf] = useState('');
   const [camGranted, setCamGranted] = useState(false);
@@ -124,17 +124,18 @@ export const VaultSetupScreen: React.FC<VaultSetupScreenProps> = ({
 
     setError(null);
     if (!vaultId) {
-      // Joiner: adopt their vaultId and show my QR back — do NOT auto-derive yet
+      // Joiner: adopt their vaultId and show my QR back — do NOT auto-derive yet.
+      // KV_VAULT_P2SH: mirror the creator's version, so an old creator still gets a QR it can scan
       setVaultId(p.vaultId);
-      setMyQR(makeVaultSetupQR({ pubkey: myPubkey, vaultId: p.vaultId, network }));
-      setTheirPubkey(p.pubkey);
+      setMyQR(makeVaultSetupQR({ pubkey: myPubkey, vaultId: p.vaultId, network, legacy: p.pv !== 2 }));
+      setTheirPubkey(p.pubkey); setTheirPv(p.pv === 2 ? 2 : 1);
       setWaitingForCreatorScan(true); // Joiner waits for creator to scan before deriving
       return;
     } else if (p.vaultId !== vaultId) {
       setError('Vault ID mismatch — the other device is in a different session');
       return;
     }
-    setTheirPubkey(p.pubkey);
+    setTheirPubkey(p.pubkey); setTheirPv(p.pv === 2 ? 2 : 1);
   }, [myPubkey, vaultId, network]);
 
   // Both sides present -> derive (but Joiner must manually continue after showing their QR)
@@ -142,13 +143,15 @@ export const VaultSetupScreen: React.FC<VaultSetupScreenProps> = ({
     if (step !== 'exchange' || !theirPubkey || !vaultId || !myPubkey) return;
     if (waitingForCreatorScan) return; // Joiner: wait for manual "Continue" tap
     try {
-      const v = deriveVault({ vaultId, myPubkey, cosignerPubkey: theirPubkey, network });
+      // (theirPv is in the deps below so a late version change re-derives consistently)
+      // KV_VAULT_P2SH: hashed only when BOTH phones are new - the other side's payload version says so
+      const v = deriveVault({ vaultId, myPubkey, cosignerPubkey: theirPubkey, network, p2sh: theirPv === 2 });
       setVault(v);
       setStep('confirm');
     } catch (e: any) {
       setError(e?.message || 'Derivation failed');
     }
-  }, [step, theirPubkey, vaultId, myPubkey, network, waitingForCreatorScan]);
+  }, [step, theirPubkey, theirPv, vaultId, myPubkey, network, waitingForCreatorScan]);
 
   const handlePaste = async () => {
     const text = pasteBuf.trim() || (await Clipboard.getStringAsync()).trim();

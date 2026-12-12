@@ -13,12 +13,15 @@ import { schnorr } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 declare const __DEV__: boolean;
-const TOWNHALL_URL = __DEV__
-  ? 'http://localhost:8080'
-  : 'https://kasvillage.app.runonflux.io';
+// Always the live relay: dev builds run on a phone, where "localhost" is the phone itself.
+const TOWNHALL_URL = 'https://kasvillage.app.runonflux.io';
 
-// ---- pin after Flux deploy (GET /api/canary/pubkey). Empty = TOFU with warn.
-export const PINNED_ATTEST_PUBKEY: string = '7480a21cc3f6cb6d98947202b2ae4081ea0d481d3e3619971969c224afb4fe42';
+// ---- KV_ATTEST_RETIRED: the attest key was exposed in the public Flux spec, so TOWNHALL_ATTEST_SK
+// was removed from the deployment and the canary now returns UNSIGNED verdicts (advisory only).
+// Real protection is local: the wallet enforces the same scan patterns on-device, pages are
+// hash-verified and sandboxed, stats use ZK proofs, moderation uses KV_MOD_PUBKEY. Nothing pins here.
+// If a signed canary ever returns (key kept OFF the public spec), pin its pubkey again via wire_attest_pin.cjs.
+export const PINNED_ATTEST_PUBKEY: string = '';
 
 export interface CanaryFinding {
   code: string;
@@ -102,12 +105,17 @@ export function verifyCanaryAttestation(
 
 export async function scanUrl(url: string): Promise<CanaryScanResult> {
   try {
-    const resp = await fetch(`${TOWNHALL_URL}/api/canary/scan`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
-    const data = await resp.json();
+    const ctl = new AbortController(); const _t = setTimeout(() => ctl.abort(), 25000); // relay worst case ~4 hops x 10s
+    let data: any;
+    try {
+      const resp = await fetch(`${TOWNHALL_URL}/api/canary/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+        signal: ctl.signal,
+      });
+      data = await resp.json();
+    } finally { clearTimeout(_t); }
     if (data.error && !data.verdict) {
       return { verdict: null, digest: null, sig: null, attestPubkey: null, verified: false, pinMatch: false, error: data.error };
     }
