@@ -698,6 +698,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
   const [mnemonic, setMnemonic] = useState('');
   const [walletAddress, setWalletAddress] = useState('');
   const [kasBalance, setKasBalance] = useState(0);
+  const [allBal, setAllBal] = useState<{ total: number; free: number } | null>(null); // KV_PROFILE_BAL: all addresses, from the same ledger the Dashboard uses
   const [txId, setTxId] = useState<string | null>(null);
   const [kaspaAddress, setKaspaAddress] = useState<string | null>(null);
   const [showAvatar, setShowAvatar] = useState(false);
@@ -774,6 +775,15 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
             }
           } catch {}
         }
+        try {
+          const AS = require('@react-native-async-storage/async-storage').default;
+          const raw = await AS.getItem('kv_utxo_ledger');
+          if (raw) {
+            let t = 0n, f = 0n;
+            for (const e of JSON.parse(raw) as Array<{ amountSompi: string; status: string }>) { const a = BigInt(e.amountSompi); t += a; if (e.status === 'free') f += a; }
+            setAllBal({ total: Number(t) / 1e8, free: Number(f) / 1e8 });
+          }
+        } catch {}
         const verified = await SecureStore.getItemAsync('kv_verified');
         if (verified === 'true') {
           setStats(prev => ({ ...prev, xp: Math.max(prev.xp, 200), tier: 'Verified' }));
@@ -983,12 +993,36 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
         )}
 
         {/* KAS Balance */}
-        {kasBalance > 0 && (
-          <View style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#44403C' }}>{/* KV_UI card */}
-            <Text style={{ color: '#888', fontSize: 12 }}>Balance</Text>
-            <Text style={{ color: '#10B981', fontSize: 18, fontWeight: 'bold' }}>{__sm ? STREAMER_BAL : kasBalance.toFixed(4) + ' KASPA'}</Text>
-          </View>
-        )}
+        {(kasBalance > 0 || (allBal && allBal.total > 0)) && (() => {
+          const total = allBal && allBal.total > 0 ? Math.max(allBal.total, kasBalance) : kasBalance;
+          const other = Math.max(0, total - kasBalance);
+          const k = (n: number) => (__sm ? STREAMER_BAL : n.toFixed(4) + ' KAS');
+          const info = () => Alert.alert('Your money, explained',
+            'All your money: everything you hold, in every address this wallet owns.\n\n' +
+            'Main address: your public address, tied to your ID. Anyone can look up what is in it - keep only small amounts here.\n\n' +
+            'Hidden addresses and deals: where most of your money should live. Hidden addresses keep your key out of sight, and coins locked in agreements count here until the deal pays out.\n\n' +
+            'Both add up in one balance - you can spend from all of them.');
+          return (
+            <TouchableOpacity activeOpacity={0.8} onPress={info} style={{ backgroundColor: '#292524', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#44403C' }}>{/* KV_UI card */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ color: '#A8A29E', fontSize: 12 }}>All your money</Text>
+                <Text style={{ color: '#D4AF37', fontSize: 12, fontWeight: '700' }}>What's this? ⓘ</Text>
+              </View>
+              <Text style={{ color: '#10B981', fontSize: 22, fontWeight: '800', marginTop: 2 }}>{k(total)}</Text>
+              <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: '#44403C', paddingTop: 8 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                  <Text style={{ color: '#A8A29E', fontSize: 13 }}>🌐 Main address (public)</Text>
+                  <Text style={{ color: '#FFFFFF', fontSize: 13 }}>{k(kasBalance)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                  <Text style={{ color: '#A8A29E', fontSize: 13 }}>🔒 Hidden addresses & deals</Text>
+                  <Text style={{ color: '#FFFFFF', fontSize: 13 }}>{k(other)}</Text>
+                </View>
+              </View>
+              {!allBal ? <Text style={{ color: '#A8A29E', fontSize: 12, marginTop: 6 }}>Open the Dashboard once to add up your hidden addresses.</Text> : null}
+            </TouchableOpacity>
+          );
+        })()}
 
         {/* KV_PROTECTION: every shield in one place */}
         {(() => { const { ProtectionCard } = require('./kv_protection'); return <ProtectionCard />; })()}
