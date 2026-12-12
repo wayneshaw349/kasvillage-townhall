@@ -604,7 +604,7 @@ const StatsLookup: React.FC<{ myApt: string | null; myAddress: string | null; my
 
       {result && !result.error && result.proofVerified && (
         <TouchableOpacity
-          onPress={async () => { if ((result as any).proofJson) { await Clipboard.setStringAsync(JSON.stringify({ kind: 'stats', proof: (result as any).proofJson, check: 'POST ' + TOWNHALL_BASE + '/api/verify/stats-check' })); Alert.alert('Proof copied', 'Anyone can verify it at /api/verify/stats-check.'); } }}
+          onPress={async () => { if ((result as any).proofJson) { await Clipboard.setStringAsync(JSON.stringify({ kind: 'stats', proof: (result as any).proofJson, check: 'POST ' + TOWNHALL_BASE + '/api/verify/stats-check' })); Alert.alert('Proof copied', 'Anyone can check it.'); } }}
           style={{
             marginTop: rs.s(8),
             padding: rs.s(10),
@@ -1115,7 +1115,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
     }
     
     if (sendType === 'dapp' && !sendCodeUrl.trim()) {
-      Alert.alert('Error', 'Code URL is required for DApp verification');
+      Alert.alert('Error', 'Add the link to your DApp code so it can be checked');
       return;
     }
     
@@ -1317,7 +1317,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
       if (!p) { Alert.alert('Not found', 'This proof is no longer on this phone.'); return; }
       const bundle = { kind: p.kind, name, proof: p.proof, check: 'POST ' + TOWNHALL_BASE + '/api/verify/' + p.kind + '-check  body: {"proof": <proof>}' };
       await Clipboard.setStringAsync(JSON.stringify(bundle));
-      Alert.alert('Proof copied', 'Paste it anywhere. Anyone can verify it at /api/verify/' + p.kind + '-check against the published VK.');
+      Alert.alert('Proof copied', 'Paste it anywhere. Anyone can check it at /api/verify/' + p.kind + '-check against the published VK.');
     } catch (error) {
       Alert.alert('Error', 'Failed to copy proof');
     }
@@ -1434,10 +1434,10 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         if (data.proof_hash) await SecureStore.setItemAsync('kv_verification_tx', String(data.proof_hash));
         Alert.alert('✓ Verified!', 'Town Hall verified your identity' + (data.proof_hash ? '. Proof: ' + String(data.proof_hash).slice(0, 24) + '…' : '.'));
       } else {
-        Alert.alert('Verification Failed', data.error || 'Please try again.');
+        Alert.alert('Check did not pass', data.error || 'Please try again.');
       }
     } catch (error) {
-      Alert.alert('Verification Failed', 'Network error. Please try again.');
+      Alert.alert('Check did not pass', 'Network error. Please try again.');
     }
     
     setIsVerifying(false);
@@ -1636,7 +1636,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                   {false && (
                     <TouchableOpacity style={styles.resultVerifyBtn}>
                       <Shield size={rs.s(16)} color={COLORS.white} />
-                      <Text style={styles.resultVerifyText}>Verify This DApp</Text>
+                      <Text style={styles.resultVerifyText}>Check this DApp</Text>
                     </TouchableOpacity>
                   )}
                   
@@ -1785,7 +1785,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         {/* Verification Events History */}
         {verificationEvents.length > 0 && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>📜 Verification History</Text>
+            <Text style={styles.cardTitle}>📜 Past checks</Text>
             {verificationEvents.slice(0, 5).map((event) => (
               <View key={event.id} style={styles.eventRow}>
                 <View style={styles.eventIcon}>
@@ -1820,7 +1820,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         
         {/* Verify Your Content Section */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🛡️ Verify Your Content</Text>
+          <Text style={styles.cardTitle}>🛡️ Get your work checked</Text>
           <Text style={styles.cardSubtitle}>
             Verification makes your storefronts, DApps, academics, and services visible in search.
             Proofs are checked against the public verifier and kept on your phone - FREE.
@@ -1837,7 +1837,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
                 style={{ backgroundColor: '#F59E0B', borderRadius: 10, padding: 12, marginTop: 10, alignItems: 'center', width: '100%' }}
                 onPress={() => { setIsVerified(false); }}
               >
-                <Text style={{ color: '#000', fontWeight: '700', fontSize: 13 }}>Re-verify</Text>
+                <Text style={{ color: '#000', fontWeight: '700', fontSize: 13 }}>Check again</Text>
               </TouchableOpacity>
             </View>
           ) : traitCount >= 6 ? (
@@ -1851,7 +1851,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               ) : (
                 <>
                   <Shield size={rs.s(20)} color={COLORS.white} />
-                  <Text style={styles.verifyBtnText}>Verify Now (FREE)</Text>
+                  <Text style={styles.verifyBtnText}>Check now (free)</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -1895,7 +1895,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         {/* Info Section */}
         {thTab === 'mine' ? (<>
         <View style={styles.infoCard}>
-          <Text style={styles.infoTitle}>How Verification Works</Text>
+          <Text style={styles.infoTitle}>How checks work</Text>
           <View style={styles.infoRow}>
             <Text style={styles.infoBullet}>1.</Text>
             <Text style={styles.infoText}>
@@ -1905,7 +1905,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
           <View style={styles.infoRow}>
             <Text style={styles.infoBullet}>2.</Text>
             <Text style={styles.infoText}>
-              Click "Verify Now" — Town Hall checks it and posts an attestation
+              Tap "Check now" — Town Hall looks it over and signs off on it
             </Text>
           </View>
           <View style={styles.infoRow}>
@@ -1945,7 +1945,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>📤 Submit for Verification</Text>
+              <Text style={styles.modalTitle}>📤 Send to be checked</Text>
               <TouchableOpacity onPress={() => setShowSendModal(false)}>
                 <XCircle size={rs.s(24)} color={COLORS.stone400} />
               </TouchableOpacity>
@@ -1979,7 +1979,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
               style={styles.modalInput}
               value={sendName}
               onChangeText={setSendName}
-              placeholder={sendType === 'stats' ? 'Stats Verification' : `My ${sendType} name...`}
+              placeholder={sendType === 'stats' ? 'My stats' : `My ${sendType} name...`}
               placeholderTextColor={COLORS.stone400}
             />
             
@@ -2004,7 +2004,7 @@ export const TownHallScreen: React.FC<TownHallScreenProps> = ({ onClose, onNavig
             {/* Stats preview */}
             {sendType === 'stats' && myStats && (
               <View style={styles.statsPreview}>
-                <Text style={styles.statsPreviewTitle}>Stats to Verify:</Text>
+                <Text style={styles.statsPreviewTitle}>Stats to check:</Text>
                 <Text style={styles.statsPreviewText}>
                   XP: {myStats.xp} | Success: {myStats.successes} | Deadlock: {myStats.deadlocks}
                 </Text>

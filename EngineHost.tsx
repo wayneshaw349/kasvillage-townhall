@@ -268,7 +268,7 @@ export const EngineHost: React.FC<EngineHostProps> = ({
   // ---- render --------------------------------------------------------------
   if (phase === 'hashing') {
     return (
-      <View style={styles.center}><Text style={styles.dim}>Verifying game…</Text></View>
+      <View style={styles.center}><Text style={styles.dim}>Checking game…</Text></View>
     );
   }
   if (phase === 'hash_mismatch') {

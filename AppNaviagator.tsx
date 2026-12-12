@@ -627,7 +627,7 @@ const QuizGate: React.FC<QuizGateProps> = ({ onSuccess, onFail }) => {
           disabled={!selectedAnswer || feedback !== null}
         >
           <Text style={styles.submitButtonText}>
-            {feedback === null ? 'Confirm' : 'Verifying...'}
+            {feedback === null ? 'Confirm' : 'Checking...'}
           </Text>
         </TouchableOpacity>
         

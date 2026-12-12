@@ -591,7 +591,7 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({
           {isReturningUser ? 'Welcome Back!' : 'Entering the Village...'}
         </Text>
         <Text style={styles.loadingSubtitle}>
-          {isReturningUser ? 'Quick verification' : 'Preparing your apartment application'}
+          {isReturningUser ? 'Quick check' : 'Preparing your apartment application'}
         </Text>
       </View>
     );
@@ -625,7 +625,7 @@ export const OnboardingScreen: React.FC<OnboardingProps> = ({
       <View style={styles.failedContainer}>
         <View style={styles.failedCard}>
           <AlertTriangle size={rs.s(64)} color={COLORS.red600} />
-          <Text style={styles.failedTitle}>Verification Failed</Text>
+          <Text style={styles.failedTitle}>Check did not pass</Text>
           <Text style={styles.failedText}>Your identity check did not pass.</Text>
           
           <View style={styles.tipsBox}>

@@ -108,7 +108,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
       const { verifyBundle, fetchAnchor } = require('./stat_records');
       let recs: any[] = [];
       try { recs = JSON.parse(raw).records || []; } catch { setBundleRes({ ok: false, errors: ['Not valid bundle JSON.'] }); setBundleBusy(false); return; }
-      if (!recs.length) { setBundleRes({ ok: false, empty: true, errors: ['No completed agreements yet - there is nothing to verify. A bundle fills in after their first settled trade.'] }); setBundleBusy(false); return; }
+      if (!recs.length) { setBundleRes({ ok: false, empty: true, errors: ['No completed agreements yet - there is nothing to check. A bundle fills in after their first settled trade.'] }); setBundleBusy(false); return; }
       const owner = String(recs[0].myPubkey || '');
       const v: any = verifyBundle(raw, owner);
       const distinct = new Set(recs.map((r: any) => _xo(r.cpPubkey)).filter(Boolean)).size;
@@ -189,7 +189,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
       }
       setVerified(r);
     } catch (e: any) {
-      setVerified({ valid: false, reason: e?.message || 'Verify error' });
+      setVerified({ valid: false, reason: e?.message || 'Check error' });
     } finally { setLoading(false); }
   };
 

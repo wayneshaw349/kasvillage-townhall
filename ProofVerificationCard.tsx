@@ -80,7 +80,7 @@ export const ProofVerificationCard: React.FC<Props> = ({ proof, pubkey }) => {
     };
 
     await Clipboard.setStringAsync(JSON.stringify(bundle, null, 2));
-    Alert.alert('Copied', 'Verification bundle copied to clipboard. Paste into any AI or verifier tool.');
+    Alert.alert('Copied', 'Proof copied. Anyone can paste it into a checker to see it is real.');
   };
 
   return (
@@ -124,7 +124,7 @@ export const ProofVerificationCard: React.FC<Props> = ({ proof, pubkey }) => {
 
           {/* Copy Button */}
           <TouchableOpacity style={s.copyBtn} onPress={copyVerificationBundle}>
-            <Text style={s.copyBtnText}>📋 Copy Verification Bundle</Text>
+            <Text style={s.copyBtnText}>📋 Copy proof to share</Text>
           </TouchableOpacity>
 
           <Text style={s.hint}>
