@@ -107,14 +107,8 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
 
   const words = mnemonic ? mnemonic.split(' ') : [];
 
-  const handleCopyMnemonic = async () => {
-    try {
-      await Clipboard.setStringAsync(mnemonic); setTimeout(() => { Clipboard.getStringAsync().then((c: string) => { if (c === mnemonic) Clipboard.setStringAsync(''); }).catch(() => {}); }, 60000); /* KV_CLIP_CLEAR */
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      Alert.alert('Error', 'Failed to copy to clipboard');
-    }
+  const handleCopyMnemonic = () => { // KV_NO_COPY_SEED: never put seed words on the clipboard
+    Alert.alert('Write them down instead', require('./kv_screen_guard').KV_NO_COPY_SEED_MSG);
   };
 
   const handleExportLedger = async () => {
@@ -182,6 +176,7 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
 
   return (
     <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
+      {(() => { const { KvNoScreenshots } = require('./kv_screen_guard'); return <KvNoScreenshots tag="kv-seed-words" />; })()}
       <View style={styles.overlay}>
         <View style={styles.modal}>
           {/* HEADER */}
@@ -252,7 +247,7 @@ const MnemonicExportModal: React.FC<MnemonicExportModalProps> = ({
                   disabled={copied}
                 >
                   <Copy size={rs.s(16)} color={COLORS.white} style={{ marginRight: rs.s(8) }} />
-                  <Text style={styles.actionBtnText}>{copied ? '✓ Copied' : 'Copy All'}</Text>
+                  <Text style={styles.actionBtnText}>{'Why no copy?'}</Text>
                 </TouchableOpacity>
 
                 {selectedFormat === null ? (

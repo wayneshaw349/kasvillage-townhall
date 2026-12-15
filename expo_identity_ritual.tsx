@@ -9451,10 +9451,8 @@ function PhaseAnchor({ recipe, onComplete, onLocked }: { recipe: AvatarRecipe; o
     }
   };
   
-  const copyMnemonic = async () => {
-    if (mnemonic) {
-      await Clipboard.setStringAsync(mnemonic); setTimeout(() => { Clipboard.getStringAsync().then((c: string) => { if (c === mnemonic) Clipboard.setStringAsync(''); }).catch(() => {}); }, 60000); /* KV_CLIP_CLEAR */
-    }
+  const copyMnemonic = () => { // KV_NO_COPY_SEED: never put seed words on the clipboard
+    Alert.alert('Write them down instead', require('./kv_screen_guard').KV_NO_COPY_SEED_MSG);
   };
   
   // NETWORK SELECTION STATE
@@ -9690,7 +9688,7 @@ function PhaseAnchor({ recipe, onComplete, onLocked }: { recipe: AvatarRecipe; o
               <View style={styles.mnemonicBox}>
                 <Text style={styles.mnemonicWords}>{mnemonic}</Text>
                 <TouchableOpacity style={styles.copyMnemonicBtn} onPress={copyMnemonic}>
-                  <Text style={styles.copyMnemonicText}>Copy to Clipboard</Text>
+                  <Text style={styles.copyMnemonicText}>Why no copy?</Text>{(() => { const { KvNoScreenshots } = require('./kv_screen_guard'); return <KvNoScreenshots tag="kv-ritual-seed" />; })()}
                 </TouchableOpacity>
               </View>
             )}

@@ -142,11 +142,15 @@ export const CashNoteScreen: React.FC<{ onClose: () => void; initialMode?: 'home
     return (
       <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
         {SB ? <SB hidden={!slipUi} /> : null}
+        {(() => { // KV_SCREEN_GUARD: once this build can print, block screenshots of the paper wallet key
+          let canPrint = false; try { canPrint = !!require('expo-modules-core').requireOptionalNativeModule('ExpoPrint'); } catch {}
+          if (!canPrint) return null; const { KvNoScreenshots } = require('./kv_screen_guard'); return <KvNoScreenshots tag="kv-paper-wallet" />;
+        })()}
         {WV ? <WV source={{ html: slipHtml.screen }} originWhitelist={['about:blank']} javaScriptEnabled={false} scrollEnabled={false}
           onShouldStartLoadWithRequest={(r: any) => r.url === 'about:blank'} style={{ flex: 1, backgroundColor: '#FFFFFF' }} /> : null}
         {slipUi ? (
           <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(28,25,23,0.94)', padding: 16, paddingBottom: 30 }}>
-            <Text style={[st.b, { marginBottom: 6 }]}>Print it, or tap "Hide buttons" and screenshot it (print from Photos, then delete the screenshot - a screenshot is spendable too).</Text>
+            <Text style={[st.b, { marginBottom: 6 }]}>{(() => { let p = false; try { p = !!require('expo-modules-core').requireOptionalNativeModule('ExpoPrint'); } catch {} return p ? 'Print it. Screenshots are blocked here - a picture of this key is spendable by anyone who sees it.' : 'Print it, or tap "Hide buttons" and screenshot it (print from Photos, then delete the screenshot - a screenshot is spendable too).'; })()}</Text>
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity style={[st.sec, { flex: 1 }]} onPress={printNote}><Text style={st.secT}>Print</Text></TouchableOpacity>
               <TouchableOpacity style={[st.pri, { flex: 1 }]} onPress={() => setSlipUi(false)}><Text style={st.priT}>Hide buttons</Text></TouchableOpacity>
