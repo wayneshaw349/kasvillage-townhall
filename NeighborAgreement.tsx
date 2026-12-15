@@ -1318,6 +1318,7 @@ function parseClipboard(raw: string): {
   const [proposedSplit, setProposedSplit] = useState({ buyerGets: 0, sellerGets: 0 });
   const [isLoading, setIsLoading] = useState(false);
   const kvBusyMsg = React.useRef(''); // KV_BUSY: what the wait card says
+  const [kvPasteNote, setKvPasteNote] = React.useState(''); // KV_PASTE_NOTE: instant feedback under the paste box
   const [sellerResponseB64, setSellerResponseB64] = useState('');
   const [sellerTrackingNum, setSellerTrackingNum] = useState('');
   const [templateBuilt, setTemplateBuilt] = useState(false);
@@ -4341,7 +4342,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           <Text style={{ fontSize: rs.font(9), fontWeight: 'bold', color: r.role === 'buyer' ? '#166534' : '#1e40af' }}>{r.role.toUpperCase()}</Text>
                         </View>
                       </View>
-                      <Text style={{ fontSize: rs.font(10), color: '#6366f1', marginTop: 4 }}>{String(r.phase).replace(/_/g, ' ')} - {(r.balanceKas || 0).toFixed(2)} KAS in escrow</Text>
+                      <Text style={{ fontSize: rs.font(10), color: '#6366f1', marginTop: 4 }}>{String(r.phase).replace(/_/g, ' ')} - {(r.balanceKas || 0).toFixed(2)} KAS in the agreement</Text>
                       <Text style={{ fontSize: rs.font(9), color: '#78716c', marginTop: 2 }}>{r.agrId}  -  buyer {r.buyerKas} / seller {r.sellerKas} KAS</Text>
                     </TouchableOpacity>
                       <TouchableOpacity onPress={() => loadDossier(r.agrId)} style={{ marginTop: 4, backgroundColor: '#f1f5f9', borderRadius: 8, paddingVertical: 6, alignItems: 'center' }}>
@@ -4363,6 +4364,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     multiline
                     onChangeText={async (txt) => {
                       const v = kvDropTitle(txt).trim();
+                      setKvPasteNote(v.length > 20 ? '⏳ Got it - reading what you pasted…' : '');
                       // Check if KV proposal format
                       // Universal: detect what was pasted
                       // KV-STEP ROUTER: headered ceremony payloads route themselves. Stage-only.
@@ -4394,6 +4396,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         Alert.alert("Release Key Detected", "Buyer release info saved. Go to Release Funds to complete.");
                         return;
                       }
+                      if (v.indexOf("KV|") < 0) setKvPasteNote(''); // not a proposal - the other routes show their own pop-ups
                       const kvStart = v.indexOf("KV|"); if (kvStart >= 0) {
                         kvBusyMsg.current = 'Reading the proposal, checking both people on the Kaspa chain and setting up the agreement…'; setIsLoading(true); // KV_BUSY: buyer-proposal paste wait card
                         try {
@@ -4445,7 +4448,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               }}
                             ]);
                           }
-                        } catch(e) { console.warn("[Seller-Paste] Parse failed:", e); } finally { setIsLoading(false); }
+                        } catch(e) { console.warn("[Seller-Paste] Parse failed:", e); setKvPasteNote('⚠ Could not read that. Copy the whole proposal from the buyer (it starts with KV|) and paste again.'); } finally { setIsLoading(false); setKvPasteNote((n) => (n.startsWith('⏳') ? '✓ Done - check the pop-up above to accept or decline.' : n)); }
                       } else if (v.startsWith("AGR_") && v.length >= 10) {
                         // Direct AGR ID entry (existing flow)
                         console.log("[Seller-Paste] AGR ID entered:", v);
@@ -4454,6 +4457,12 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                     autoCapitalize="none"
                     autoCorrect={false}
                   />
+                  {kvPasteNote ? (
+                    <View style={{ marginTop: 8, backgroundColor: kvPasteNote.startsWith('⚠') ? '#fef2f2' : kvPasteNote.startsWith('✓') ? '#f0fdf4' : '#eef2ff', borderRadius: 10, padding: 10, flexDirection: 'row', alignItems: 'center' }}>
+                      {kvPasteNote.startsWith('⏳') ? <ActivityIndicator size="small" color="#4f46e5" style={{ marginRight: 8 }} /> : null}
+                      <Text style={{ flex: 1, fontSize: 13, color: kvPasteNote.startsWith('⚠') ? '#991b1b' : kvPasteNote.startsWith('✓') ? '#166534' : '#3730a3' }}>{kvPasteNote}</Text>
+                    </View>
+                  ) : null}
                 </View>
                 {false && inboxAgreements.length === 0 && !inboxLoading && ( /* KV_DEAL_UI: inbox list is off, so its empty message is too */
                   <View style={{ backgroundColor: '#F5F5F4', borderRadius: 8, padding: 20, alignItems: 'center' }}>
