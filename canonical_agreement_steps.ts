@@ -709,17 +709,26 @@ export function generateNonce(
   const aggBytes = hexToBytes(agg.aggPubkey);
   if (aggBytes[0] === 0x03) d = mod(N - d, N);
 
-  // Random k
-  const kBytes = (secp256k1 as any).utils.randomPrivateKey(); // type-only cast; runtime proven
-  let k = mod(BigInt('0x' + bytesToHex(kBytes)), N);
-  if (k === 0n) k = 1n;
+  // KV_HEDGED_NONCE: k = H(fresh randomness | my secret key | this agreement | which nonce).
+  // Same idea as the BIP-327 (MuSig2) NonceGen: even if the phone's random source were ever
+  // weak or biased (the Dec 2026 Ledger SDK bug), the secret key keeps every nonce unpredictable.
+  // Fresh randomness is still mixed in every time, so two signing sessions never share a nonce.
+  const _hedge = (which: number): bigint => {
+    const rand = (secp256k1 as any).utils.randomPrivateKey() as Uint8Array;
+    const tag = sha256(new TextEncoder().encode('KasVillage/hedged-nonce/v1'));
+    const ctx = new TextEncoder().encode([agg.aggPubkey, String(counter ?? ''), String(agreementId ?? ''), String(which)].join('|'));
+    const buf = new Uint8Array(64 + 32 + 32 + ctx.length);
+    buf.set(tag, 0); buf.set(tag, 32); buf.set(rand, 64); buf.set(hexToBytes(privateKeyHex.padStart(64, '0')), 96); buf.set(ctx, 128);
+    let v = mod(BigInt('0x' + bytesToHex(sha256(buf))), N);
+    return v === 0n ? 1n : v;
+  };
+  let k = _hedge(1);
 
   const R = G.multiply(k);
 
   // KV_MUSIG2: an independent second nonce. Every signing step (release, refund, kill)
   // is two-nonce; k2 has exactly the same never-reuse rule as k.
-  let k2 = mod(BigInt('0x' + bytesToHex((secp256k1 as any).utils.randomPrivateKey())), N);
-  if (k2 === 0n) k2 = 1n;
+  let k2 = _hedge(2);
 
   return {
     k,

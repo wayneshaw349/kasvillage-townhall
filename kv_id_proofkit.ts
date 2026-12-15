@@ -33,7 +33,7 @@ function _unb64(s: string): string { return decodeURIComponent(escape((globalThi
 /** A fresh challenge to send to the person who must prove themselves. */
 export function kvProofKitChallenge(): string {
   const r = new Uint8Array(16);
-  try { (globalThis as any).crypto.getRandomValues(r); } catch { for (let i = 0; i < 16; i++) r[i] = Math.floor(Math.random() * 256); }
+  try { (globalThis as any).crypto.getRandomValues(r); } catch { r.set(require('expo-crypto').getRandomBytes(16)); } // KV_NO_MATH_RANDOM
   return KV_CHALLENGE_PREFIX + bytesToHex(r) + '|' + Date.now();
 }
 
