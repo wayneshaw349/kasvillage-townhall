@@ -2762,7 +2762,8 @@ await SecureStore.setItemAsync('kv_frost_nonce_' + contract.agreementId, JSON.st
   const processSellerResponse = async () => {
     if (kvPsrLockRef.current) { console.log('[KV_INFLIGHT_LOCK] processSellerResponse already running - ignored'); return; }
     kvPsrLockRef.current = true;
-    try { await _processSellerResponseInner(); } finally { kvPsrLockRef.current = false; }
+    kvBusyMsg.current = 'Reading what you pasted, checking it against the chain and finishing your part…'; setIsLoading(true); // KV_BUSY: paste wait card
+    try { await _processSellerResponseInner(); } finally { kvPsrLockRef.current = false; setIsLoading(false); }
   };
   const _processSellerResponseInner = async () => {
     try {
@@ -4394,6 +4395,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                         return;
                       }
                       const kvStart = v.indexOf("KV|"); if (kvStart >= 0) {
+                        kvBusyMsg.current = 'Reading the proposal, checking both people on the Kaspa chain and setting up the agreement…'; setIsLoading(true); // KV_BUSY: buyer-proposal paste wait card
                         try {
                           const { parseProposal } = require("./kv_proposal");
                           const kvClean = v.substring(kvStart).split("\n")[0].replace(/\s*Sent from my iPhone.*$/i, "").trim(); const parsed = parseProposal(kvClean);
@@ -4443,7 +4445,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                               }}
                             ]);
                           }
-                        } catch(e) { console.warn("[Seller-Paste] Parse failed:", e); }
+                        } catch(e) { console.warn("[Seller-Paste] Parse failed:", e); } finally { setIsLoading(false); }
                       } else if (v.startsWith("AGR_") && v.length >= 10) {
                         // Direct AGR ID entry (existing flow)
                         console.log("[Seller-Paste] AGR ID entered:", v);
