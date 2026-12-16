@@ -206,6 +206,7 @@ export function kvCancelBlock(r: any, rec?: any): string | null {
   if (Number(r.balanceKas || 0) > 0) return 'Money is in the agreement. Use the cancel/refund steps inside the deal instead.';
   // KV_KILL_DONE: an empty agreement whose cancel ticket was already sent holds nothing - it may be cleared.
   const _killedEmpty = !!(rec && rec.killTxId) && Number(r.balanceKas || 0) === 0 && Number(r.utxoCount || 0) === 0;
+  if (r.neverFunded) return null; // KV_EVER_FUNDED: the chain shows no money ever reached this agreement
   if (PRE_MONEY.indexOf(String(r.phase || '')) < 0 && !(_killedEmpty && String(r.phase) === 'kill_dead')) return 'This deal reached a funding step. Open it and finish or cancel it inside the deal.';
   if (rec && rec.escrowTxId && !_killedEmpty) return 'A payment was already sent for this deal. Open it instead.';
   return null;

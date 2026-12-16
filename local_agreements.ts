@@ -343,6 +343,17 @@ async function readEscrowL1(frostAddress: string, network: string | undefined): 
   } catch { return null; }
 }
 
+// KV_EVER_FUNDED: how many transactions EVER touched the agreement address (null = could not check).
+async function escrowTxCount(frostAddress: string, network: string | undefined): Promise<number | null> {
+  try {
+    const r = await fetch(restBase(network) + '/addresses/' + frostAddress + '/transactions-count');
+    if (!r.ok) return null;
+    const j: any = await r.json();
+    const n = Number(j?.total ?? j?.count ?? NaN);
+    return isFinite(n) ? n : null;
+  } catch { return null; }
+}
+
 function near(value: number, target: number, tol = 0.05): boolean {
   if (target <= 0) return false;
   return Math.abs(value - target) <= target * tol;
@@ -395,6 +406,14 @@ export async function derivePhase(agrId: string): Promise<PhaseResult> {
   }
   if (utxoCount === 1 && rec.killTxId && near(balanceKas, sellerKas) && rec.step === 'kill_broadcast') {
     return { ...withL1, phase: 'kill_dead', l1Ok: true };
+  }
+  // KV_EVER_FUNDED: the phone thinks a deposit went in, but the agreement address is empty.
+  // Ask the chain whether money EVER arrived: never -> the deposit never landed (safe to clear);
+  // arrived and left -> the deal already paid out or was cancelled (ended).
+  if (balanceKas === 0 && utxoCount === 0 && (rec.step === 'seller_funded' || rec.step === 'kill_broadcast')) {
+    const n = await escrowTxCount(frostAddress, network);
+    if (n === 0) return { ...withL1, phase: 'cosigned', l1Ok: true, neverFunded: true } as any;
+    if (n !== null && n > 0) return { ...withL1, phase: rec.killTxId ? 'aborted' : 'complete', l1Ok: true };
   }
   if (near(balanceKas, sellerKas) && utxoCount === 1) {
     return { ...withL1, phase: 'seller_funded', l1Ok: true };

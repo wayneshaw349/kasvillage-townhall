@@ -105,3 +105,8 @@ function bannerRoute(txt: string): { kind: string; agr: string; body: string } |
   const funded = cb({ l1Ok: true, balanceKas: 0, utxoCount: 0, phase: 'seller_funded' }, { escrowTxId: 'e1' });
   console.log('kill-done clearable:', done === null ? 'PASS' : 'FAIL ' + done, '| money still in:', live ? 'PASS' : 'FAIL', '| funded w/o kill blocked:', funded ? 'PASS' : 'FAIL');
 }
+{
+  const { kvCancelBlock: cb } = require('./kv_deal_ui');
+  const nf = cb({ l1Ok: true, balanceKas: 0, utxoCount: 0, phase: 'cosigned', neverFunded: true }, { escrowTxId: 'e1' });
+  console.log('never-funded clearable:', nf === null ? 'PASS' : 'FAIL ' + nf);
+}

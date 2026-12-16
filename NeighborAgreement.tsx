@@ -2454,16 +2454,17 @@ Alert.alert('Funds Released!', 'TX: ' + (result.txId || '').slice(0, 16) + '...\
       for (const _a of _all) {
         if (!_a || !_a.agrId) continue;
         if (_a.step === 'aborted') continue;
-        let _phase = '', _bal = 0, _route = '', _b = 0, _se = 0, _frost = '', _l1 = false;
+        let _phase = '', _bal = 0, _route = '', _b = 0, _se = 0, _frost = '', _l1 = false, _uc = -1, _nf = false;
         try {
           const _ph = await _mod.derivePhase(_a.agrId);
           _phase = _ph.phase; _bal = _ph.balanceKas; _b = _ph.buyerKas; _se = _ph.sellerKas; _frost = _ph.frostAddress;
-          _route = _mod.routeForPhase(_ph.phase); _l1 = !!_ph.l1Ok;
+          _route = _mod.routeForPhase(_ph.phase); _l1 = !!_ph.l1Ok; _uc = Number((_ph as any).utxoCount ?? -1); _nf = !!(_ph as any).neverFunded;
+          if (_ph.phase === 'aborted') { try { await _mod.abortAgreement(_a.agrId, 'cancel ticket sent, agreement empty'); } catch {} continue; } // KV_KILL_DONE: cancelled and empty - off the list
           // KV_DEAL_SWIPE: a finished deal falls off the list for good
           if (_ph.phase === 'complete') { try { if (_a.step !== 'complete') await _mod.advanceStep(_a.agrId, 'complete'); } catch {} continue; }
         } catch (e) { console.warn('[LocalList] derivePhase failed', _a.agrId, e); _b = Number(_a.buyerAmountSompi || 0) / 1e8; _se = Number(_a.sellerAmountSompi || 0) / 1e8; }
         const _role = _a.role || (_a.origin === 'mine' ? 'buyer' : 'seller'); /* ROLE-LABEL-FIX: stored role wins; origin fallback only */
-        _rows.push({ agrId: _a.agrId, role: _role, phase: _phase || _a.step || 'proposed', route: _route, balanceKas: _bal, buyerKas: _b, sellerKas: _se, frostAddress: _frost, network: _a.network || 'testnet-10', frostCounter: _a.frostCounter, buyerPubkey: _a.buyerPubkey || '', sellerPubkey: _a.sellerPubkey || '', description: _a.description || _a.agrId /* RESUME-PUBKEY-FIX */, l1Ok: _l1, updatedAt: _a.updatedAt || _a.createdAt || 0 });
+        _rows.push({ agrId: _a.agrId, role: _role, phase: _phase || _a.step || 'proposed', route: _route, utxoCount: _uc, neverFunded: _nf, balanceKas: _bal, buyerKas: _b, sellerKas: _se, frostAddress: _frost, network: _a.network || 'testnet-10', frostCounter: _a.frostCounter, buyerPubkey: _a.buyerPubkey || '', sellerPubkey: _a.sellerPubkey || '', description: _a.description || _a.agrId /* RESUME-PUBKEY-FIX */, l1Ok: _l1, updatedAt: _a.updatedAt || _a.createdAt || 0 });
       }
       _rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       setLocalList(_rows);
