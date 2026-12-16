@@ -312,6 +312,15 @@ function KvBizEnvelope({ name, cat, stamp, colors, verified, verifiedLabel, chec
           {(lines || []).filter(Boolean).slice(0, 3).map((l: any, i: number) => (
             <Text key={i} style={{ color: '#3a3530', fontSize: 11, fontWeight: i === 0 ? '800' : '400' }} numberOfLines={1}>{l}</Text>
           ))}
+          {(() => { // KV_SCAM_CHECK: flag listings whose own words look like a scam
+            const f = require('./kv_scam_check').kvScamFlags([name, ...(lines || [])].filter(Boolean).join(' '));
+            if (!f.length) return null;
+            return (
+              <TouchableOpacity onPress={() => Alert.alert('Be careful with this listing', require('./kv_scam_check').kvScamWarningText([name, ...(lines || [])].filter(Boolean).join(' ')) + 'Only pay through a Neighbor Agreement, never outside the app.')}>
+                <Text style={{ color: '#b91c1c', fontSize: 11, fontWeight: '800', marginTop: 2 }} numberOfLines={1}>{(f[0].level === 'red' ? '🔴' : '🟠') + ' Looks like a scam - tap'}</Text>
+              </TouchableOpacity>
+            );
+          })()}
         </View>
         {/* facts + action on the color block */}
         <View style={{ position: 'absolute', right: 10, bottom: 10, width: '38%' }}>

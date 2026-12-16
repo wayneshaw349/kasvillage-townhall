@@ -4435,7 +4435,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                                   : '\n\nOn-chain history: none found';
                               }
                             } catch (_qe) { console.warn('[Scan] pre-trade lookup failed:', _qe); _kvScanLine = '\n\nOn-chain history: unavailable'; }
-                            Alert.alert("Proposal Found", "Item: " + (parsed.description || "N/A") + "\nAmount: " + (Number(parsed.buyerAmountSompi || 0)/1e8) + " KAS\nCode: " + (parsed.verificationCode || "") + _kvScanLine, [
+                            Alert.alert("Proposal Found", require("./kv_scam_check").kvScamWarningText(String(parsed.description || "")) + "Item: " + (parsed.description || "N/A") + "\nAmount: " + (Number(parsed.buyerAmountSompi || 0)/1e8) + " KAS\nCode: " + (parsed.verificationCode || "") + _kvScanLine, [
                               { text: "Cancel", style: "cancel" },
                               { text: "Accept", onPress: () => {
                                 // Find matching agreement in inbox or create from parsed data
