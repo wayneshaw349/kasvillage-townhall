@@ -385,6 +385,11 @@ export async function derivePhase(agrId: string): Promise<PhaseResult> {
   if (balanceKas === 0 && (rec.step === 'complete' || rec.step === 'buyer_funded')) {
     return { ...withL1, phase: 'complete', l1Ok: true };
   }
+  // KV_KILL_DONE: the cancel ticket (kill) was sent and the agreement address is now empty -
+  // the deposit went back, nothing is left at stake. Treat it as ended so it leaves the pending list.
+  if (balanceKas === 0 && utxoCount === 0 && rec.killTxId && rec.step === 'kill_broadcast') {
+    return { ...withL1, phase: 'aborted', l1Ok: true };
+  }
   if (near(balanceKas, totalKas) && utxoCount >= 2) {
     return { ...withL1, phase: 'fully_funded', l1Ok: true };
   }

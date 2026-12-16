@@ -96,3 +96,12 @@ function bannerRoute(txt: string): { kind: string; agr: string; body: string } |
   ok2(!!kvCancelBlock({ l1Ok: true, balanceKas: 0, phase: 'agreed' }, { escrowTxId: 'ab' }), 'sent tx blocked');
   console.log(`deal swipe: ${p2} passed, ${f2} failed`); if (f2) process.exit(1);
 }
+
+// KV_KILL_DONE: an emptied deal whose cancel ticket was sent may be cleared; one with money may not
+{
+  const { kvCancelBlock: cb } = require('./kv_deal_ui');
+  const done = cb({ l1Ok: true, balanceKas: 0, utxoCount: 0, phase: 'kill_dead' }, { killTxId: 'k1' });
+  const live = cb({ l1Ok: true, balanceKas: 5, utxoCount: 1, phase: 'kill_dead' }, { killTxId: 'k1' });
+  const funded = cb({ l1Ok: true, balanceKas: 0, utxoCount: 0, phase: 'seller_funded' }, { escrowTxId: 'e1' });
+  console.log('kill-done clearable:', done === null ? 'PASS' : 'FAIL ' + done, '| money still in:', live ? 'PASS' : 'FAIL', '| funded w/o kill blocked:', funded ? 'PASS' : 'FAIL');
+}
