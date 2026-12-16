@@ -54,7 +54,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
   const [bundleIn, setBundleIn] = useState('');
   const [bundleBusy, setBundleBusy] = useState(false);
   const [bundleRes, setBundleRes] = useState<any>(null);
-  const [tab, setTab] = useState<'check' | 'share'>('check'); // KV_PROOF_UI: two jobs, two tabs
+  const [tab, setTab] = useState<'check' | 'share' | 'met'>('check'); // KV_PROOF_UI: two jobs, two tabs
   const __tut = (() => { try { return require('./kv_tutorial').kvIsTutorial(); } catch { return false; } })();
   const [net, setNet] = useState<'mainnet' | 'testnet-10'>('testnet-10'); // KV_NET_FOLLOW: scans follow the wallet's network
   React.useEffect(() => {
@@ -138,7 +138,20 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
       }
       if (v.legacy) warns.push(v.legacy + ' legacy (v1) record(s): counterparty signature does not cover agreement/timeout/description.');
       if (anchorsTried && anchorsOk < anchorsTried) warns.push('Only ' + anchorsOk + '/' + anchorsTried + ' spot-checked anchors were found on the chain.');
-      setBundleRes({ ...v, owner, distinct, anchorsTried, anchorsOk, warns, liveLine });
+      // KV_MET: count in-person meetings whose signatures check out and that include this owner
+      let metPeople = 0;
+      try {
+        const M = require('./kv_met'); const xo = (k: string) => String(k || '').toLowerCase().slice(-64);
+        const ppl = new Set<string>();
+        for (const m of (JSON.parse(raw).met || [])) {
+          const r: any = { with: '', t: 0, offer: m.offer, reply: m.reply, role: 'offered' };
+          if (!M.kvMetVerifyRecord(r)) continue;
+          const a = String(m.offer).split('|')[1], b = String(m.reply).split('|')[3];
+          if (xo(a) === xo(owner)) ppl.add(xo(b)); else if (xo(b) === xo(owner)) ppl.add(xo(a));
+        }
+        metPeople = ppl.size;
+      } catch {}
+      setBundleRes({ ...v, owner, distinct, anchorsTried, anchorsOk, warns, liveLine, metPeople });
     } catch (e: any) { setBundleRes({ ok: false, errors: [String(e?.message || e)] }); }
     setBundleBusy(false);
   };
@@ -220,7 +233,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
             Check someone's deal record before you trade - or share yours. Every number comes from the Kaspa chain or from records both sides signed, so nobody can fake it.
           </Text>
           <View style={{ flexDirection: 'row', backgroundColor: C.card, borderRadius: rs.s(10), padding: 3, marginBottom: rs.s(14) }}>
-            {([['check', '🔍 Check someone'], ['share', '📤 Share my record']] as const).map(([k, l]) => (
+            {([['check', '🔍 Check'], ['share', '📤 Share mine'], ['met', '🤝 Met']] as const).map(([k, l]) => (
               <TouchableOpacity key={k} onPress={() => setTab(k)} style={{ flex: 1, paddingVertical: rs.s(10), borderRadius: rs.s(8), alignItems: 'center', backgroundColor: tab === k ? C.primary : 'transparent' }}>
                 <Text style={{ color: tab === k ? '#000' : C.muted, fontWeight: 'bold', fontSize: rs.font(13) }}>{l}</Text>
               </TouchableOpacity>
@@ -238,6 +251,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
           ) : null}
 
           {/* KV_PHONE_LOCAL: on-phone dual-signed evidence chain */}
+          {tab === 'met' ? (() => { const { KvMetInPerson } = require('./kv_met_card'); return <KvMetInPerson />; })() : null}
           {tab === 'share' ? (
           <View style={{ backgroundColor: C.card, borderRadius: rs.s(12), padding: rs.s(14), marginBottom: rs.s(14), borderWidth: 1, borderColor: C.border }}>
             <Text style={{ color: C.gold, fontWeight: 'bold', fontSize: rs.font(14) }}>My record ({myChain.length} finished deal{myChain.length === 1 ? '' : 's'})</Text>
@@ -388,6 +402,7 @@ export function PhoneProofScreen({ visible, onClose }: PhoneProofScreenProps) {
                   </Text>
                 ) : null}
                 {bundleRes.owner ? <Text style={{ color: C.muted, fontSize: rs.font(9), fontFamily: 'monospace', marginTop: rs.s(2) }}>{'for ' + bundleRes.owner.slice(0, 20) + '\u2026 - make sure this matches the pubkey on THEIR proposal'}</Text> : null}
+                {bundleRes.metPeople ? <Text style={{ color: C.green, fontSize: rs.font(12), fontWeight: 'bold', marginTop: rs.s(4) }}>{'🤝 Met ' + bundleRes.metPeople + ' ' + (bundleRes.metPeople === 1 ? 'person' : 'different people') + ' in person ✓ (both phones signed)'}</Text> : null}
                 {bundleRes.liveLine ? <Text style={{ color: C.muted, fontSize: rs.font(10), marginTop: rs.s(4) }}>{bundleRes.liveLine}</Text> : null}
                 {(bundleRes.warns || []).map((w: string, i: number) => <Text key={i} style={{ color: C.gold, fontSize: rs.font(10), marginTop: rs.s(4) }}>{'\u26a0 ' + w}</Text>)}
                 {(bundleRes.errors || []).slice(0, 3).map((e: string, i: number) => <Text key={'e' + i} style={{ color: C.red, fontSize: rs.font(10), marginTop: rs.s(4) }}>{e}</Text>)}

@@ -28,7 +28,7 @@ const rs = (size: number) => Math.round((size * SCREEN_WIDTH) / 375);
 // TYPES
 // ============================================================================
 
-type Mode = 'choose' | 'ble_receive' | 'send_proposal' | 'receive_proposal' | 'tally' | 'catalog' | 'shop' | 'verify' | 'tab_setup' | 'tab_customer';
+type Mode = 'choose' | 'ble_receive' | 'send_proposal' | 'receive_proposal' | 'tally' | 'catalog' | 'shop' | 'verify' | 'tab_setup' | 'tab_customer' | 'met';
 interface CatalogItem { id: string; name: string; priceKas: number; }
 interface CartLine { item: CatalogItem; qty: number; }
 
@@ -289,6 +289,8 @@ export const QRPayNearby: React.FC<{ onClose: () => void; onNavigateSend?: (addr
                   <B icon="🧮" label="Cash register" hint="Ring up items; the customer scans to pay." color="#49d6aa" topic="pn-register" onPress={() => setMode('tally')} />
                   <B icon="⏱" label="Open a tab" hint="Charge a customer by the minute." color="#9B59B6" topic="pn-tab" onPress={() => { setTabQR(''); setMode('tab_setup'); }} />
                   <B icon="🔍" label="Check a receipt" hint="Scan a customer's receipt to confirm they really paid." color="#e74c3c" topic="pn-receipt" onPress={() => setMode('verify')} />
+                  <H t="FACE TO FACE (OPTIONAL)" />
+                  <B icon="🤝" label="We met in person" hint="Both phones scan each other - proof you really met. Stays private." color="#7C3AED" topic="pn-met" onPress={() => setMode('met')} />
                   <View style={{ height: rs(12) }} />
                 </View>
               );
@@ -517,6 +519,15 @@ export const QRPayNearby: React.FC<{ onClose: () => void; onNavigateSend?: (addr
                 </TouchableOpacity>
               </View>
             )}
+          </View>
+        )}
+        {/* KV_MET: optional face-to-face proof */}
+        {mode === 'met' && (
+          <View>
+            <TouchableOpacity onPress={() => setMode('choose')} style={{ marginBottom: rs(12), minHeight: 44, justifyContent: 'center' }}>
+              <Text style={{ color: '#49d6aa', fontSize: rs(15), fontWeight: '700' }}>← Back</Text>
+            </TouchableOpacity>
+            {(() => { const { KvMetInPerson } = require('./kv_met_card'); return <KvMetInPerson />; })()}
           </View>
         )}
         {/* VERIFY MODE - security scans receipt QR */}

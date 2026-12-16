@@ -3087,6 +3087,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
           _line = _sc.total > 0
             ? (_snl.snail ? '🐌 SLOW LANE - only ' + Math.round(_snl.pComplete * 100) + '% of their deals finished. Be careful.\n\n' : '') + _sc.settled + ' settled with ' + _sc.distinctCounterparties + ' different ' + (_sc.distinctCounterparties === 1 ? 'person' : 'people') + ((_sc.total >= 4 && _sc.distinctCounterparties <= 1) ? ' - all with the same person, this trust may be faked' : '') + '\n' + (_sc.deadlocked + _sc.open) + ' unresolved\n' + _sc.total + (_sc.truncated ? '+' : '') + ' escrows total\n\nTraded with ' + _sc.distinctCounterparties + ' distinct part' + (_sc.distinctCounterparties === 1 ? 'y' : 'ies') + '\n\nRead from Kaspa consensus. Unresolved means the trade did not settle - it does not say who walked away.'
             : 'No agreement history found on-chain for this key.';
+          try { const _m = await require('./kv_met').kvMetWith(_cpk); if (_m) _line = '🤝 You met this person in person (' + new Date(_m.t).toLocaleDateString() + ').\n\n' + _line; } catch {} // KV_MET
         }
       } catch (_qe) { console.warn('[Scan] accept-gate lookup failed:', _qe); _line = 'On-chain history unavailable right now.'; }
       // KV_DEAL_UI: what accepting means, in plain words, above the history

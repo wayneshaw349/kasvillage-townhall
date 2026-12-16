@@ -207,7 +207,10 @@ export async function fetchAnchor(releaseTxId: string, network: string): Promise
 // ---------- bundle export / verify ----------
 export async function exportBundle(): Promise<string> {
   const chain = await loadChain();
-  return JSON.stringify({ kind: 'KVSTAT-BUNDLE', v: 1, records: chain });
+  // KV_MET: only when the owner switched "Show my in-person meetings" on - otherwise they stay private
+  let met: any[] | undefined;
+  try { const M = require('./kv_met'); if (await M.kvMetShareOn()) met = (await M.kvMetList()).map((r: any) => ({ offer: r.offer, reply: r.reply })); } catch {}
+  return JSON.stringify({ kind: 'KVSTAT-BUNDLE', v: 1, records: chain, ...(met && met.length ? { met } : {}) });
 }
 
 /** Full local verification of someone else's bundle: sigs, chain continuity, per-record binding.
