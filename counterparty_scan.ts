@@ -65,6 +65,7 @@ export interface ScanResult {
   stuckSompi: number;             // value locked in deadlocked escrows
   payoutsReceived: number;
   distinctCounterparties: number; // low count + high volume = possible sybil
+  effSettled: number;             // KV_TRUST_WEIGHT: settled deals weighted by variety + stake
   pSettled: number;
   candidatesExamined: number;
   truncated: boolean;             // hit the call budget; counts are a lower bound
@@ -127,7 +128,7 @@ export async function scanCounterparty(
 
   const empty: ScanResult = {
     pubkey, address, escrows: [], total: 0, settled: 0, deadlocked: 0, open: 0,
-    stuckSompi: 0, payoutsReceived: 0, distinctCounterparties: 0, pSettled: 0,
+    stuckSompi: 0, payoutsReceived: 0, distinctCounterparties: 0, effSettled: 0, pSettled: 0,
     candidatesExamined: 0, truncated: false,
   };
 
@@ -212,6 +213,7 @@ export async function scanCounterparty(
     stuckSompi: deadlocked.reduce((n, e) => n + e.fundedTotal, 0),
     payoutsReceived: escrows.filter(e => e.paidToTarget).length,
     distinctCounterparties: cps.length,
+    effSettled: require('./kv_trust_weight').kvEffectiveDeals(escrows.filter(e => e.resolution !== 'open').map(e => ({ cp: e.counterparty, kas: e.fundedTotal / 1e8 / 2, ok: e.resolution === 'settled', t: e.lastBlockTime }))).effSuccesses,
     pSettled: escrows.length ? settled / escrows.length : 0,
     candidatesExamined: examine.length,
     truncated,

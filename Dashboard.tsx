@@ -1046,7 +1046,7 @@ const BayesianGauge: React.FC<{
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: rs.s(8), marginTop: rs.s(4) }}>
         <Text style={{ fontSize: rs.font(11), color: '#78716c' }}>
           {/* KV_STATS_UI: plain words instead of "Confidence %" */}
-          {(deals || 0) < 3 ? 'Starting score - firms up after 3 deals' : 'Based on ' + (deals || 0) + ' deals'}
+          {(deals || 0) < 3 ? 'Starting score - firms up after 3 deals' : (() => { const p = Number((globalThis as any).__kvMyPeople || 0); return p > 0 ? require('./kv_trust_weight').kvTrustBasis(deals || 0, p) : 'Based on ' + (deals || 0) + ' deals'; })()}
         </Text>
         <View style={{ width: rs.s(6), height: rs.s(6), borderRadius: rs.s(3), backgroundColor: online ? '#22c55e' : '#ef4444' }} />
         <Text style={{ fontSize: rs.font(9), color: online ? '#22c55e' : '#a8a29e' }}>
@@ -1367,7 +1367,7 @@ const WalletOverview: React.FC<{
         riskRating={ds.townhallRiskRating}
         online={ds.townhallOnline}
         loading={ds.loading}
-        deals={(ds.agreementsCompleted || 0) + (ds.deadlocks || 0)}
+        deals={(() => { try { (globalThis as any).__kvMyPeople = ds.kvScan?.distinctCounterparties || 0; } catch {} return (ds.agreementsCompleted || 0) + (ds.deadlocks || 0); })()}
       />
       {/* Enhanced Bayesian factor badges */}
       {ds.enhancedFactors && !ds.loading && (

@@ -71,13 +71,13 @@ async function flaggedAddrs(): Promise<Record<string, { why: string; at: number 
   return m;
 }
 
-async function escrowHistory(addr: string): Promise<{ settled: number; bad: number; total: number } | null> {
+async function escrowHistory(addr: string): Promise<{ settled: number; eff: number; people: number; bad: number; total: number } | null> {
   try {
     const net = addr.startsWith('kaspatest:') ? 'testnet-10' : 'mainnet';
     const scan = require('./counterparty_scan').scanCounterparty(addr, net, 15);
     const r: any = await Promise.race([scan, new Promise((res) => setTimeout(() => res(null), 6000))]);
     if (!r) return null;
-    return { settled: r.settled || 0, bad: (r.deadlocked || 0), total: r.total || 0 };
+    return { settled: r.settled || 0, eff: r.effSettled ?? r.settled ?? 0, people: r.distinctCounterparties || 0, bad: (r.deadlocked || 0), total: r.total || 0 };
   } catch { return null; }
 }
 
@@ -105,9 +105,10 @@ export async function simulate(tx: SimTx): Promise<{ lines: string[]; red: strin
     else if (owner && fl[owner]) red.push('FLAGGED OWNER: this hidden address belongs to ' + owner.slice(0, 14) + '…, which is linked to flagged activity - ' + fl[owner].why + '.');
     const eh = await escrowHistory(checkAddr);
     if (eh && eh.total > 0) {
-      const tr = require('./snail_rule').trustFromStats({ successes: eh.settled, deadlocks: eh.bad });
-      if (tr.snail) red.push('BAD DEAL HISTORY: only ' + Math.round(tr.pComplete * 100) + '% of this address\'s agreements finished (' + eh.settled + ' settled, ' + eh.bad + ' deadlocked).');
-      else if (eh.bad >= 2) amber.push('This address has ' + eh.bad + ' deadlocked agreements on record.');
+      const tr = require('./snail_rule').trustFromStats({ successes: eh.eff, deadlocks: eh.bad }); // KV_TRUST_WEIGHT
+      if (tr.snail) red.push('BAD DEAL HISTORY: only ' + Math.round(tr.pComplete * 100) + '% of this address\'s agreements finished (' + eh.settled + ' settled, ' + eh.bad + ' unresolved).');
+      else if (eh.bad >= 2) amber.push('This address has ' + eh.bad + ' unresolved agreements on record.');
+      if (eh.total >= 4 && eh.people <= 1) amber.push('All of this address\'s ' + eh.total + ' agreements were with the same person - its good record may be faked.');
     }
   }
   if (!toSelf && isHidden(tx.to) && !owner && !tx.payloadHex && !tx.prepareOnly) {
