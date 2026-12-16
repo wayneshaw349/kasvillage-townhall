@@ -3962,7 +3962,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
             {isNewUser && !snailModeActive && (
               <InfoBox title="👋 New to agreements?" variant="info">
                 <Text style={{ fontSize: rs.font(11), color: COLORS.blue700 }}>
-                  You start with benefit of doubt. Complete 3+ transactions to build your trust score. Deadlocks hurt your score.
+                  You start with benefit of doubt. Complete 3+ transactions to build your trust score. Unresolved deals hurt your score.
                 </Text>
               </InfoBox>
             )}
