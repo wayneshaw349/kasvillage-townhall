@@ -6559,7 +6559,7 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         scrollEventThrottle={16}
       >
       {kvPreview && (
-        <TouchableOpacity onPress={() => onComplete?.()} style={{ backgroundColor: '#5fc4b4', paddingVertical: 8, alignItems: 'center' }}>
+        <TouchableOpacity onPress={() => onComplete?.()} style={{ backgroundColor: '#5fc4b4', paddingTop: Platform.OS === 'ios' ? 50 : 8, paddingBottom: 8, alignItems: 'center' }}>
           <Text style={{ color: '#231e30', fontWeight: 'bold', fontSize: 13 }}>👀 Preview only - nothing is saved. Tap to close.</Text>
         </TouchableOpacity>
       )}
