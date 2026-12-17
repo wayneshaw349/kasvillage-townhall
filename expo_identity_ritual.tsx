@@ -6555,10 +6555,22 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         showsVerticalScrollIndicator={true}
         scrollEventThrottle={16}
       >
-      {/* Phase title only - no dots */}
-      <Text style={styles.phaseTitle}>
-        {['', 'The Spawn', 'The Origin', 'The Motivation', 'The Gear-Up', 'The Craft', 'Special Powers', 'Customs Interview', 'Passport Stamped/Cookout Invite'][state.phase]}
-      </Text>
+      {/* KV_RPG_LOOK: chapter header + quest gems (cosmetic only) */}
+      <View style={styles.kvChapRow}>
+        <Text style={styles.phaseTitle}>
+          {['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'][state.phase]}. {['', 'The Spawn', 'The Origin', 'The Motivation', 'The Gear-Up', 'The Craft', 'Special Powers', 'Customs Interview', 'Passport Stamped/Cookout Invite'][state.phase]}
+        </Text>
+        <View style={styles.kvGems}>
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((g) => (
+            <View key={g} style={[styles.kvGem, g < state.phase && styles.kvGemDone, g === state.phase && styles.kvGemOn]} />
+          ))}
+        </View>
+      </View>
+      {state.phase <= 6 && (
+        <View style={styles.kvRibbon}>
+          <Text style={styles.kvRibbonText}><Text style={styles.kvRibbonBold}>🎨 Painted by Slaansky.</Text> Your villager changes with every choice you make.</Text>
+        </View>
+      )}
       
       {/* Placement mode indicator */}
       {placementMode && (
@@ -7285,7 +7297,7 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
       </TouchableOpacity>
       {/* Crest hint - only show when shield is visible and no region selected yet */}
       {state.spawnedItems.length > 0 && !selectedRegion && (
-        <Text style={{ fontSize: 11, color: '#8B7355', textAlign: 'center', marginTop: 2, marginBottom: 4, fontStyle: 'italic' }}>
+        <Text style={{ fontSize: 11, color: '#bfb2d9', textAlign: 'center', marginTop: 2, marginBottom: 4, fontStyle: 'italic' }}>
           💡 Tap the metal border or inner shield on the crest to color it
         </Text>
       )}
@@ -7883,7 +7895,7 @@ function PhaseSpawn({ recipe, onNameChange, onRaceSelect, onGenderSelect, onHair
         value={recipe.name}
         onChangeText={onNameChange}
         placeholder="Enter your name..."
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         returnKeyType="done"
         blurOnSubmit={true}
         onSubmitEditing={Keyboard.dismiss}
@@ -7898,7 +7910,7 @@ function PhaseSpawn({ recipe, onNameChange, onRaceSelect, onGenderSelect, onHair
             value={recipe.bangNickname}
             onChangeText={onBangNicknameChange}
             placeholder="BANG!"
-            placeholderTextColor="#8B7355"
+            placeholderTextColor="#9d90b8"
             returnKeyType="done"
             blurOnSubmit={true}
             maxLength={12}
@@ -7914,7 +7926,7 @@ function PhaseSpawn({ recipe, onNameChange, onRaceSelect, onGenderSelect, onHair
                 value={recipe.bangNicknameChestL}
                 onChangeText={onBangNicknameChestLChange}
                 placeholder="POW!"
-                placeholderTextColor="#8B7355"
+                placeholderTextColor="#9d90b8"
                 returnKeyType="done"
                 blurOnSubmit={true}
                 maxLength={12}
@@ -7925,7 +7937,7 @@ function PhaseSpawn({ recipe, onNameChange, onRaceSelect, onGenderSelect, onHair
                 value={recipe.bangNicknameChestR}
                 onChangeText={onBangNicknameChestRChange}
                 placeholder="ZAP!"
-                placeholderTextColor="#8B7355"
+                placeholderTextColor="#9d90b8"
                 returnKeyType="done"
                 blurOnSubmit={true}
                 maxLength={12}
@@ -8088,7 +8100,7 @@ function PhaseOrigin({ recipe, onStoryChange, onMemoryChange, parsedKeywords }: 
           value={recipe.originStory}
           onChangeText={onStoryChange}
           placeholder="I was forged in the flames of..."
-          placeholderTextColor="#8B7355"
+          placeholderTextColor="#9d90b8"
           multiline
           numberOfLines={4}
           blurOnSubmit={false}
@@ -8133,7 +8145,7 @@ function PhaseOrigin({ recipe, onStoryChange, onMemoryChange, parsedKeywords }: 
         value={recipe.formativeMemory}
         onChangeText={onMemoryChange}
         placeholder="The day I found my golden sword..."
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         multiline
         numberOfLines={4}
         blurOnSubmit={false}
@@ -8183,7 +8195,7 @@ function PhaseScenarios({
         value={recipe.scenarioDesire}
         onChangeText={onDesireChange}
         placeholder="I fight for..."
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         multiline
         numberOfLines={2}
         blurOnSubmit={false}
@@ -8196,7 +8208,7 @@ function PhaseScenarios({
         value={recipe.characterDescription}
         onChangeText={onDescriptionChange}
         placeholder="A scarred warrior with a gentle heart..."
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         multiline
         numberOfLines={3}
         blurOnSubmit={false}
@@ -8213,7 +8225,7 @@ function PhaseScenarios({
         value={recipe.voiceLine}
         onChangeText={onVoiceLineChange}
         placeholder='"Victory belongs to the bold!"'
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         returnKeyType="done"
         blurOnSubmit={true}
         onSubmitEditing={Keyboard.dismiss}
@@ -8768,7 +8780,7 @@ function PhaseProBet({ recipe, onPhilosophyChange, onPowerChange, onMoveChange, 
           value={recipe.signatureMove}
           onChangeText={onMoveChange}
           placeholder="The Thousand Petal Strike..."
-          placeholderTextColor="#8B7355"
+          placeholderTextColor="#9d90b8"
           returnKeyType="done"
           blurOnSubmit={true}
           onSubmitEditing={Keyboard.dismiss}
@@ -8782,7 +8794,7 @@ function PhaseProBet({ recipe, onPhilosophyChange, onPowerChange, onMoveChange, 
         value={recipe.lifePhilosophy}
         onChangeText={onPhilosophyChange}
         placeholder="Honor above all..."
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         returnKeyType="next"
         blurOnSubmit={true}
       />
@@ -8793,7 +8805,7 @@ function PhaseProBet({ recipe, onPhilosophyChange, onPowerChange, onMoveChange, 
         value={recipe.powerSpike}
         onChangeText={onPowerChange}
         placeholder="When I channel the storm..."
-        placeholderTextColor="#8B7355"
+        placeholderTextColor="#9d90b8"
         returnKeyType="next"
         blurOnSubmit={true}
       />
@@ -8993,7 +9005,7 @@ function PhaseProBet({ recipe, onPhilosophyChange, onPowerChange, onMoveChange, 
             ⚔️ {recipe.signatureMove} ⚔️
           </Text>
         ) : null}
-        <Text style={{ color: '#666', fontSize: 9, marginTop: 4 }}>
+        <Text style={{ color: '#bfb2d9', fontSize: 9, marginTop: 4 }}>
           {patternInfo[recipe.auraParams.pattern]?.emoji} {recipe.auraParams.pattern.toUpperCase()} • Intensity: {(recipe.auraParams.intensity * 100).toFixed(0)}% • Speed: {recipe.auraParams.pulseSpeed}x
         </Text>
       </View>
@@ -9029,7 +9041,11 @@ function PhaseShot({ question, questionNumber, totalQuestions, score, onAnswer }
   
   return (
     <View style={styles.phaseContent}>
-      <Text style={styles.quizTitle}>🛡️ The Sentry Interview</Text>
+      <Text style={styles.quizTitle}>🛡️ The Gatekeeper</Text>
+      <View style={styles.kvSay}>
+        <Text style={styles.kvSayWho}>Gatekeeper (the village's friendly AI)</Text>
+        <Text style={styles.kvSayText}>"Hey villager! Quick check - just making sure you're still you and haven't joined any rogue faction or been taken over by a rogue AI."</Text>
+      </View>
       
       {/* Progress bar */}
       <View style={styles.quizProgressContainer}>
@@ -9478,7 +9494,7 @@ function PhaseAnchor({ recipe, onComplete, onLocked }: { recipe: AvatarRecipe; o
           <Text style={{ color: '#8BC34A', fontSize: 13, textAlign: 'center', marginTop: 8 }}>
             Free tKAS from faucet • Practice mode • No real value
           </Text>
-          <Text style={{ color: '#666', fontSize: 11, textAlign: 'center', marginTop: 4 }}>
+          <Text style={{ color: '#bfb2d9', fontSize: 11, textAlign: 'center', marginTop: 4 }}>
             Address prefix: kaspatest:
           </Text>
         </TouchableOpacity>
@@ -9497,12 +9513,12 @@ function PhaseAnchor({ recipe, onComplete, onLocked }: { recipe: AvatarRecipe; o
           <Text style={{ color: '#FFD700', fontSize: 13, textAlign: 'center', marginTop: 8 }}>
             Real KAS • Real transactions • Real value
           </Text>
-          <Text style={{ color: '#666', fontSize: 11, textAlign: 'center', marginTop: 4 }}>
+          <Text style={{ color: '#bfb2d9', fontSize: 11, textAlign: 'center', marginTop: 4 }}>
             Address prefix: kaspa:
           </Text>
         </TouchableOpacity>
         
-        <Text style={{ color: '#666', fontSize: 11, textAlign: 'center', marginTop: 8 }}>
+        <Text style={{ color: '#bfb2d9', fontSize: 11, textAlign: 'center', marginTop: 8 }}>
           Recommended: Start with Testnet to learn the system
         </Text>
       </View>
@@ -9815,9 +9831,21 @@ function strokeToPath(stroke: StrokePath): string {
 // ============================================================================
 
 const styles = StyleSheet.create({
+  // KV_RPG_LOOK: dusk palette (unisex) - gold, teal, lavender, pink accents
+  kvChapRow: { backgroundColor: '#231e30', paddingTop: 6, paddingBottom: 2, alignItems: 'center' },
+  kvGems: { flexDirection: 'row', gap: 7, justifyContent: 'center', marginBottom: 6 },
+  kvGem: { width: 11, height: 11, transform: [{ rotate: '45deg' }], borderWidth: 1.5, borderColor: '#D4AF37' },
+  kvGemDone: { backgroundColor: '#D4AF37' },
+  kvGemOn: { backgroundColor: '#5fc4b4', borderColor: '#5fc4b4' },
+  kvRibbon: { marginHorizontal: 20, marginBottom: 8, borderWidth: 1.5, borderColor: '#f29bc2', borderRadius: 10, backgroundColor: '#3a2c48', paddingVertical: 7, paddingHorizontal: 10 },
+  kvRibbonText: { color: '#f4eefc', fontSize: 13, lineHeight: 18 },
+  kvRibbonBold: { color: '#f29bc2', fontWeight: 'bold' },
+  kvSay: { backgroundColor: '#383052', borderLeftWidth: 4, borderLeftColor: '#8ec5e8', borderRadius: 8, padding: 10, marginHorizontal: 16, marginBottom: 10 },
+  kvSayWho: { color: '#8ec5e8', fontSize: 12, fontWeight: 'bold', marginBottom: 2 },
+  kvSayText: { color: '#f4eefc', fontSize: 15, lineHeight: 21 },
   container: {
     flex: 1,
-    backgroundColor: '#FDF6E3',  // Warm parchment
+    backgroundColor: '#231e30',  // Warm parchment
   },
   phaseIndicator: {
     flexDirection: 'row',
@@ -9825,13 +9853,13 @@ const styles = StyleSheet.create({
     paddingTop: 50,
     paddingBottom: 10,
     gap: 8,
-    backgroundColor: '#F5E6D3',
+    backgroundColor: '#2d2740',
   },
   phaseCircle: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#D4C4B0',
+    backgroundColor: '#383052',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -9842,16 +9870,16 @@ const styles = StyleSheet.create({
     backgroundColor: '#8B7355',
   },
   phaseNumber: {
-    color: '#4A3728',
+    color: '#f4eefc',
     fontWeight: 'bold',
   },
   phaseTitle: {
     fontSize: 20,
     fontWeight: 'bold',
-    color: '#4A3728',
+    color: '#ffd892',
     textAlign: 'center',
     marginBottom: 6,
-    backgroundColor: '#F5E6D3',
+    backgroundColor: '#231e30',
     paddingVertical: 5,
   },
   // Split screen container
@@ -9862,7 +9890,7 @@ const styles = StyleSheet.create({
   // Left panel - options/silhouettes
   leftPanel: {
     flex: 1,
-    backgroundColor: '#E8DCC8',
+    backgroundColor: '#2d2740',
     padding: 12,
     borderRightWidth: 2,
     borderRightColor: '#D4AF37',
@@ -9870,7 +9898,7 @@ const styles = StyleSheet.create({
   // Right panel - avatar preview
   rightPanel: {
     flex: 1,
-    backgroundColor: '#FDF6E3',
+    backgroundColor: '#231e30',
     padding: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -9878,7 +9906,7 @@ const styles = StyleSheet.create({
   avatarContainer: {
     alignItems: 'center',
     padding: 10,
-    backgroundColor: '#F5E6D3',
+    backgroundColor: '#f7eee2',
     marginHorizontal: 20,
     borderRadius: 12,
     borderWidth: 2,
@@ -9912,29 +9940,29 @@ const styles = StyleSheet.create({
   phaseContentWarm: {
     paddingVertical: 12,
     flex: 1,
-    backgroundColor: '#FDF6E3',
+    backgroundColor: '#231e30',
   },
   label: {
     fontSize: 16,
     fontWeight: '600',
-    color: '#4A3728',
+    color: '#f4eefc',
     marginBottom: 8,
     marginTop: 12,
   },
   hint: {
     fontSize: 12,
-    color: '#8B7355',
+    color: '#bfb2d9',
     marginBottom: 8,
     fontStyle: 'italic',
   },
   input: {
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     borderRadius: 8,
     padding: 12,
-    color: '#4A3728',
+    color: '#f4eefc',
     fontSize: 16,
     borderWidth: 2,
-    borderColor: '#D4C4B0',
+    borderColor: '#5d5180',
   },
   textArea: {
     minHeight: 100,
@@ -9953,7 +9981,7 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   raceCategoryLabel: {
-    color: '#8B7355',
+    color: '#bfb2d9',
     fontSize: 12,
     fontWeight: '700',
     marginBottom: 8,
@@ -9974,10 +10002,10 @@ const styles = StyleSheet.create({
   genderBtn: {
     paddingVertical: 10,
     paddingHorizontal: 24,
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     borderRadius: 20,
     borderWidth: 2,
-    borderColor: '#E8DCC8',
+    borderColor: '#5d5180',
   },
   genderBtnActive: {
     backgroundColor: '#D4AF37',
@@ -9986,7 +10014,7 @@ const styles = StyleSheet.create({
   genderBtnText: {
     fontSize: 16,
     fontWeight: '600',
-    color: '#5C4033',
+    color: '#e3daf2',
   },
   genderBtnTextActive: {
     color: '#FFF',
@@ -9994,12 +10022,12 @@ const styles = StyleSheet.create({
   hairStyleBtn: {
     paddingVertical: 8,
     paddingHorizontal: 12,
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     borderRadius: 12,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     borderWidth: 2,
-    borderColor: '#E8DCC8',
+    borderColor: '#5d5180',
     minWidth: 70,
   },
   hairStyleBtnActive: {
@@ -10012,7 +10040,7 @@ const styles = StyleSheet.create({
   },
   hairStyleLabel: {
     fontSize: 10,
-    color: '#4A3728',
+    color: '#f4eefc',
     fontWeight: '500' as const,
   },
   hairStyleLabelActive: {
@@ -10027,12 +10055,12 @@ const styles = StyleSheet.create({
     width: 72,
     paddingVertical: 8,
     paddingHorizontal: 4,
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     borderRadius: 8,
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
     borderWidth: 2,
-    borderColor: '#E8DCC8',
+    borderColor: '#5d5180',
   },
   raceCardSmallSelected: {
     backgroundColor: '#D4AF37',
@@ -10044,7 +10072,7 @@ const styles = StyleSheet.create({
   },
   raceLabelSmall: {
     fontSize: 9,
-    color: '#4A3728',
+    color: '#f4eefc',
     textAlign: 'center' as const,
     textTransform: 'capitalize' as const,
   },
@@ -10056,7 +10084,7 @@ const styles = StyleSheet.create({
   raceCard: {
     width: 70,
     height: 80,
-    backgroundColor: '#D4C4B0',
+    backgroundColor: '#383052',
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
@@ -10071,7 +10099,7 @@ const styles = StyleSheet.create({
   },
   raceLabel: {
     fontSize: 10,
-    color: '#4A3728',
+    color: '#f4eefc',
     marginTop: 4,
     textAlign: 'center',
   },
@@ -10079,7 +10107,7 @@ const styles = StyleSheet.create({
   selectedRacePreview: {
     alignItems: 'center',
     padding: 20,
-    backgroundColor: '#F5E6D3',
+    backgroundColor: '#383052',
     borderRadius: 12,
     borderWidth: 2,
     borderColor: '#D4AF37',
@@ -10088,11 +10116,11 @@ const styles = StyleSheet.create({
   selectedRaceLabel: {
     fontSize: 18,
     fontWeight: '600',
-    color: '#4A3728',
+    color: '#f4eefc',
     marginBottom: 12,
   },
   bigSilhouetteContainer: {
-    backgroundColor: '#E8DCC8',
+    backgroundColor: '#f7eee2',
     borderRadius: 12,
     padding: 16,
   },
@@ -10102,7 +10130,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: '#F5E6D3',
+    backgroundColor: '#f7eee2',
     borderRadius: 6,
     borderLeftWidth: 3,
     borderLeftColor: '#D4AF37',
@@ -10113,7 +10141,7 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
   },
   optionCard: {
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 8,
@@ -10122,12 +10150,12 @@ const styles = StyleSheet.create({
     backgroundColor: '#D4AF37',
   },
   optionText: {
-    color: '#4A3728',
+    color: '#f4eefc',
     fontSize: 14,
   },
   // Scenario phase styles
   scenarioIntro: {
-    color: '#8B7355',
+    color: '#bfb2d9',
     fontSize: 14,
     fontStyle: 'italic',
     textAlign: 'center',
@@ -10238,7 +10266,7 @@ const styles = StyleSheet.create({
     borderColor: '#FFF',
   },
   regionText: {
-    color: '#4A3728',
+    color: '#f4eefc',
     fontSize: 12,
     fontWeight: '600',
   },
@@ -10269,14 +10297,14 @@ const styles = StyleSheet.create({
   paletteTab: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    backgroundColor: '#E8DCC8',
+    backgroundColor: '#383052',
     borderRadius: 16,
   },
   paletteTabActive: {
     backgroundColor: '#D4AF37',
   },
   paletteTabText: {
-    color: '#4A3728',
+    color: '#f4eefc',
     fontSize: 12,
   },
   paletteTabTextActive: {
@@ -10299,7 +10327,7 @@ const styles = StyleSheet.create({
     height: 40,
     borderRadius: 8,
     borderWidth: 2,
-    borderColor: '#D4C4B0',
+    borderColor: '#5d5180',
   },
   colorSwatchSelected: {
     borderColor: '#D4AF37',
@@ -10556,7 +10584,7 @@ const styles = StyleSheet.create({
   },
   quizQuestion: {
     fontSize: 18,
-    color: '#000',
+    color: '#f4eefc',
     textAlign: 'center',
     marginBottom: 24,
     lineHeight: 26,
@@ -10665,7 +10693,7 @@ const styles = StyleSheet.create({
     padding: 12,
     paddingBottom: 20,
     gap: 12,
-    backgroundColor: '#FDF6E3',
+    backgroundColor: '#231e30',
     borderTopWidth: 1,
     borderTopColor: '#D4C4B0',
   },
@@ -10909,7 +10937,7 @@ const styles = StyleSheet.create({
   animalCategoryLabel: {
     fontSize: 14,
     fontWeight: '600' as const,
-    color: '#4A3728',
+    color: '#f4eefc',
     marginBottom: 8,
     marginLeft: 4,
   },
@@ -10923,28 +10951,28 @@ const styles = StyleSheet.create({
     width: 70,
     alignItems: 'center' as const,
     padding: 8,
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     borderRadius: 12,
     borderWidth: 2,
-    borderColor: '#EEE',
+    borderColor: '#5d5180',
   },
   petCardSelected: {
     borderColor: '#D4AF37',
-    backgroundColor: '#FFFACD',
+    backgroundColor: '#4a3550',
   },
   petEmoji: {
     fontSize: 32,
   },
   petName: {
     fontSize: 10,
-    color: '#4A3728',
+    color: '#f4eefc',
     textAlign: 'center' as const,
     marginTop: 4,
   },
   petPreview: {
     alignItems: 'center' as const,
     padding: 16,
-    backgroundColor: '#FFFACD',
+    backgroundColor: '#4a3550',
     borderRadius: 12,
     marginTop: 12,
   },
@@ -10953,7 +10981,7 @@ const styles = StyleSheet.create({
   },
   petPreviewName: {
     fontSize: 14,
-    color: '#4A3728',
+    color: '#f4eefc',
     marginTop: 8,
   },
   petContainer: {
@@ -11172,7 +11200,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   colorModalContent: {
-    backgroundColor: '#FDF6E3',
+    backgroundColor: '#2d2740',
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     padding: 20,
@@ -11187,17 +11215,17 @@ const styles = StyleSheet.create({
   colorModalTitle: {
     fontSize: 20,
     fontWeight: 'bold' as const,
-    color: '#4A3728',
+    color: '#f4eefc',
   },
   colorModalClose: {
     fontSize: 24,
-    color: '#8B7355',
+    color: '#bfb2d9',
     padding: 8,
   },
   colorModalLabel: {
     fontSize: 14,
     fontWeight: '600' as const,
-    color: '#4A3728',
+    color: '#f4eefc',
     marginBottom: 8,
     marginTop: 12,
   },
@@ -11210,7 +11238,7 @@ const styles = StyleSheet.create({
     alignItems: 'center' as const,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: '#FFF',
+    backgroundColor: '#383052',
     borderRadius: 20,
     marginRight: 8,
     gap: 6,
@@ -11223,11 +11251,11 @@ const styles = StyleSheet.create({
     height: 16,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#D4C4B0',
+    borderColor: '#5d5180',
   },
   colorRegionChipText: {
     fontSize: 12,
-    color: '#4A3728',
+    color: '#f4eefc',
   },
   colorRegionChipTextSelected: {
     color: '#FFF',
