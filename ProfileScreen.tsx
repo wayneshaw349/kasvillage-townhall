@@ -702,6 +702,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
   const [txId, setTxId] = useState<string | null>(null);
   const [kaspaAddress, setKaspaAddress] = useState<string | null>(null);
   const [showAvatar, setShowAvatar] = useState(false);
+  const [kvPreviewOpen, setKvPreviewOpen] = useState(false); // KV_PREVIEW
   const __sm = useStreamer();
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarUploadTx, setAvatarUploadTx] = useState<string | null>(null);
@@ -969,6 +970,18 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
           <Text style={{ color: '#fff', fontSize: 14 }}>🎥 Streamer Mode</Text>
           <Text style={{ color: __sm ? '#a78bfa' : '#888', fontSize: 13, fontWeight: 'bold' }}>{__sm ? 'ON — balances hidden' : 'OFF'}</Text>
         </TouchableOpacity>
+
+        {/* KV_PREVIEW (dev only, temporary - remove after the look is checked) */}
+        {__DEV__ && (() => { const Rit = require('./expo_identity_ritual').default; const RNModal = require('react-native').Modal; return (
+          <>
+            <TouchableOpacity onPress={() => setKvPreviewOpen(true)} style={{ backgroundColor: '#2d2740', padding: 12, borderRadius: 8, marginBottom: 12, alignItems: 'center', borderWidth: 1, borderColor: '#5fc4b4' }}>
+              <Text style={{ color: '#5fc4b4', fontSize: 14, fontWeight: 'bold' }}>👀 Preview onboarding look (dev)</Text>
+            </TouchableOpacity>
+            <RNModal visible={kvPreviewOpen} animationType="slide" onRequestClose={() => setKvPreviewOpen(false)}>
+              {kvPreviewOpen ? <Rit kvPreview onComplete={() => setKvPreviewOpen(false)} /> : null}
+            </RNModal>
+          </>
+        ); })()}
 
         {/* Avatar Viewer (hidden by default) */}
         <TouchableOpacity
