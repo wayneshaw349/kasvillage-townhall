@@ -129,7 +129,8 @@ import { proposeAgreement, acceptAgreement, confirmAgreement, getAgreementStatus
 import { getUserStats } from './wallet_registration_v2';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { upsertAgreement as laUpsert, advanceStep as laStep, abortAgreement as laAbort, recordArweaveTx as laArTx, listActiveAgreements, derivePhase, routeForPhase, recordPayload } from './local_agreements';
-import * as Clipboard from 'expo-clipboard';
+import * as _KvRealClipboard from 'expo-clipboard';
+const Clipboard = require('./kv_deal_share').kvDealClipboard(_KvRealClipboard); // KV_DEAL_SHARE: copies as before, then offers link / QR
 import { kvDropTitle, kvTitled, DealTracker, PlainReceipt, kvReceiptText, KvPasteBtn, KvSwipeCard, KvBusyOverlay } from './kv_deal_ui'; // KV_DEAL_UI (display only)
 
 import {
@@ -3072,6 +3073,7 @@ const nextActionMsg = (ph: string, rl: string): string => {
       }
     };
     const handleAcceptFromInbox = async (agreement: any) => {
+      if (!(await require('./kv_backup_gate').kvBackupGate('accept this deal'))) return; // KV_BACKUP_GATE
     const _agrId = agreement.agreementId || agreement.agreement_id || '';
     if (acceptingId) { console.log('[Neighbor] Already accepting', acceptingId); return; }
     try { if (_agrId) await require('./kv_usd_deal').loadUsdTerms(_agrId, agreement.description); } catch {} // KV_USD_DEAL: seller keeps its own copy of the terms it accepted
@@ -3924,6 +3926,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
       <View style={styles.overlay}>
         <View style={styles.modal}>
           <KvBusyOverlay visible={isLoading} msg={kvBusyMsg.current} />{/* KV_BUSY */}
+          {(() => { const { KvCopiedBar } = require('./kv_deal_share'); return <KvCopiedBar />; })()}{/* KV_DEAL_SHARE */}
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
               <Text style={{ fontSize: 20, marginRight: 8 }}>🏠</Text>
@@ -4794,6 +4797,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                 <PlainReceipt collapsible role={role} type={agreementType === 'simple' ? 'simple' : agreementType === 'trade' ? 'trade' : null}
                   priceKas={contract.itemPriceKas || 0} depositKas={contract.sellerCommitmentKas || 0} timeoutMinutes={contract.timeoutMinutes}
                   usd={(() => { try { const _u = require('./kv_usd_deal').parseUsdTerms(String(contract.itemDescription || '')); return _u ? { usd: Number(_u.usd) } : null; } catch { return null; } })()} />
+                {(() => { const { KvDealScanButton } = require('./kv_deal_share'); return <KvDealScanButton onText={async (t: string) => { try { await _KvRealClipboard.setStringAsync(t); } catch {} handleBannerPaste(); }} />; })()}
                 <TurnBanner onPaste={handleBannerPaste} phase={sellerLocked && buyerLocked ? 'fully_funded' : sellerLocked ? 'seller_funded' : (role === 'seller' ? 'cosigned' : 'templates_ready')} role={role} />
                 <Text style={styles.stepTitle}>Step 1: Lock Collateral (FROST 2-of-2)</Text>
                 
@@ -4891,6 +4895,7 @@ killNonces: _kill.nonces.map((n: any) => ({ k: n.k.toString(16), d_tweaked: n.d_
                           }
                           /* KV_DEAL_KEYS: offer one-time ceremony keys when the seed is active. Token is
                              cached per agreement, so re-copying never burns another chain link. */
+                          if (!(await require('./kv_backup_gate').kvBackupGate('send your first proposal'))) return; // KV_BACKUP_GATE
                           let _dkTok = '';
                           try { _dkTok = (await require('./kv_deal_keys').kvDealToken(contract.agreementId || '')) || ''; } catch {}
                           const shareText = generateProposal({

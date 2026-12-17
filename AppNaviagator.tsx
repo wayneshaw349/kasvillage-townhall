@@ -658,6 +658,18 @@ export const AppNavigator: React.FC = () => {
   // KV_NEW_ID_GUARD: does this phone hold wallet key material? (null = not checked yet -> fail closed)
   const [welcomeKeys, setWelcomeKeys] = useState<boolean | null>(null);
   const onboardAfterQuizRef = useRef(false); // "New identity" with an existing wallet: unlock -> quiz -> ritual
+  // KV_DEAL_SHARE: a kasvillage://deal?d=... link puts the deal code on the clipboard and says where to paste it
+  useEffect(() => {
+    const L = require('react-native').Linking;
+    const take = (url: string | null) => {
+      const t = url ? require('./kv_deal_share').kvDealFromLink(url) : null; if (!t) return;
+      require('expo-clipboard').setStringAsync(t).catch(() => {});
+      require('react-native').Alert.alert('Deal received', 'The deal code is ready. Open Agreements and tap Paste - the app puts it in the right box.');
+    };
+    L.getInitialURL().then(take).catch(() => {});
+    const sub = L.addEventListener('url', (e: any) => take(e?.url || null));
+    return () => { try { sub?.remove?.(); } catch {} };
+  }, []);
   useEffect(() => {
     if (screen !== 'welcome') return;
     let live = true;

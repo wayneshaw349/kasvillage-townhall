@@ -206,6 +206,7 @@ export const SendKAS: React.FC<SendKASProps> = ({
 }) => {
   const [frostTwoPhone, setFrostTwoPhone] = useState(false); // KV_SEND_FROST
   const [recipientInput, setRecipientInput] = useState(initialAddress || '');
+  const [kvPickOpen, setKvPickOpen] = useState(false); const [kvPickName, setKvPickName] = useState(''); // KV_CONTACTS
   const [vaultAddr, setVaultAddr] = useState<string | null>(null);
   const [sendSource, setSendSource] = useState<'hot' | 'vault'>('hot');
   const [hotAddr, setHotAddr] = useState<string | null>(null);
@@ -509,6 +510,15 @@ export const SendKAS: React.FC<SendKASProps> = ({
                   </TouchableOpacity>
                 </View>
               ) : null}
+              {/* KV_CONTACTS: pay a person instead of typing a long address */}
+              {(() => { const KC = require('./kv_contacts'); return (
+                <>
+                  <TouchableOpacity onPress={() => setKvPickOpen(true)} style={{ minHeight: 46, borderRadius: 12, borderWidth: 1.5, borderColor: '#F59E0B', alignItems: 'center', justifyContent: 'center', marginBottom: 10 }}>
+                    <Text style={{ color: '#F59E0B', fontWeight: '800', fontSize: 15 }}>{kvPickName ? '👥 Paying ' + kvPickName + ' (change)' : '👥 Pick a person'}</Text>
+                  </TouchableOpacity>
+                  <KC.KvContactPicker visible={kvPickOpen} onClose={() => setKvPickOpen(false)} onPick={(addr: string, name: string) => { setRecipientInput(addr); setKvPickName(name || ''); }} />
+                </>
+              ); })()}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Send From</Text>
                 <View style={styles.sendToChips}>
