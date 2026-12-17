@@ -1082,6 +1082,9 @@ const WalletOverview: React.FC<{
 }> = ({ balance, xp, onDeposit, onWithdraw, onSend, onPayNearby, onNavigateProfile, onNavigateNeighbor, onNavigateTxHistory, onNavigatePOBox,
   onNavigatePhoneProof, onNavigateBalanceSheet, activeMode, onSwitchMode, balanceSompi = 0n, ds, onNavigateSavings }) => {
   const [collatOpen, setCollatOpen] = React.useState(false);
+  // KV_MONEY_FOLD: 'Your money' summary folds; starts folded in streamer mode
+  const [kvMoneyOpenRaw, setKvMoneyOpen] = React.useState<boolean | null>(null);
+  const kvMoneyOpen = kvMoneyOpenRaw ?? !isStreamer();
   const [collatRows, setCollatRows] = React.useState<{ agreementId: string; sompi: bigint; role: string; count: number }[]>([]);
   const loadCollat = React.useCallback(async () => {
     try {
@@ -1267,9 +1270,13 @@ const WalletOverview: React.FC<{
 
     {/* Financial Summary — UTXO ledger tagged breakdown */}
     <Card variant="green" style={walletStyles.statsCard}>
-      <Text style={walletStyles.statsTitle}>
-        {ds.loading ? 'Loading your money…' : 'Your money'}
-      </Text>
+      <TouchableOpacity onPress={() => setKvMoneyOpen(!kvMoneyOpen)} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44 }} accessibilityRole="button" accessibilityLabel={kvMoneyOpen ? 'Hide your money summary' : 'Show your money summary'}>
+        <Text style={walletStyles.statsTitle}>
+          {ds.loading ? 'Loading your money…' : 'Your money'}
+        </Text>
+        <Text style={{ color: '#D4AF37', fontSize: 13, fontWeight: 'bold' }}>{kvMoneyOpen ? '▾ Hide' : '▸ Show'}</Text>
+      </TouchableOpacity>
+      {kvMoneyOpen ? (
       <View style={{ marginTop: 8 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", paddingVertical: 6 }}>
           <Text style={{ color: "#888", fontSize: 13, paddingVertical: 8 }} suppressHighlighting={false} onPress={() => Alert.alert('All your KAS', 'Everything you hold on the Kaspa chain: free coins, coins locked in deals and coins set aside for IOUs.')}>All your KAS ⓘ</Text>
@@ -1353,6 +1360,9 @@ const WalletOverview: React.FC<{
           <Text style={{ color: "#27AE60", fontSize: 13 }}>+{(Number(ds.totalReceivedSompi) / 1e8).toFixed(4)} KASPA</Text>
         </View>
       </View>
+      ) : (
+        <Text style={{ color: '#888', fontSize: 12, marginTop: 4 }}>Summary hidden. Tap Show to see it.</Text>
+      )}
     </Card>
 
     {/* Village Stats — TownHall Bayesian + Arweave data */}
