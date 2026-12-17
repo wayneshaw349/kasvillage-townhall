@@ -702,6 +702,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
   const [txId, setTxId] = useState<string | null>(null);
   const [kaspaAddress, setKaspaAddress] = useState<string | null>(null);
   const [showAvatar, setShowAvatar] = useState(false);
+  const [kvRecipeColors, setKvRecipeColors] = useState<string[]>([]); // KV_PAINT_COLORS
   const [kvPreviewOpen, setKvPreviewOpen] = useState(false); // KV_PREVIEW
   const __sm = useStreamer();
   const [avatarUploading, setAvatarUploading] = useState(false);
@@ -756,6 +757,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
         const recipeStr = await SecureStore.getItemAsync('kv_avatar_recipe');
         if (recipeStr) {
           const recipe = JSON.parse(recipeStr);
+          try { setKvRecipeColors(Object.values(recipe.colors || {}).filter((c: any) => typeof c === 'string') as string[]); } catch {}
           setAvatar(prev => ({ ...prev, name: 'Villager' }));
           const traitKeys = ['name', 'race', 'class', 'occupation', 'animal',
             'originStory', 'formativeMemory', 'scenarioDesire', 'characterDescription',
@@ -995,7 +997,7 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
             {avatarIdentity ? (
               <>
                 <StoredAvatarRenderer identity={avatarIdentity} size={200} fillColor='#1a1a2e' strokeColor='#D4AF37' />
-                {(() => { const { KvPhakeskiCard } = require('./kv_painting'); return <KvPhakeskiCard paths={avatarIdentity.paths} seed={avatarIdentity.hash} />; })()}
+                {(() => { const { KvPhakeskiCard } = require('./kv_painting'); return <KvPhakeskiCard paths={avatarIdentity.paths} seed={avatarIdentity.hash} colors={kvRecipeColors} />; })()}
               </>
             ) : (
               <Text style={{ color: '#888', fontSize: 12 }}>No avatar SVG stored yet</Text>

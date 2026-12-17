@@ -18,10 +18,16 @@ export function kvRng(seed: string) {
   return () => { h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909); h >>>= 0; return (h % 1e6) / 1e6; };
 }
 
-export function KvPhakeskiPainting({ paths, seed, width = 200 }: { paths: string[]; seed: string; width?: number }) {
+const _hex = (c: any) => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c);
+const _dark = (c: string, k = 0.6) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(c.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('');
+
+export function KvPhakeskiPainting({ paths, seed, width = 200, colors }: { paths: string[]; seed: string; width?: number; colors?: string[] }) {
   const W = 132, H = 168;
   const r = kvRng(seed || 'villager');
-  const p = PALS[Math.floor(r() * PALS.length)];
+  const pick = PALS[Math.floor(r() * PALS.length)];
+  // KV_PAINT_COLORS: use the villager's own onboarding colours when we have them
+  const mine = Array.from(new Set((colors || []).filter(_hex))).slice(0, 3);
+  const p = mine.length >= 2 ? [mine[0], mine[1], mine[2] || _dark(mine[0]), '#f7eee2'] : pick;
   const c = (i: number) => p[i % p.length];
   const bands = [0, 1, 2, 3].map((i) => { const x = r() * W, w = 20 + r() * 60; return { i, x, w, y: -10 + r() * 40, o: 0.25 + r() * 0.35, a: -20 + r() * 40 }; });
   const pink = `M${8 + r() * 20} ${140 + r() * 20} Q${50 + r() * 30} ${100 + r() * 30} ${110 + r() * 15} ${120 + r() * 30}`;
@@ -47,12 +53,12 @@ export function KvPhakeskiPainting({ paths, seed, width = 200 }: { paths: string
   );
 }
 
-export function KvPhakeskiCard({ paths, seed }: { paths: string[]; seed: string }) {
+export function KvPhakeskiCard({ paths, seed, colors }: { paths: string[]; seed: string; colors?: string[] }) {
   return (
     <View style={{ alignItems: 'center', marginTop: 14 }}>
       <Text style={{ color: '#f29bc2', fontSize: 14, fontWeight: 'bold', marginBottom: 6 }}>🎨 Phakeski painting</Text>
       <View style={{ borderWidth: 3, borderColor: '#D4AF37', borderRadius: 10, overflow: 'hidden' }}>
-        <KvPhakeskiPainting paths={paths} seed={seed} width={180} />
+        <KvPhakeskiPainting paths={paths} seed={seed} width={180} colors={colors} />
       </View>
       <Text style={{ color: '#bfb2d9', fontSize: 12, marginTop: 6, textAlign: 'center' }}>An abstract painting by Phakeski, made from your villager.</Text>
     </View>
