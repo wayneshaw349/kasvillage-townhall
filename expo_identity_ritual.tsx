@@ -6568,7 +6568,7 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
       </View>
       {state.phase <= 6 && (
         <View style={styles.kvRibbon}>
-          <Text style={styles.kvRibbonText}><Text style={styles.kvRibbonBold}>🎨 Painted by Slaansky.</Text> Your villager changes with every choice you make.</Text>
+          <Text style={styles.kvRibbonText}><Text style={styles.kvRibbonBold}>🎨 Painted by Phakeski.</Text> Your villager changes with every choice you make.</Text>
         </View>
       )}
       

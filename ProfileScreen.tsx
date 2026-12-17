@@ -980,7 +980,10 @@ export const ProfileScreen: React.FC<{ navigation?: any; onNavigatePhoneProof?: 
         {showAvatar && (
           <View style={{ backgroundColor: '#0A0A0A', borderRadius: 12, padding: 16, marginBottom: 12, alignItems: 'center', borderWidth: 1, borderColor: '#333' }}>
             {avatarIdentity ? (
-              <StoredAvatarRenderer identity={avatarIdentity} size={200} fillColor='#1a1a2e' strokeColor='#D4AF37' />
+              <>
+                <StoredAvatarRenderer identity={avatarIdentity} size={200} fillColor='#1a1a2e' strokeColor='#D4AF37' />
+                {(() => { const { KvPhakeskiCard } = require('./kv_painting'); return <KvPhakeskiCard paths={avatarIdentity.paths} seed={avatarIdentity.hash} />; })()}
+              </>
             ) : (
               <Text style={{ color: '#888', fontSize: 12 }}>No avatar SVG stored yet</Text>
             )}
