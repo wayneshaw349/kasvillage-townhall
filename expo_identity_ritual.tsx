@@ -6647,6 +6647,13 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         }}
       >
         <View style={styles.avatarContainer} {...itemPanResponder.panHandlers}>
+          {/* KV_RPG_LOOK: Phakeski's easel while the canvas is still blank (touch passes through) */}
+          {state.phase === 1 && (
+            <View pointerEvents="none" style={{ position: 'absolute', top: 18, left: 0, right: 0, alignItems: 'center' }}>
+              <Text style={{ fontFamily: KV_SERIF, fontSize: 17, color: '#7a5a3a', fontWeight: 'bold' }}>🖼 Phakeski's easel</Text>
+              <Text style={{ fontSize: 12, color: '#8a7058', marginTop: 4, textAlign: 'center', paddingHorizontal: 20 }}>Your villager appears here as you choose. Draw on the canvas to wake it up.</Text>
+            </View>
+          )}
           <Svg 
             width={SVG_WIDTH * 0.35} 
             height={SVG_HEIGHT * 0.35} 
@@ -7295,6 +7302,13 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
       >
         <Text style={styles.colorPaletteButtonText}>🎨 Colors</Text>
       </TouchableOpacity>
+      {/* KV_RPG_LOOK: hero name plate */}
+      {!!state.recipe.name && (
+        <View style={{ alignItems: 'center', marginTop: 6, marginBottom: 4 }}>
+          <Text style={{ fontFamily: KV_SERIF, fontSize: 20, fontWeight: 'bold', color: '#ffd892', borderBottomWidth: 2, borderBottomColor: '#f29bc2', paddingBottom: 2 }}>⚜ {state.recipe.name} ⚜</Text>
+          <Text style={{ fontSize: 11, color: '#bfb2d9', marginTop: 3 }}>Villager · painted by <Text style={{ color: '#f29bc2' }}>Phakeski</Text></Text>
+        </View>
+      )}
       {/* Crest hint - only show when shield is visible and no region selected yet */}
       {state.spawnedItems.length > 0 && !selectedRegion && (
         <Text style={{ fontSize: 11, color: '#bfb2d9', textAlign: 'center', marginTop: 2, marginBottom: 4, fontStyle: 'italic' }}>
@@ -9830,6 +9844,7 @@ function strokeToPath(stroke: StrokePath): string {
 // STYLES
 // ============================================================================
 
+const KV_SERIF = Platform.OS === 'ios' ? 'Georgia' : 'serif'; // KV_RPG_LOOK
 const styles = StyleSheet.create({
   // KV_RPG_LOOK: dusk palette (unisex) - gold, teal, lavender, pink accents
   kvChapRow: { backgroundColor: '#231e30', paddingTop: 6, paddingBottom: 2, alignItems: 'center' },
@@ -9874,6 +9889,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   phaseTitle: {
+    fontFamily: KV_SERIF,
     fontSize: 20,
     fontWeight: 'bold',
     color: '#ffd892',
@@ -9943,6 +9959,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#231e30',
   },
   label: {
+    fontFamily: KV_SERIF,
     fontSize: 16,
     fontWeight: '600',
     color: '#f4eefc',
@@ -10556,6 +10573,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   quizTitle: {
+    fontFamily: KV_SERIF,
     fontSize: 20,
     fontWeight: 'bold',
     color: '#D4AF37',
