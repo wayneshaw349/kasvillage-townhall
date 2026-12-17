@@ -6659,7 +6659,7 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
           {state.phase === 1 && (
             <View pointerEvents="none" style={{ position: 'absolute', top: 18, left: 0, right: 0, alignItems: 'center' }}>
               <Text style={{ fontFamily: KV_SERIF, fontSize: 17, color: '#7a5a3a', fontWeight: 'bold' }}>🖼 Phakeski's easel</Text>
-              <Text style={{ fontSize: 12, color: '#8a7058', marginTop: 4, textAlign: 'center', paddingHorizontal: 20 }}>Your villager appears here as you choose. Draw on the canvas to wake it up.</Text>
+              <Text style={{ fontSize: 12, color: '#8a7058', marginTop: 4, textAlign: 'center', paddingHorizontal: 20 }}>Draw an abstract portrait to hang up on your apartment wall.</Text>
             </View>
           )}
           <Svg 
