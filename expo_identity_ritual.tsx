@@ -9044,7 +9044,7 @@ function PhaseShot({ question, questionNumber, totalQuestions, score, onAnswer }
       <Text style={styles.quizTitle}>🛡️ The Gatekeeper</Text>
       <View style={styles.kvSay}>
         <Text style={styles.kvSayWho}>Gatekeeper (the village's friendly AI)</Text>
-        <Text style={styles.kvSayText}>"Hey villager! Quick check - just making sure you're still you and haven't joined any rogue faction or been taken over by a rogue AI."</Text>
+        <Text style={styles.kvSayText}>"Hey villager! Quick check - just making sure you're still you and haven't joined any rogue faction."</Text>
       </View>
       
       {/* Progress bar */}
