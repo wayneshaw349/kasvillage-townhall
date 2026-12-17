@@ -7889,7 +7889,7 @@ function PhaseSpawn({ recipe, onNameChange, onRaceSelect, onGenderSelect, onHair
   return (
     <View style={styles.phaseContent}>
       {/* Name input */}
-      <Text style={styles.label}>Your name, traveler?</Text>
+      <Text style={styles.label}>Your name, villager?</Text>
       <TextInput
         style={styles.input}
         value={recipe.name}
@@ -10706,8 +10706,8 @@ const styles = StyleSheet.create({
     borderColor: '#333',
   },
   navButtonPrimary: {
-    backgroundColor: '#4A90D9',
-    borderColor: '#4A90D9',
+    backgroundColor: '#D4AF37',
+    borderColor: '#ffd892',
   },
   navButtonSkip: {
     backgroundColor: 'transparent',
@@ -10761,7 +10761,8 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   navButtonTextPrimary: {
-    color: '#FFF',
+    color: '#231e30',
+    fontWeight: 'bold',
   },
   jitterIndicator: {
     position: 'absolute',
