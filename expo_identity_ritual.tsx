@@ -5360,13 +5360,12 @@ interface IdentityRitualProps {
   onRecoveryRequest?: () => void;
   onComplete?: () => void;
   onLocked?: () => void; // KV_RITUAL_AUTH: auth failed while an existing wallet is present
-  kvPreview?: boolean; // KV_PREVIEW (dev only, temporary): look-only run - saves nothing, closes before the anchor step
 }
 
-export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked, kvPreview = false }: IdentityRitualProps = {}) {
+export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked }: IdentityRitualProps = {}) {
   // KV_RITUAL_QUIZ: each ritual run starts without the "own wallet" exemption and without a cached unlock
   const _kvRunInit = useRef(false);
-  if (!_kvRunInit.current && !kvPreview) {
+  if (!_kvRunInit.current) {
     _kvRunInit.current = true;
     _kvRitualOwnWallet = false; _kvRitualAuthAt = 0;
     _kvRitualQuizAtStart = kvQuizPassedRecently();
@@ -6145,7 +6144,6 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
 
   // Phase navigation
   const nextPhase = useCallback(async () => {
-    if (kvPreview && state.phase >= 7) { onComplete?.(); return; } // KV_PREVIEW: never reach the anchor step
     if (state.phase === 7) {
       // Verify quiz before proceeding to Anchor phase
       if (!state.recipe.quizPassed) {
@@ -6383,7 +6381,6 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
                 <TouchableOpacity
                   style={{ backgroundColor: '#4CAF50', paddingVertical: 16, paddingHorizontal: 48, borderRadius: 12, marginTop: 32 }}
                   onPress={async () => {
-                    if (kvPreview) { onComplete?.(); return; } // KV_PREVIEW: stop at the gate, save nothing
                     // KV_RITUAL_AUTH: never overwrite an existing wallet's recipe without a fresh unlock
                     if (!(await kvRequireAuthIfWalletExists('Unlock to replace the identity on this wallet'))) { onLocked?.(); return; }
                     // Generate hashes before advancing to Phase 8
@@ -6558,11 +6555,6 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         showsVerticalScrollIndicator={true}
         scrollEventThrottle={16}
       >
-      {kvPreview && (
-        <TouchableOpacity onPress={() => onComplete?.()} style={{ backgroundColor: '#5fc4b4', paddingVertical: 8, alignItems: 'center' }}>
-          <Text style={{ color: '#231e30', fontWeight: 'bold', fontSize: 13 }}>👀 Preview only - nothing is saved. Tap to close.</Text>
-        </TouchableOpacity>
-      )}
       {/* KV_RPG_LOOK: chapter header + quest gems (cosmetic only) */}
       <View style={styles.kvChapRow}>
         <Text style={styles.phaseTitle}>
