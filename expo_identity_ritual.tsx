@@ -6589,6 +6589,11 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         </View>
       )}
       
+      {/* KV_EASEL: top post + clamp (decor only, outside the canvas so placement math is unchanged) */}
+      <View pointerEvents="none" style={{ alignItems: 'center' }}>
+        <View style={{ width: 12, height: 16, backgroundColor: '#8a5a35', borderTopLeftRadius: 3, borderTopRightRadius: 3 }} />
+        <View style={{ width: 54, height: 8, backgroundColor: '#6b4226', borderRadius: 3 }} />
+      </View>
       {/* Avatar preview - tap to open color palette (or place outfit) */}
       <TouchableOpacity 
         activeOpacity={placementMode ? 0.9 : 0.7}
@@ -6655,11 +6660,15 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         }}
       >
         <View style={styles.avatarContainer} {...itemPanResponder.panHandlers}>
+          {/* KV_EASEL: artist's signature, bottom-right of the canvas (touch passes through) */}
+          <View pointerEvents="none" style={{ position: 'absolute', right: 16, bottom: 56, zIndex: 5 }}>
+            <Text style={{ fontFamily: KV_SERIF, fontStyle: 'italic', fontSize: 16, color: '#9c4a6e', transform: [{ rotate: '-6deg' }] }}>Phakeski</Text>
+          </View>
           {/* KV_RPG_LOOK: Phakeski's easel while the canvas is still blank (touch passes through) */}
           {state.phase === 1 && (
             <View pointerEvents="none" style={{ position: 'absolute', top: 18, left: 0, right: 0, alignItems: 'center' }}>
-              <Text style={{ fontFamily: KV_SERIF, fontSize: 17, color: '#7a5a3a', fontWeight: 'bold' }}>🖼 Phakeski's easel</Text>
-              <Text style={{ fontSize: 12, color: '#8a7058', marginTop: 4, textAlign: 'center', paddingHorizontal: 20 }}>Draw an abstract portrait to hang up on your apartment wall.</Text>
+              <Text style={{ fontFamily: KV_SERIF, fontSize: 17, color: '#7a5a3a', fontWeight: 'bold' }}>🖼 Easel</Text>
+              <Text style={{ fontSize: 12, color: '#8a7058', marginTop: 4, textAlign: 'center', paddingHorizontal: 20 }}>Create an abstract portrait to hang up on your apartment wall.</Text>
             </View>
           )}
           <Svg 
@@ -7302,6 +7311,15 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         )}
       </View>
       </TouchableOpacity>
+      {/* KV_EASEL: ledge + three legs (decor only) */}
+      <View pointerEvents="none" style={{ alignItems: 'center', marginTop: -2 }}>
+        <View style={{ alignSelf: 'stretch', marginHorizontal: 12, height: 12, backgroundColor: '#8a5a35', borderRadius: 4, borderBottomWidth: 3, borderBottomColor: '#5c371f' }} />
+        <View style={{ width: '62%', height: 34, flexDirection: 'row', justifyContent: 'space-between' }}>
+          <View style={{ width: 9, height: 38, backgroundColor: '#7a4c2c', borderRadius: 3, transform: [{ rotate: '14deg' }] }} />
+          <View style={{ width: 9, height: 30, backgroundColor: '#5c371f', borderRadius: 3 }} />
+          <View style={{ width: 9, height: 38, backgroundColor: '#7a4c2c', borderRadius: 3, transform: [{ rotate: '-14deg' }] }} />
+        </View>
+      </View>
       
       {/* Color Palette Button - reliable way to open palette */}
       <TouchableOpacity 
@@ -9934,7 +9952,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 20,
     borderRadius: 12,
     borderWidth: 2,
-    borderColor: '#D4AF37',
+    borderColor: '#8a5a35',
   },
   colorPaletteButton: {
     backgroundColor: '#D4AF37',
