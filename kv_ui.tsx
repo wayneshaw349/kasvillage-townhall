@@ -54,7 +54,7 @@ export const KvSection: React.FC<{ room?: KvRoomName; children?: React.ReactNode
 export const KvButton: React.FC<{ room?: KvRoomName; label: string; onPress?: () => void; kind?: 'main' | 'second'; disabled?: boolean; style?: ViewStyle; color?: string }> = ({ room, label, onPress, kind = 'main', disabled, style, color }) => {
   const R = kvRoom(room); const c = color || R.accent; const main = kind === 'main';
   return (
-    <TouchableOpacity onPress={onPress} disabled={disabled} activeOpacity={0.75}
+    <TouchableOpacity onPress={() => { try { require('./kv_haptics').kvBuzz('tap'); } catch {} onPress && onPress(); }} disabled={disabled} activeOpacity={0.75}
       style={[{ minHeight: main ? KV_SHAPE.btn : KV_SHAPE.btn2, borderRadius: KV_SHAPE.inner, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 10,
         backgroundColor: main ? c : 'transparent', borderWidth: main ? 0 : 1.5, borderColor: c, opacity: disabled ? 0.5 : 1 }, style]}>
       <Text style={{ fontSize: 15, fontWeight: '800', color: main ? R.onAccent : c }}>{label}</Text>

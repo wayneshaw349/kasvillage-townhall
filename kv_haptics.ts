@@ -19,3 +19,20 @@ export function kvBuzz(kind: 'tap' | 'ok' | 'done' | 'error' = 'tap'): void {
     else Vibration.vibrate(120);
   } catch {}
 }
+
+// KV_HAPTIC_ALERTS: buzz on success / error pop-ups app-wide, by title only.
+// Lets money screens give feedback without touching their code.
+const _KV_ERR = /error|failed|invalid|not found|denied|locked|wrong|too low|insufficient/i;
+const _KV_OK = /released|accepted|sent|success|complete!|passport|received|verified|stamped|✅|🎉/i;
+export function kvInstallAlertBuzz(): void {
+  try {
+    const RN = require('react-native');
+    const A = RN.Alert; if (!A || (A as any).__kvBuzz) return;
+    const orig = A.alert.bind(A);
+    A.alert = (title: any, ...rest: any[]) => {
+      try { const t = String(title || ''); if (_KV_ERR.test(t)) kvBuzz('error'); else if (_KV_OK.test(t)) kvBuzz('done'); } catch {}
+      return orig(title, ...rest);
+    };
+    (A as any).__kvBuzz = true;
+  } catch {}
+}

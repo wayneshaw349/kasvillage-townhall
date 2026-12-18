@@ -6144,6 +6144,8 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
   }, []);
 
   // Phase navigation
+  // KV_HAPTICS: celebratory buzz when the Gatekeeper is passed (passport step)
+  useEffect(() => { if (state.phase === 8) { try { require('./kv_haptics').kvBuzz('done'); } catch {} } }, [state.phase]);
   const nextPhase = useCallback(async () => {
     if (kvPreview && state.phase >= 7) { onComplete?.(); return; } // KV_PREVIEW: never reach the anchor step
     if (state.phase === 7) {
@@ -7324,7 +7326,7 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
       {/* Color Palette Button - reliable way to open palette */}
       <TouchableOpacity 
         style={styles.colorPaletteButton}
-        onPress={() => setShowColorPalette(true)}
+        onPress={() => { try { require('./kv_haptics').kvBuzz('tap'); } catch {} setShowColorPalette(true); }}
       >
         <Text style={styles.colorPaletteButtonText}>🎨 Colors</Text>
       </TouchableOpacity>
@@ -7631,7 +7633,7 @@ export default function IdentityRitual({ onRecoveryRequest, onComplete, onLocked
         {state.phase < 8 && (
         <TouchableOpacity 
           style={[styles.navButton, styles.navButtonPrimary]} 
-          onPress={nextPhase}
+          onPress={() => { try { require('./kv_haptics').kvBuzz('tap'); } catch {} nextPhase(); }}
         >
           <Text style={[styles.navButtonText, styles.navButtonTextPrimary]}>
             Continue
