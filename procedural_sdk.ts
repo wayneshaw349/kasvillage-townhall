@@ -1125,6 +1125,39 @@ export interface ScanWarning {
   note: string;
 }
 
+// KV_GLTF_OK: decode just enough of a base64 GLB to read its JSON chunk.
+function kvB64Bytes(str: string, maxBytes: number): Uint8Array {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const clean = str.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  const n = Math.min(Math.floor(clean.length * 3 / 4), maxBytes);
+  const out = new Uint8Array(n); let o = 0, buf = 0, bits = 0;
+  for (let i = 0; i < clean.length && o < n; i++) {
+    const v = A.indexOf(clean[i]); if (v < 0) return new Uint8Array(0);
+    buf = (buf << 6) | v; bits += 6;
+    if (bits >= 8) { bits -= 8; out[o++] = (buf >> bits) & 255; }
+  }
+  return out.subarray(0, o);
+}
+/** 'ok' = picture-free GLB; 'not_gltf' = some other blob; otherwise a short reason (what pictures it carries). */
+export function kvGltfBlobCheck(blob: string): string {
+  const raw = blob.replace(/^data:model\/gltf-binary;base64,/, '');
+  const head = kvB64Bytes(raw, 20);
+  if (head.length < 20 || head[0] !== 0x67 || head[1] !== 0x6c || head[2] !== 0x54 || head[3] !== 0x46) return 'not_gltf';
+  const u32 = (b: Uint8Array, i: number) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
+  const jsonLen = u32(head, 12), jsonType = u32(head, 16);
+  if (jsonType !== 0x4e4f534a || jsonLen > 4000000) return 'an unreadable layout';
+  const all = kvB64Bytes(raw, 20 + jsonLen);
+  if (all.length < 20 + jsonLen) return 'an unreadable layout';
+  let txt = ''; for (let i = 20; i < 20 + jsonLen; i++) txt += String.fromCharCode(all[i]);
+  let j: any; try { j = JSON.parse(txt); } catch { return 'an unreadable layout'; }
+  if (Array.isArray(j.images) && j.images.length) return 'pictures (images)';
+  if (Array.isArray(j.textures) && j.textures.length) return 'textures';
+  const prims = (j.meshes || []).flatMap((m: any) => m.primitives || []);
+  if (prims.some((p: any) => Object.keys(p.attributes || {}).some(k => /^COLOR_/.test(k)))) return 'vertex colours (they can hide a picture)';
+  if (Array.isArray(j.materials) && j.materials.length > 64) return 'too many materials (64 max)';
+  return 'ok';
+}
+
 export function scanDAppCode(code: string, registeredDomains: string[] = []): ScanResult {
   const lines = code.split('\n');
   const violations: ScanViolation[] = [];
@@ -1345,7 +1378,16 @@ export function scanDAppCode(code: string, registeredDomains: string[] = []): Sc
   {
     const sink = code.search(/putImageData|new\s+ImageData\s*\(|DataTexture\s*\(|texImage2D\s*\(|createImageBitmap\s*\(|type\s*:\s*['"`]image\//);
     if (sink >= 0) {
-      const b64 = /['"`][A-Za-z0-9+\/=_-]{4000,}['"`]/.exec(code);
+      // KV_GLTF_OK: a 3D model blob (GLB) with no pictures inside is geometry, not a hidden picture.
+      // It passes only if it has no images, no textures and no vertex colours. Every other big blob still fails.
+      const b64re = /['"`]((?:data:model\/gltf-binary;base64,)?[A-Za-z0-9+\/=_-]{4000,})['"`]/g;
+      let b64: RegExpExecArray | null = null; let mm: RegExpExecArray | null;
+      while ((mm = b64re.exec(code))) {
+        const g = kvGltfBlobCheck(mm[1]);
+        if (g === 'ok') { whitelistApplied++; continue; }
+        if (g !== 'not_gltf') warnings.push({ line: code.slice(0, mm.index).split('\n').length, pattern: 'gltf_has_pictures', code: '', note: 'This 3D model has ' + g + ' inside. Remove them and colour the model with plain material colours or kasvillage_materials.' });
+        b64 = mm; break;
+      }
       const nums = /\[\s*(?:-?\d{1,3}\s*,\s*){3000,}/.exec(code);
       const hex = /['"`](?:[0-9a-fA-F]{2}){3000,}['"`]/.exec(code);
       const hit = b64 || nums || hex;
