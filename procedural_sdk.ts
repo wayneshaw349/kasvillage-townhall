@@ -1154,7 +1154,7 @@ export function kvGltfBlobCheck(blob: string): string {
   if (Array.isArray(j.textures) && j.textures.length) return 'textures';
   const prims = (j.meshes || []).flatMap((m: any) => m.primitives || []);
   if (prims.some((p: any) => Object.keys(p.attributes || {}).some(k => /^COLOR_/.test(k)))) return 'vertex colours (they can hide a picture)';
-  if (Array.isArray(j.materials) && j.materials.length > 64) return 'too many materials (64 max)';
+  if (Array.isArray(j.materials) && j.materials.length > 16) return 'too many colours (16 materials max - a character needs about 8-12)';
   return 'ok';
 }
 

@@ -48,6 +48,7 @@
     "fflate": "^0.8.3",
     "kasvillage-procedural-sdk": "^2.0.0",
     "lucide-react-native": "^1.7.0",
+    "jpeg-js": "^0.4.4",
     "pako": "^3.0.1",
     "poseidon-lite": "^0.3.0",
     "qrcode": "^1.5.4",

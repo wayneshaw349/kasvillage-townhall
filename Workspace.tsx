@@ -5323,6 +5323,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
         {activeView === 'dapps' && (
           <SectionCard title="DApp & Game Management">
             {(() => { const { KvPublishChecklist } = require('./kv_publish_checklist'); return <KvPublishChecklist onRunCheck={() => setShowQualityGate(true)} />; })()}
+            {(() => { const { KvModelCleanCard } = require('./kv_model_clean_card'); return <KvModelCleanCard />; })() /* KV_GLB_CLEAN */}
             <KvChainGamePublish />
             <Text style={wsStyles.sectionSubtitle}>
               DApps are posted by YOU directly to Arweave. KasVillage verifies for display visibility only.
